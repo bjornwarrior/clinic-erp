@@ -1,0 +1,52 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-app: #F0F9FF;
+  --bg-app-alt: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-muted: #F1F5F9;
+  --border-subtle: #E0F2FE;
+  --border-card: #E2E8F0;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --primary: #0284C7;
+  --primary-hover: #0369A1;
+  --primary-soft-bg: #E0F2FE;
+  --primary-soft-text: #0369A1;
+  color-scheme: light;
+}
+
+.dark {
+  --bg-app: #060B19;
+  --bg-app-alt: #060B19;
+  --bg-surface: #0B132B;
+  --bg-muted: #0F172A;
+  --border-subtle: #1D3557;
+  --border-card: #1E293B;
+  --text-primary: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --primary: #0EA5E9;
+  --primary-hover: #0284C7;
+  --primary-soft-bg: rgba(14, 165, 233, 0.15);
+  --primary-soft-text: #38BDF8;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100vh;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}

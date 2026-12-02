@@ -1,0 +1,13 @@
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Go build outputs & coverage
+bin/
+erp-api
+*.exe
+*.out
+coverage.txt
+tmp/

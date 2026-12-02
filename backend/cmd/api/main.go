@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v4/middleware"
+	"github.com/username/project-erp/backend/internal/config"
+	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/platform/database"
+	"github.com/username/project-erp/backend/internal/shared/response"
+	"golang.org/x/time/rate"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	cfg := config.MustLoad()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dbPool, err := database.NewPostgresPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		slog.Error("gagal terhubung ke database", "error", err)
+		os.Exit(1)
+	}
+	defer dbPool.Close()
+
+	if err := iam.SyncPermissions(ctx, dbPool); err != nil {
+		slog.Error("gagal sinkronisasi permission registry", "error", err)
+		os.Exit(1)
+	}
+
+	if err := iam.BootstrapInitialAdmin(ctx, dbPool, cfg); err != nil {
+		slog.Error("gagal bootstrap initial super admin", "error", err)
+		os.Exit(1)
+	}
+
+	e := echo.New()
+	e.HideBanner = true
+
+	e.Use(middleware.RequestID())
+	e.Use(middleware.Recover())
+	e.Use(middleware.Secure())
+	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
+		AllowOrigins:     cfg.CORSAllowedOrigins,
+		AllowCredentials: true,
+		AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "X-Idempotency-Key", iam.HeaderOutletID},
+	}))
+	e.Use(middleware.BodyLimit(cfg.MaxRequestBodySize))
+	e.Use(middleware.ContextTimeout(time.Duration(cfg.RequestTimeoutSeconds) * time.Second))
+	e.Use(middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
+		Store: middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{
+			Rate:      rate.Limit(cfg.RateLimitGlobalRPS),
+			Burst:     cfg.RateLimitGlobalBurst,
+			ExpiresIn: 3 * time.Minute,
+		}),
+		IdentifierExtractor: func(c echo.Context) (string, error) {
+			return c.RealIP(), nil
+		},
+		ErrorHandler: func(c echo.Context, err error) error {
+			return response.ErrorWithData(
+				c,
+				http.StatusForbidden,
+				"Gagal mengidentifikasi alamat IP klien",
+				map[string]string{"error_code": "RATE_LIMIT_IDENTIFIER_ERROR"},
+				"RATE_LIMIT_IDENTIFIER_ERROR",
+			)
+		},
+		DenyHandler: func(c echo.Context, identifier string, err error) error {
+			return response.ErrorWithData(
+				c,
+				http.StatusTooManyRequests,
+				"Terlalu banyak permintaan dari perangkat Anda. Silakan coba lagi beberapa saat.",
+				map[string]string{"error_code": "RATE_LIMIT_EXCEEDED"},
+				"RATE_LIMIT_EXCEEDED",
+			)
+		},
+	}))
+
+	v1 := e.Group("/api/v1")
+	v1.GET("/health", func(c echo.Context) error {
+		if err := dbPool.Ping(c.Request().Context()); err != nil {
+			return response.JSON(c, http.StatusServiceUnavailable, "database tidak merespons", nil)
+		}
+		return response.JSON(c, http.StatusOK, "ERP API berjalan normal", map[string]string{
+			"status": "healthy",
+			"env":    cfg.AppEnv,
+		})
+	})
+
+	iamService := iam.NewService(dbPool, cfg)
+	iam.RegisterRoutes(v1, iamService)
+
+	go func() {
+		if err := e.Start(":" + cfg.AppPort); err != nil && err != http.ErrServerClosed {
+			slog.Error("server berhenti mendadak", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	<-ctx.Done()
+	slog.Info("mematikan server secara aman (graceful shutdown)...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := e.Shutdown(shutdownCtx); err != nil {
+		slog.Error("gagal melakukan graceful shutdown", "error", err)
+	}
+	slog.Info("server berhenti dengan bersih")
+}
