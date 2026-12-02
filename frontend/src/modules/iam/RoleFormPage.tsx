@@ -183,6 +183,24 @@ function RoleFormInner({
     })
   }
 
+  const handleToggleModule = (mod: ModulePermissionGroup) => {
+    const modIds = mod.resources.flatMap((res) => res.permissions.map((p) => p.id))
+    const allModSelected = modIds.length > 0 && modIds.every((pid) => selectedPermIds.has(pid))
+    setSelectedPermIds((prev) => {
+      const next = new Set(prev)
+      if (allModSelected) {
+        modIds.forEach((pid) => {
+          if (!lockedSuperAdminPermIds.has(pid)) {
+            next.delete(pid)
+          }
+        })
+      } else {
+        modIds.forEach((pid) => next.add(pid))
+      }
+      return next
+    })
+  }
+
   const handleTogglePermission = (permId: number) => {
     if (lockedSuperAdminPermIds.has(permId)) return
     setSelectedPermIds((prev) => {
@@ -553,13 +571,29 @@ function RoleFormInner({
             </p>
           )}
 
-          {filteredModules.map((mod) => (
+          {filteredModules.map((mod) => {
+            const modIds = mod.resources.flatMap((res) => res.permissions.map((p) => p.id))
+            const modSelectedCount = modIds.filter((pid) => selectedPermIds.has(pid)).length
+            const allModSelected = modIds.length > 0 && modSelectedCount === modIds.length
+            const someModSelected = modSelectedCount > 0 && !allModSelected
+
+            return (
             <div key={mod.module} className="space-y-3">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-[var(--primary-soft-text)]">
                   {mod.label}
                 </span>
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  {modSelectedCount}/{modIds.length}
+                </span>
                 <div className="h-px flex-1 bg-[var(--border-card)]" />
+                <span className="text-[11px] font-semibold text-[var(--text-secondary)]">Pilih Modul</span>
+                <ShieldToggleSwitch
+                  checked={allModSelected}
+                  indeterminate={someModSelected}
+                  label={`Pilih semua izin modul ${mod.label}`}
+                  onChange={() => handleToggleModule(mod)}
+                />
               </div>
 
               <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -627,7 +661,8 @@ function RoleFormInner({
                 })}
               </div>
             </div>
-          ))}
+            )
+          })}
         </div>
       </div>
     </form>

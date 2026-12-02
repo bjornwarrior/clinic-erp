@@ -1,0 +1,11 @@
+{
+  "entity": "Company",
+  "icon": "Building2",
+  "label": "Companies",
+  "nav_group": "Master Data",
+  "package": "company",
+  "permission": "master:company:read",
+  "route": "companies",
+  "schema": "master",
+  "table": "companies"
+}

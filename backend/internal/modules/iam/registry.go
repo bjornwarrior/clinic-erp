@@ -19,7 +19,10 @@ type PermissionDef struct {
 }
 
 // ResourceDef groups permissions for a single resource (rendered as a Shield card).
+// Module is optional and only populated by code generators so resources can be
+// merged into the right ModuleDef without importing their package from IAM.
 type ResourceDef struct {
+	Module      string
 	Resource    string
 	Label       string
 	Permissions []PermissionDef
@@ -155,6 +158,60 @@ var PermissionRegistry = []ModuleDef{
 			},
 		},
 	},
+}
+
+// RegisterGeneratedResources merges resources produced by backend/gen into the
+// declarative PermissionRegistry. It is idempotent so generated packages can call
+// it from init() without duplicating entries when the process restarts.
+func RegisterGeneratedResources(defs []ResourceDef) {
+	for _, def := range defs {
+		if def.Resource == "" {
+			continue
+		}
+		module := strings.TrimSpace(def.Module)
+		if module == "" {
+			module = "master"
+		}
+		if def.Label == "" {
+			def.Label = humanizeIdentifier(def.Resource)
+		}
+
+		moduleIdx := -1
+		for i := range PermissionRegistry {
+			if PermissionRegistry[i].Module == module {
+				moduleIdx = i
+				break
+			}
+		}
+		if moduleIdx == -1 {
+			PermissionRegistry = append(PermissionRegistry, ModuleDef{
+				Module:    module,
+				Label:     humanizeIdentifier(module),
+				Resources: []ResourceDef{def},
+			})
+			continue
+		}
+
+		replaced := false
+		for i := range PermissionRegistry[moduleIdx].Resources {
+			if PermissionRegistry[moduleIdx].Resources[i].Resource == def.Resource {
+				PermissionRegistry[moduleIdx].Resources[i] = def
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			PermissionRegistry[moduleIdx].Resources = append(PermissionRegistry[moduleIdx].Resources, def)
+		}
+	}
+}
+
+func humanizeIdentifier(raw string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "_", " "))
+	if raw == "" {
+		return "General"
+	}
+	return strings.ToUpper(raw[:1]) + raw[1:]
 }
 
 // ModuleLabelMap provides human-readable labels for modules stored in iam.permissions.
