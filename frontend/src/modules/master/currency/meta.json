@@ -1,0 +1,11 @@
+{
+  "entity": "Currency",
+  "icon": "Coins",
+  "label": "Currencies",
+  "nav_group": "Master: Geography",
+  "package": "currency",
+  "permission": "master:currency:read",
+  "route": "currencies",
+  "schema": "master",
+  "table": "currencies"
+}

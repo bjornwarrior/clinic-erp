@@ -9,14 +9,24 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/modules/master"
 	"github.com/username/project-erp/backend/internal/platform/database"
 	"github.com/username/project-erp/backend/internal/shared/response"
 	"golang.org/x/time/rate"
 )
+
+type echoValidator struct {
+	validator *validator.Validate
+}
+
+func (v *echoValidator) Validate(i interface{}) error {
+	return v.validator.Struct(i)
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -46,6 +56,7 @@ func main() {
 
 	e := echo.New()
 	e.HideBanner = true
+	e.Validator = &echoValidator{validator: validator.New()}
 
 	e.Use(middleware.RequestID())
 	e.Use(middleware.Recover())
@@ -100,6 +111,8 @@ func main() {
 
 	iamService := iam.NewService(dbPool, cfg)
 	iam.RegisterRoutes(v1, iamService)
+
+	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 
 	go func() {
 		if err := e.Start(":" + cfg.AppPort); err != nil && err != http.ErrServerClosed {

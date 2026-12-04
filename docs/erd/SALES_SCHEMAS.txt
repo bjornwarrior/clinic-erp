@@ -1,0 +1,203 @@
+DOKUMENTASI SKEMA DATABASE POS: SALES SCHEMA
+================================================================================
+
+1. DAFTAR TABEL DALAM SKEMA (SUMMARY)
+--------------------------------------------------------------------------------
+- sales.transactions
+- sales.transaction_items
+- sales.transaction_item_modifiers
+- sales.payments
+- sales.transaction_taxes
+- sales.transaction_surcharges
+- sales.shifts
+- sales.shift_denominations
+- sales.cash_drops
+- sales.transaction_promotions
+- sales.point_redemptions
+- sales.returns
+- sales.return_items
+- sales.refunds
+- sales.pending_transactions
+- sales.fulfillment_orders
+
+
+2. PENJELASAN TABEL
+--------------------------------------------------------------------------------
+1. sales.transactions
+   Header utama transaksi penjualan. Mencatat metadata transaksi global seperti 
+   UUID (client-generated), outlet_id, user_id (kasir), customer_id, total 
+   belanja, diskon, pajak, status pembayaran, serta metadata sinkronisasi offline.
+
+2. sales.transaction_items
+   Detail baris/item produk yang dibeli per transaksi. Mencatat product_id, 
+   unit_id, jumlah kuantitas, harga beli/HPP saat itu, harga jual, diskon per item, 
+   dan subtotal.
+
+3. sales.transaction_item_modifiers
+   Pencatatan varian, topping, atau kustomisasi spesifik untuk setiap item produk 
+   (misal: tingkat gula/es pada F&B, ukuran/warna pada ritel pakaian, atau 
+   layanan tambahan pada beauty/medical).
+
+4. sales.payments
+   Pencatatan metode pembayaran per transaksi. Mendukung skema Split Payment 
+   (misal sebagian Tunai, sebagian QRIS) dan menyimpan payload respons gateway 
+   pembayaran (payment_data JSONB).
+
+5. sales.transaction_taxes
+   Rincian breakdown pajak yang dikenakan pada suatu transaksi. Terhubung 
+   ke master.tax_rates dan skema taxation untuk pelaporan pajak legal.
+
+6. sales.transaction_surcharges
+   Pencatatan biaya tambahan di luar produk (Service Charge, Ongkir/Delivery, 
+   Biaya MDR Kartu Kredit/Debit, atau Biaya Admin).
+
+7. sales.shifts
+   Pencatatan sesi kasir/register dari awal buka kasir hingga tutup kasir. 
+   Mencatat modal awal (float), total penerimaan akhir, variansi/selisih kas, 
+   dan user_id kasir penanggung jawab.
+
+8. sales.shift_denominations
+   Pencatatan rincian lembaran dan koin pecahan uang tunai saat kasir melakukan 
+   cash count / opname kasir pada akhir shift.
+
+9. sales.cash_drops
+   Pencatatan arus kas masuk/keluar secara manual di luar transaksi reguler 
+   (misal: pengambilan kas kecil/petty cash, atau setoran tunai pertengahan shift).
+
+10. sales.transaction_promotions
+    Pencatatan voucher, kupon, atau promo sistem yang berhasil diterapkan pada 
+    suatu transaksi. Terhubung ke skema promotions.
+
+11. sales.point_redemptions
+    Pencatatan penukaran poin loyalty member yang digunakan sebagai potongan 
+    harga transaksi. Terhubung ke skema customer_accounts / marketing.
+
+12. sales.returns
+    Header transaksi retur/pengembalian barang oleh pelanggan. Terhubung ke ID 
+    sales.transactions asal.
+
+13. sales.return_items
+    Rincian barang yang dikembalikan beserta alasan retur (damaged, wrong item, 
+    expired) dan kondisi stok yang masuk kembali ke gudang/outlet.
+
+14. sales.refunds
+    Pencatatan pengeluaran dana refund (apakah dikembalikan via tunai, 
+    pengembalian limit kartu, atau dijadikan Store Credit / Voucher).
+
+15. sales.pending_transactions
+    Tabel penampung transaksi yang ditahan / simpan keranjang sementara 
+    (Hold Order / Open Tab / Meja Restoran) sebelum di-finalize menjadi transaksi resmi.
+
+16. sales.fulfillment_orders
+    Pencatatan status pengiriman/pengambilan barang untuk pesanan tipe Pre-Order, 
+    Delivery, atau Click & Collect. Terhubung ke skema inventory.
+
+
+3. DOKUMENTASI CASE BY CASE
+--------------------------------------------------------------------------------
+
+[CASE 1: Skenario Transaksi DP & Pelunasan (Settlement / Pre-Order)]
+--------------------------------------------------------------------------------
+Konteks: Pelanggan memesan barang Pre-Order sebesar Rp 1.000.000 dengan bayar DP
+Rp 300.000 terlebih dahulu, kemudian melakukan pelunasan Rp 700.000 saat barang diambil.
+
+Langkah-langkah Eksekusi Database:
+1. Tahap Pembuatan Pesanan & DP:
+   - Client (React Native POS) generate UUID_TX1.
+   - Insert ke `sales.transactions`:
+     * id = UUID_TX1
+     * grand_total = 1,000,000
+     * paid_amount = 300,000
+     * payment_status = 'partially_paid'
+   - Insert ke `sales.transaction_items`: detail barang yang dipesan.
+   - Insert ke `sales.payments`:
+     * id = UUID_PAY1 (Client-generated UUID)
+     * transaction_id = UUID_TX1
+     * payment_type = 'down_payment'
+     * amount = 300,000
+     * payment_method_id = 'QRIS'
+   - Insert ke `sales.fulfillment_orders`:
+     * transaction_id = UUID_TX1
+     * fulfillment_status = 'processing' / 'pending_pickup'
+
+2. Tahap Pelunasan (Settlement):
+   - Pelanggan datang melunasi sisa tagihan Rp 700.000.
+   - Insert ke `sales.payments`:
+     * id = UUID_PAY2 (Client-generated UUID)
+     * transaction_id = UUID_TX1
+     * payment_type = 'settlement'
+     * amount = 700,000
+     * payment_method_id = 'CASH'
+   - Update `sales.transactions`:
+     * paid_amount = 1,000,000
+     * payment_status = 'paid'
+   - Update `sales.fulfillment_orders`:
+     * fulfillment_status = 'completed'
+
+
+[CASE 2: Skenario Offline-First & Smart Sync saat Koneksi Terputus]
+--------------------------------------------------------------------------------
+Konteks: Kasir bertransaksi di lokasi event tanpa sinyal internet. Semua data 
+disimpan di SQLite lokal dan di-sync ke PostgreSQL saat online.
+
+Langkah-langkah Eksekusi Database:
+1. Sisi Lokal (React Native + SQLite):
+   - Membuat record transaksi baru menggunakan UUID v4 lokal untuk ID transaksi 
+     dan ID pembayaran.
+   - Menyimpan timestamp lokal pada kolom `created_at_local`.
+   - Mengisi status sync lokal = 'pending'.
+
+2. Sisi Server (Elixir Sync Engine via Phoenix Channels):
+   - Saat koneksi online kembali, Elixir menerima batch data transaksi.
+   - Elixir melakukan INSERT ke `sales.transactions` dan `sales.payments`.
+   - Idempotency Guarantee: Jika batch data terkirim 2x karena koneksi terputus 
+     di tengah jalan, PostgreSQL akan menolak duplikasi berdasarkan Primary Key 
+     (UUID) tanpa merusak konsistensi data.
+   - Perubahan stok dikirim dalam bentuk nilai perubahan (delta) ke skema 
+     `inventory.stock_deltas` untuk mencegah race condition antar kasir.
+
+
+[CASE 3: Skenario Split Payment (Pembayaran Kombinasi)]
+--------------------------------------------------------------------------------
+Konteks: Total transaksi Rp 500.000. Pelanggan membayar Rp 200.000 via Tunai 
+dan Rp 300.000 via Kartu Kredit/Debit.
+
+Langkah-langkah Eksekusi Database:
+1. Insert 1 record header ke `sales.transactions`:
+   - id = UUID_TX2
+   - grand_total = 500,000
+   - paid_amount = 500,000
+   - payment_status = 'paid'
+
+2. Insert 2 record ke `sales.payments`:
+   - Record 1:
+     * transaction_id = UUID_TX2
+     * payment_method_id = 'CASH'
+     * amount = 200,000
+   - Record 2:
+     * transaction_id = UUID_TX2
+     * payment_method_id = 'EDC_MANDIRI'
+     * amount = 300,000
+     * payment_data = {"approval_code": "123456", "card_type": "VISA"} (JSONB)
+
+
+[CASE 4: Skenario Opname Kasir per Shift (Shift Closing & Cash Count)]
+--------------------------------------------------------------------------------
+Konteks: Kasir menutup shift operasional dan menghitung sisa kas fisik di laci.
+
+Langkah-langkah Eksekusi Database:
+1. Buka Shift (`sales.shifts`):
+   - Insert record shift baru dengan `opening_balance` (modal awal).
+
+2. Transaksi Berjalan & Cash Drop:
+   - Selama shift, kas masuk tercatat otomatis dari `sales.payments`.
+   - Jika ada pengambilan kas kecil, dicatat di `sales.cash_drops`.
+
+3. Tutup Shift (`sales.shifts` & `sales.shift_denominations`):
+   - Kasir menghitung fisik uang:
+     * Insert ke `sales.shift_denominations` (misal: 10 lembar 100rb, 5 lembar 50rb).
+   - Update `sales.shifts`:
+     * `closing_balance` = total hasil hitung fisik.
+     * `expected_balance` = modal awal + total transaksi cash - cash drop.
+     * `variance` = closing_balance - expected_balance (mencatat selisih kurang/lebih).
+     * `status` = 'closed'.

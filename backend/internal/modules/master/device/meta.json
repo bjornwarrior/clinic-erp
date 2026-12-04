@@ -1,0 +1,11 @@
+{
+  "entity": "Device",
+  "icon": "MonitorSmartphone",
+  "label": "Hardware Devices",
+  "nav_group": "Master: Organization",
+  "package": "device",
+  "permission": "master:device:read",
+  "route": "devices",
+  "schema": "master",
+  "table": "devices"
+}

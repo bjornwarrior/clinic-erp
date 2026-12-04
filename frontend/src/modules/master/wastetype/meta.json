@@ -1,0 +1,11 @@
+{
+  "entity": "WasteType",
+  "icon": "Trash2",
+  "label": "Waste Types",
+  "nav_group": "Master: System \u0026 Ops",
+  "package": "wastetype",
+  "permission": "master:waste_type:read",
+  "route": "waste-types",
+  "schema": "master",
+  "table": "waste_types"
+}

@@ -1,0 +1,11 @@
+{
+  "entity": "PaymentMethod",
+  "icon": "CreditCard",
+  "label": "Payment Methods",
+  "nav_group": "Master: Finance \u0026 Tax",
+  "package": "paymentmethod",
+  "permission": "master:payment_method:read",
+  "route": "payment-methods",
+  "schema": "master",
+  "table": "payment_methods"
+}

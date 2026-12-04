@@ -1,0 +1,11 @@
+{
+  "entity": "VendorCategory",
+  "icon": "Tags",
+  "label": "Vendor Categories",
+  "nav_group": "Master: Parties",
+  "package": "vendorcategory",
+  "permission": "master:vendor_category:read",
+  "route": "vendor-categories",
+  "schema": "master",
+  "table": "vendor_categories"
+}

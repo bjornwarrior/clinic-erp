@@ -1,0 +1,11 @@
+{
+  "entity": "SystemParameter",
+  "icon": "Sliders",
+  "label": "System Parameters",
+  "nav_group": "Master: System \u0026 Ops",
+  "package": "systemparameter",
+  "permission": "master:system_parameter:read",
+  "route": "system-parameters",
+  "schema": "master",
+  "table": "system_parameters"
+}

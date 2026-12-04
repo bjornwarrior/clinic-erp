@@ -1,0 +1,11 @@
+{
+  "entity": "Room",
+  "icon": "DoorOpen",
+  "label": "Treatment Rooms",
+  "nav_group": "Master: Organization",
+  "package": "room",
+  "permission": "master:room:read",
+  "route": "rooms",
+  "schema": "master",
+  "table": "rooms"
+}

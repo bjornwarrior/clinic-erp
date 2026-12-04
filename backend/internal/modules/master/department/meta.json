@@ -1,0 +1,11 @@
+{
+  "entity": "Department",
+  "icon": "FolderTree",
+  "label": "Departments",
+  "nav_group": "Master: Organization",
+  "package": "department",
+  "permission": "master:department:read",
+  "route": "departments",
+  "schema": "master",
+  "table": "departments"
+}

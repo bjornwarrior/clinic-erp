@@ -1,0 +1,11 @@
+{
+  "entity": "Outlet",
+  "icon": "Store",
+  "label": "Outlets \u0026 Branches",
+  "nav_group": "Master: Organization",
+  "package": "outlet",
+  "permission": "master:outlet:read",
+  "route": "outlets",
+  "schema": "master",
+  "table": "outlets"
+}

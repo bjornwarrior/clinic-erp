@@ -1,0 +1,103 @@
+RANGKUMAN TABEL SKEMA MASTER (42 TABEL)
+
+ENTITAS BISNIS, STRUKTUR ORGANISASI & LOKASI FISIK
+
+master.companies - Master entitas badan hukum, holding, PT, atau anak perusahaan.
+
+master.divisions - Master divisi operasional perusahaan.
+
+master.departments - Master departemen spesifik di bawah divisi.
+
+master.outlets - Master cabang fisik, toko, klinik, gudang, atau booth.
+
+master.rooms - Master ruang tindakan, perawatan, konsultasi, atau sterilisasi.
+
+master.devices - Master pendaftaran perangkat hardware (POS, EDC, Scanner, RFID).
+
+IDENTITY ACCESS MANAGEMENT (IAM) & RBAC
+
+master.users - Kredensial & identitas otentikasi login sistem global.
+
+master.roles - Master tingkat/peran pengguna (Admin, Kasir, Dokter, Perawat).
+
+master.permissions - Master hak akses granular sistem.
+
+master.user_roles - Tabel relasi many-to-many antara users dan roles.
+
+master.role_permissions - Tabel relasi many-to-many antara roles dan permissions.
+
+STAKEHOLDER INTI (PARTAI UTAMA)
+
+master.customers - Master profil identitas dasar pelanggan/pasien (SSOT PII).
+
+master.customer_groups - Master klasifikasi atau kategorisasi kelompok pelanggan.
+
+master.vendors - Master data pemasok, distributor, atau kontraktor eksternal.
+
+master.vendor_categories - Master kategorisasi jenis/tipe vendor.
+
+KATALOG PRODUK, TINDAKAN MEDIS & FORMULARIUM
+
+master.product_categories - Master hirarki kategori barang dan bahan baku.
+
+master.product_brands - Master merek/brand produk atau bahan konsumsi.
+
+master.units - Master satuan ukur dasar (Unit of Measurement / UOM).
+
+master.unit_conversions - Master aturan konversi antar satuan ukur (UOM).
+
+master.products - Katalog master barang jadi, obat, skincare, dan bahan baku (SKU).
+
+master.service_categories - Master kategorisasi jenis tindakan/layanan medis.
+
+master.services - Katalog master tindakan medis, konsultasi, dan perawatan.
+
+master.bundles - Master paket/racikan gabungan produk dan tindakan.
+
+TATA KELOLA MEDIS, LEGAL & REGISTRASI SPESIALIS
+
+master.practitioner_specialties - Master spesialisasi profesi medis dan praktisi.
+
+master.medical_icd10 - Master acuan standar diagnosis medis internasional (ICD-10).
+
+master.consent_templates - Master acuan template dokumen persetujuan medis.
+
+KONFIGURASI KEUANGAN, AKUNTANSI & PERPAJAKAN
+
+master.chart_of_accounts - Master Bagan Akun Standar (COA) untuk otomatisasi jurnal ERP.
+
+master.currencies - Master standar mata uang global dan acuan desimal.
+
+master.payment_methods - Master pilihan metode pembayaran transaksi.
+
+master.payment_gateways - Master penyedia layanan EDC dan gateway pembayaran.
+
+master.banks - Master daftar bank resmi untuk payroll dan rekening transaksi.
+
+master.tax_rates - Master acuan tarif perpajakan resmi pemerintah.
+
+INTEGRASI, SISTEM & DOKUMEN GOVERNANCE
+
+master.document_types - Master acuan/lookup jenis dan label dokumen sistem.
+
+master.sequence_numbers - Master generator dan pengatur penomoran otomatis dokumen unik.
+
+master.integration_endpoints - Master registrasi URL, kredensial, dan API endpoint eksternal.
+
+master.system_parameters - Master konfigurasi global aplikasi (Key-Value Store).
+
+CLASSIFICATION ASET, EKUITAS & LIMBAH
+
+master.asset_categories - Master klasifikasi aset tetap dan estimasi masa manfaat.
+
+master.equity_types - Master jenis instrumen modal/saham untuk Cap Table.
+
+master.waste_types - Master klasifikasi kategori limbah operasional dan medis (B3).
+
+LOGISTIK, WILAYAH & GEOGRAFI
+
+master.countries - Master data negara untuk kepatuhan pajak dan kewarganegaraan.
+
+master.regions - Master hirarki wilayah administratif (Provinsi, Kota, Kecamatan, Kode Pos).
+
+master.couriers - Master data penyedia layanan kurir dan ekspedisi pengiriman.

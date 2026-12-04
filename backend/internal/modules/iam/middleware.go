@@ -11,6 +11,10 @@ import (
 
 const authContextKey = "iam_auth_context"
 
+// Middleware is an alias for Service so generated modules can depend on a small,
+// stable contract (`*iam.Middleware`) while reusing Authenticate/RequirePermission.
+type Middleware = Service
+
 // GetAuthContext retrieves the authenticated context injected by Authenticate/RequirePermission.
 func GetAuthContext(c echo.Context) (*AuthContext, bool) {
 	raw := c.Get(authContextKey)

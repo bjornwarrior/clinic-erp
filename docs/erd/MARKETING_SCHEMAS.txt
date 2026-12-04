@@ -1,0 +1,148 @@
+DOKUMENTASI SKEMA DATABASE MARKETING: MARKETING SCHEMA
+================================================================================
+
+1. DAFTAR TABEL DALAM SKEMA (SUMMARY)
+--------------------------------------------------------------------------------
+- marketing.customer_segments
+- marketing.loyalty_programs
+- marketing.membership_tiers
+- marketing.vouchers
+- marketing.customer_vouchers
+- marketing.campaigns
+- marketing.campaign_outlets
+- marketing.campaign_channels
+- marketing.reward_redemptions
+- marketing.campaign_attributions
+- marketing.campaign_activity_logs
+- marketing.loyalty_point_ledger
+(12 tabel)
+
+
+2. PENJELASAN TABEL
+--------------------------------------------------------------------------------
+1. marketing.customer_segments
+   Segmentasi customer untuk targeting campaign. criteria JSONB menyimpan rule
+   (birthday month, min spend, tier, dsb.) — fleksibel tanpa ubah struktur.
+
+2. marketing.loyalty_programs
+   Program loyalty: POINTS/TIER/CASHBACK/MIXED. points_per_currency (berapa
+   poin per rupiah), expiry_months. Ini DEFINISI program — saldo poin customer
+   tetap hidup di customer_accounts.customer_loyalty_accounts.
+
+3. marketing.membership_tiers
+   Tier membership (SILVER/GOLD/PLATINUM/DIAMOND) per program: min_spend,
+   points_multiplier, benefits (JSONB: diskon, free service, priority booking).
+   Sinkron dengan customer_accounts.membership_types.
+
+4. marketing.vouchers
+   Definisi voucher/kupon: DISCOUNT_PERCENT/FIXED, CASHBACK, FREE_ITEM/SERVICE.
+   min_purchase, max_discount, valid period, usage_limit, per_customer_limit,
+   dan scope (applicable_outlet/product/service ids — NULL = semua).
+   Dasar dari sales.transaction_promotions.
+
+5. marketing.customer_vouchers
+   Voucher individual yang di-assign ke customer: voucher_code unik per
+   penerima, status ACTIVE/USED/EXPIRED/VOIDED, used_transaction_id
+   (traceability ke transaksi POS).
+
+6. marketing.campaigns
+   Header campaign: PROMO/LOYALTY_PUSH/RE_ENGAGEMENT/NEW_CUSTOMER/EVENT/
+   BIRTHDAY. Budget, status lifecycle DRAFT→SCHEDULED→RUNNING→COMPLETED/
+   CANCELLED, dibuat & di-approve oleh user.
+
+7. marketing.campaign_outlets
+   Outlet cakupan campaign (bisa sebagian outlet).
+
+8. marketing.campaign_channels
+   Channel komunikasi per campaign: WHATSAPP/INSTAGRAM/EMAIL/SMS/IN_APP/
+   WEBSITE/OUTLET. Audience segment, template, jadwal kirim, status.
+
+9. marketing.reward_redemptions
+   Penukaran poin loyalty → reward (VOUCHER/PRODUCT/SERVICE/CASHBACK).
+   points_spent, reward_value, status PENDING→FULFILLED/CANCELLED/EXPIRED.
+
+10. marketing.campaign_attributions
+    Atribusi penjualan ke campaign: campaign + transaction + revenue_attributed.
+    UNIQUE (transaction_id, campaign_id) — 1 transaksi max 1 atribusi per
+    campaign. Dasar ROI campaign & laporan efektivitas.
+
+11. marketing.campaign_activity_logs
+    Event log per customer per campaign: DELIVERED/OPENED/CLICKED/REDEEMED/
+    CONVERTED/UNSUBSCRIBED + metadata (device, link, dsb.).
+
+12. marketing.loyalty_point_ledger
+    LEDGER poin loyalty: transparan & auditable. points_change (+earn/-redeem/
+    -expire), balance_after, reason (EARN/REDEEM/EXPIRE/ADJUSTMENT/
+    REFUND_REVERSAL/BONUS). UNIQUE idempotent — aman untuk sinkronisasi
+    (pola sama dengan inventory.stock_deltas). Saldo akhir konsisten dengan
+    customer_accounts.customer_loyalty_accounts.
+
+
+3. HUBUNGAN DENGAN SKEMA LAIN
+--------------------------------------------------------------------------------
+customer_accounts (existing):
+  customer_loyalty_accounts  ← saldo poin & tier customer saat ini
+  customer_point_transactions ← transaksi poin (earn/redeem) — LEGGER di
+                                marketing.loyalty_point_ledger jadi sumber
+                                audit; customer_point_transactions bisa jadi
+                                view di atasnya
+  customer_referrals         ← atribusi referral (New Star) — dikonsumsi
+                                commission & marketing campaign referral
+
+sales (existing):
+  sales.transactions/transaction_items ← sumber revenue untuk atribusi
+  sales.transaction_promotions        ← voucher yang terpakai di POS
+                                         (join ke marketing.vouchers)
+
+master (existing):
+  master.customers                    ← profil customer
+  master.users                        ← pembuat/approver campaign
+  master.outlets                      ← cakupan outlet
+
+analytics (baru):
+  campaign_attributions → analytics.daily_sales_summaries (revenue per
+                          campaign di-evaluasi via KPI/attribution)
+
+
+4. DOKUMENTASI CASE BY CASE
+--------------------------------------------------------------------------------
+[CASE 1: Birthday Campaign + Voucher]
+--------------------------------------------------------------------------------
+Konteks: Campaign "Birthday Glow" Agustus 2026, diskon 20% maks Rp 500.000
+untuk member SILVER+.
+1. Segment: customer_segments "BIRTHDAY_AUG" (criteria JSONB).
+2. Campaign dibuat (status SCHEDULED), channel WHATSAPP + INSTAGRAM.
+3. Voucher BDAY-AUG-XXXX di-generate & di-assign per customer eligible
+   (customer_vouchers, expires_at = akhir bulan).
+4. Customer belanja: kasir input kode voucher → sales.transaction_promotions
+   tercatat + customer_vouchers.status = USED (used_transaction_id).
+5. ETL atribusi: campaign_attributions mencatat revenue_attributed dari
+   transaksi tersebut → evaluasi ROI campaign.
+
+[CASE 2: Loyalty Points Earn & Redeem (Alur Utuh)]
+--------------------------------------------------------------------------------
+1. Customer belanja Rp 1.000.000, program POINTS (1 poin per Rp 10.000,
+   multiplier GOLD = 1,5x):
+   * earn = 1.000.000 / 10.000 × 1,5 = 150 poin
+   * INSERT loyalty_point_ledger (points_change = +150, reason = EARN)
+   * UPDATE customer_accounts.customer_loyalty_accounts.points_balance
+2. Customer tukar 500 poin → voucher diskon Rp 50.000:
+   * reward_redemptions (points_spent = 500, reward = VOUCHER)
+   * loyalty_point_ledger (points_change = -500, reason = REDEEM)
+   * voucher di-assign (customer_vouchers)
+3. Voucher terpakai di POS → sales.transaction_promotions.
+4. Konsistensi: saldo di loyalty_point_ledger (balance_after) = saldo di
+   customer_accounts — dijamin idempotent UNIQUE (customer, tx, reason, qty).
+
+
+5. CATATAN DESAIN (PENTING)
+--------------------------------------------------------------------------------
+1. Saldo poin adalah data customer_accounts (SSOT); marketing menambahkan
+   LEDGER & program definition — tidak duplikasi saldo.
+2. Idempotency: loyalty_point_ledger UNIQUE (customer_id, transaction_id,
+   reason, points_change) — aman untuk retry sinkronisasi offline/online.
+3. Voucher scope pakai array UUID (outlet/product/service) — fleksibel tanpa
+   tabel pivot tambahan.
+4. campaign_attributions UNIQUE (transaction_id, campaign_id) mencegah
+   double-count revenue saat ETL dijalankan ulang.
+5. Numeric konsisten: NUMERIC(18,4) untuk uang, INT untuk poin.

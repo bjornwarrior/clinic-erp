@@ -1,0 +1,11 @@
+{
+  "entity": "Courier",
+  "icon": "Truck",
+  "label": "Couriers \u0026 Logistics",
+  "nav_group": "Master: System \u0026 Ops",
+  "package": "courier",
+  "permission": "master:courier:read",
+  "route": "couriers",
+  "schema": "master",
+  "table": "couriers"
+}

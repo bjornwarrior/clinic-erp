@@ -9,6 +9,7 @@ import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
 import { UsersListPage } from './modules/iam/UsersListPage'
+import { generatedRoutes } from './routes/generatedRoutes'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -77,6 +78,17 @@ export function App() {
                   </ProtectedRoute>
                 }
               />
+              {generatedRoutes.map((route) => (
+                <Route
+                  key={route.path}
+                  path={route.path}
+                  element={
+                    <ProtectedRoute permission={route.permission}>
+                      <DashboardLayout>{route.element}</DashboardLayout>
+                    </ProtectedRoute>
+                  }
+                />
+              ))}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>
