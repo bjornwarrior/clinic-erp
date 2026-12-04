@@ -1,0 +1,11 @@
+{
+  "entity": "CatalogPriceHistory",
+  "icon": "History",
+  "label": "Catalog Price Histories",
+  "nav_group": "Master: Audit Trail",
+  "package": "catalogpricehistory",
+  "permission": "logs:catalog_price_history:read",
+  "route": "catalog-price-histories",
+  "schema": "logs",
+  "table": "catalog_price_histories"
+}

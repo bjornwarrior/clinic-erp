@@ -1,0 +1,11 @@
+{
+  "entity": "Brand",
+  "icon": "Award",
+  "label": "Brands \u0026 Principals",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "brand",
+  "permission": "master:brand:read",
+  "route": "brands",
+  "schema": "master",
+  "table": "brands"
+}

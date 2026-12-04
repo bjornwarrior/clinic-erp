@@ -1,0 +1,11 @@
+{
+  "entity": "TreatmentIngredientHistory",
+  "icon": "History",
+  "label": "Treatment Ingredient Histories",
+  "nav_group": "Master: Audit Trail",
+  "package": "treatmentingredienthistory",
+  "permission": "logs:treatment_ingredient_history:read",
+  "route": "treatment-ingredient-histories",
+  "schema": "logs",
+  "table": "treatment_ingredient_histories"
+}

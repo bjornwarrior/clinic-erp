@@ -266,7 +266,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := generateBackendRegistry(modPath); err != nil {
+	if err := generateBackendRegistry(modPath, data.Schema); err != nil {
 		fmt.Printf("Error generate backend registry: %v\n", err)
 		os.Exit(1)
 	}
@@ -569,6 +569,10 @@ func buildTemplateData(
 		case "deleted_at":
 			td.HasDeletedAt = true
 			c.IsAuditCol = true
+		case "created_by_user_id", "updated_by_user_id", "changed_by_user_id":
+			// Audit stamp columns are populated by the application/trigger context,
+			// never directly by CRUD forms.
+			c.IsAuditCol = true
 		}
 		if c.IsPrimaryKey {
 			c.IsAuditCol = true
@@ -655,7 +659,9 @@ func buildTemplateData(
 	if td.HasCreatedAt {
 		td.DefaultSortSQL = "t.created_at"
 	} else {
-		td.DefaultSortSQL = "t." + quoteIdent(td.PKColumn)
+		// Rendered inside a double-quoted Go string literal in the template,
+		// so keep the identifier unquoted here. All generated PKs are `id`.
+		td.DefaultSortSQL = "t." + td.PKColumn
 	}
 
 	// Search expressions: own text columns + joined parent labels.
@@ -690,8 +696,14 @@ func navGroupFor(table string) string {
 	switch table {
 	case "companies", "divisions", "departments", "outlets", "rooms", "devices":
 		return "Master: Organization"
-	case "products", "product_categories", "product_brands", "units", "unit_conversions", "services", "service_categories", "bundles":
+	case "catalog_categories", "brands", "units", "unit_conversions",
+		"products", "ingredients", "treatments", "treatment_ingredients",
+		"administration_fees", "packages", "package_benefits", "package_benefit_items",
+		"memberships", "membership_benefits", "membership_benefit_items",
+		"catalog_prices":
 		return "Master: Catalog & Services"
+	case "catalog_price_histories", "treatment_ingredient_histories":
+		return "Master: Audit Trail"
 	case "customers", "customer_groups", "vendors", "vendor_categories":
 		return "Master: Parties"
 	case "practitioner_specialties", "medical_icd10", "consent_templates":
@@ -723,23 +735,43 @@ func resourceLabelFor(table, fallback string) string {
 	case "devices":
 		return "Hardware Devices"
 
-	// Catalog & Services
-	case "products":
-		return "Products & SKUs"
-	case "product_categories":
-		return "Product Categories"
-	case "product_brands":
-		return "Product Brands"
+	// Catalog & Services (Sprint 1.3)
+	case "catalog_categories":
+		return "Catalog Categories"
+	case "brands":
+		return "Brands & Principals"
 	case "units":
 		return "Units of Measure"
 	case "unit_conversions":
 		return "Unit Conversions"
-	case "services":
+	case "products":
+		return "Products & SKUs"
+	case "ingredients":
+		return "Ingredients & Raw Materials"
+	case "treatments":
 		return "Treatments & Services"
-	case "service_categories":
-		return "Service Categories"
-	case "bundles":
-		return "Treatment Bundles"
+	case "treatment_ingredients":
+		return "Treatment Formularium (BOM)"
+	case "administration_fees":
+		return "Administration Fees"
+	case "packages":
+		return "Packages & Bundles"
+	case "package_benefits":
+		return "Package Benefits"
+	case "package_benefit_items":
+		return "Package Benefit Items"
+	case "memberships":
+		return "Memberships"
+	case "membership_benefits":
+		return "Membership Benefits"
+	case "membership_benefit_items":
+		return "Membership Benefit Items"
+	case "catalog_prices":
+		return "Catalog Prices"
+	case "catalog_price_histories":
+		return "Catalog Price Histories"
+	case "treatment_ingredient_histories":
+		return "Treatment Ingredient Histories"
 
 	// Parties
 	case "customers":
@@ -821,23 +853,43 @@ func iconForTable(table string) string {
 	case "devices":
 		return "MonitorSmartphone"
 
-	// Catalog & Services
-	case "products":
-		return "Package"
-	case "product_categories":
-		return "Layers"
-	case "product_brands":
+	// Catalog & Services (Sprint 1.3)
+	case "catalog_categories":
+		return "FolderTree"
+	case "brands":
 		return "Award"
 	case "units":
 		return "Ruler"
 	case "unit_conversions":
 		return "ArrowLeftRight"
-	case "services":
+	case "products":
+		return "Package"
+	case "ingredients":
+		return "FlaskConical"
+	case "treatments":
 		return "Stethoscope"
-	case "service_categories":
-		return "LayoutGrid"
-	case "bundles":
+	case "treatment_ingredients":
+		return "ClipboardList"
+	case "administration_fees":
+		return "Receipt"
+	case "packages":
 		return "Gift"
+	case "package_benefits":
+		return "Layers"
+	case "package_benefit_items":
+		return "ListChecks"
+	case "memberships":
+		return "Crown"
+	case "membership_benefits":
+		return "CalendarClock"
+	case "membership_benefit_items":
+		return "ListChecks"
+	case "catalog_prices":
+		return "Banknote"
+	case "catalog_price_histories":
+		return "History"
+	case "treatment_ingredient_histories":
+		return "History"
 
 	// Parties
 	case "customers":
@@ -1268,8 +1320,8 @@ func scanModuleMeta(root string) ([]moduleMeta, error) {
 	return metas, nil
 }
 
-func generateBackendRegistry(modPath string) error {
-	metas, err := scanModuleMeta(filepath.Join("internal", "modules", "master"))
+func generateBackendRegistry(modPath, schema string) error {
+	metas, err := scanModuleMeta(filepath.Join("internal", "modules", schema))
 	if err != nil {
 		return err
 	}
@@ -1278,13 +1330,13 @@ func generateBackendRegistry(modPath string) error {
 	var routeCalls strings.Builder
 	var resourceCalls strings.Builder
 	for _, m := range metas {
-		fmt.Fprintf(&imports, "\t%q\n", modPath+"/internal/modules/master/"+m.Package)
+		fmt.Fprintf(&imports, "\t%q\n", modPath+"/internal/modules/"+schema+"/"+m.Package)
 		fmt.Fprintf(&routeCalls, "\t%s.NewHandler(%s.NewService(%s.NewRepository(db))).RegisterRoutes(v1, mw)\n", m.Package, m.Package, m.Package)
 		fmt.Fprintf(&resourceCalls, "\t\t%s.ResourceDefinition(),\n", m.Package)
 	}
 
 	content := `// Code generated by backend/gen. DO NOT EDIT.
-package master
+package ` + schema + `
 
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -1292,7 +1344,7 @@ import (
 	"{{.ModulePath}}/internal/modules/iam"
 {{.Imports}})
 
-// RegisterGeneratedRoutes mounts every generated master-data module under /api/v1.
+// RegisterGeneratedRoutes mounts every generated ` + schema + ` module under /api/v1.
 func RegisterGeneratedRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 {{.Routes}}}
 
@@ -1314,17 +1366,27 @@ func init() {
 		"{{.Resources}}", resourceCalls.String(),
 	).Replace(content)
 
-	if err := os.MkdirAll(filepath.Join("internal", "modules", "master"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join("internal", "modules", schema), 0o755); err != nil {
 		return err
 	}
-	return renderAndWriteGo(filepath.Join("internal", "modules", "master", "generated_registry.go"), raw, TemplateData{})
+	return renderAndWriteGo(filepath.Join("internal", "modules", schema, "generated_registry.go"), raw, TemplateData{})
 }
 
 func generateFrontendRouting(frontendRoot string) error {
-	metas, err := scanModuleMeta(filepath.Join(frontendRoot, "modules", "master"))
-	if err != nil {
-		return err
+	var metas []moduleMeta
+	for _, schema := range []string{"master", "logs"} {
+		schemaMetas, err := scanModuleMeta(filepath.Join(frontendRoot, "modules", schema))
+		if err != nil {
+			return err
+		}
+		metas = append(metas, schemaMetas...)
 	}
+	sort.Slice(metas, func(i, j int) bool {
+		if metas[i].Schema != metas[j].Schema {
+			return metas[i].Schema < metas[j].Schema
+		}
+		return metas[i].Table < metas[j].Table
+	})
 
 	// generatedRoutes.tsx
 	var routeImports strings.Builder
@@ -1479,10 +1541,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	{{- if .NeedsUUID}}
 
-	"github.com/google/uuid"
-	{{- end}}
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -1670,10 +1729,6 @@ package {{.PackageName}}
 
 import (
 	"context"
-	{{- if .NeedsUUID}}
-
-	"github.com/google/uuid"
-	{{- end}}
 )
 
 type {{.EntityName}}Service struct {
@@ -2044,8 +2099,10 @@ function use{{.Prefix}}Options() {
   return useQuery({
     queryKey: ['reference-options', '/{{.RefSchema}}/{{.RefRoute}}'],
     queryFn: async () => {
-      const res = await apiClient.get<ApiEnvelope<ReferenceOption[]>>('/{{.RefSchema}}/{{.RefRoute}}', { params: { limit: 100 } })
-      return res.data.data ?? []
+      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/{{.RefSchema}}/{{.RefRoute}}', { params: { limit: 100 } })
+      const payload = res.data.data
+      if (Array.isArray(payload)) return payload
+      return payload?.items ?? []
     },
     staleTime: 60_000,
   })
@@ -2306,8 +2363,10 @@ function use{{.Prefix}}Options() {
   return useQuery({
     queryKey: ['reference-options', '/{{.RefSchema}}/{{.RefRoute}}'],
     queryFn: async () => {
-      const res = await apiClient.get<ApiEnvelope<ReferenceOption[]>>('/{{.RefSchema}}/{{.RefRoute}}', { params: { limit: 100 } })
-      return res.data.data ?? []
+      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/{{.RefSchema}}/{{.RefRoute}}', { params: { limit: 100 } })
+      const payload = res.data.data
+      if (Array.isArray(payload)) return payload
+      return payload?.items ?? []
     },
     staleTime: 60_000,
   })

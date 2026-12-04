@@ -1,0 +1,11 @@
+{
+  "entity": "PackageBenefit",
+  "icon": "Layers",
+  "label": "Package Benefits",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "packagebenefit",
+  "permission": "master:package_benefit:read",
+  "route": "package-benefits",
+  "schema": "master",
+  "table": "package_benefits"
+}

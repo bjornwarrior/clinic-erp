@@ -1,0 +1,11 @@
+{
+  "entity": "CatalogPrice",
+  "icon": "Banknote",
+  "label": "Catalog Prices",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "catalogprice",
+  "permission": "master:catalog_price:read",
+  "route": "catalog-prices",
+  "schema": "master",
+  "table": "catalog_prices"
+}

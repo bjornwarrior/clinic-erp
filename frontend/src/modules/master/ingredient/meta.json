@@ -1,0 +1,11 @@
+{
+  "entity": "Ingredient",
+  "icon": "FlaskConical",
+  "label": "Ingredients \u0026 Raw Materials",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "ingredient",
+  "permission": "master:ingredient:read",
+  "route": "ingredients",
+  "schema": "master",
+  "table": "ingredients"
+}

@@ -1,0 +1,11 @@
+{
+  "entity": "MembershipBenefitItem",
+  "icon": "ListChecks",
+  "label": "Membership Benefit Items",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "membershipbenefititem",
+  "permission": "master:membership_benefit_item:read",
+  "route": "membership-benefit-items",
+  "schema": "master",
+  "table": "membership_benefit_items"
+}

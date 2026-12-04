@@ -1,0 +1,11 @@
+{
+  "entity": "MembershipBenefit",
+  "icon": "CalendarClock",
+  "label": "Membership Benefits",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "membershipbenefit",
+  "permission": "master:membership_benefit:read",
+  "route": "membership-benefits",
+  "schema": "master",
+  "table": "membership_benefits"
+}

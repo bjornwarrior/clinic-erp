@@ -1,0 +1,11 @@
+{
+  "entity": "Membership",
+  "icon": "Crown",
+  "label": "Memberships",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "membership",
+  "permission": "master:membership:read",
+  "route": "memberships",
+  "schema": "master",
+  "table": "memberships"
+}
