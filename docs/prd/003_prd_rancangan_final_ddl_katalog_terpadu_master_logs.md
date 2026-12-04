@@ -714,22 +714,104 @@ CREATE INDEX idx_logs_treatment_ing_histories ON logs.treatment_ingredient_histo
 
 ## 6. Rencana Navigasi Sidebar (`Master -> Catalog`)
 
-Seluruh tabel di atas dikelompokkan ke dalam sub-grup **`Catalog`** di bawah header **`MASTER`** pada sidebar aplikasi:
+Sesuai override UI/UX (lihat `docs/prompt/0004_prompt_uix_master_catalog.md`), sidebar hanya menampilkan **entitas induk** Catalog. Tabel anak (`catalog_prices`, `treatment_ingredients`, `package_benefits`, `package_benefit_items`, `membership_benefits`, `membership_benefit_items`) dan seluruh tabel `logs.*` **disembunyikan dari sidebar**, namun API, tipe, dan route-nya tetap tersedia untuk *deep link* serta dipakai di dalam workspace induk.
 
-* **Catalog**
-  1. `Products` (`/master/products`)
-  2. `Ingredients` (`/master/ingredients`)
-  3. `Treatments` (`/master/treatments`)
-  4. `Treatment Ingredients` (`/master/treatment-ingredients`)
-  5. `Administration Fees` (`/master/administration-fees`)
-  6. `Packages` (`/master/packages`)
-  7. `Package Benefits` (`/master/package-benefits`)
-  8. `Package Benefit Items` (`/master/package-benefit-items`)
-  9. `Memberships` (`/master/memberships`)
-  10. `Membership Benefits` (`/master/membership-benefits`)
-  11. `Membership Benefit Items` (`/master/membership-benefit-items`)
-  12. `Catalog Prices` (`/master/catalog-prices`)
-  13. `Catalog Categories` (`/master/catalog-categories`)
-  14. `Brands` (`/master/brands`)
-  15. `Units` (`/master/units`)
-  16. `Unit Conversions` (`/master/unit-conversions`)
+* **Catalog** (sub-grup di bawah header `MASTER`)
+  1. `Products` (`/master/products`) — tab internal `Retail Goods` & `Ingredients / Bahan Baku`
+  2. `Treatments` (`/master/treatments`)
+  3. `Administration Fees` (`/master/administration-fees`)
+  4. `Packages (Bundles)` (`/master/packages`)
+  5. `Memberships` (`/master/memberships`)
+
+> Catatan: `Ingredients` tidak berdiri sendiri di sidebar. Daftar bahan baku diakses melalui tab pada halaman Products (`/master/products` dengan filter `ingredients`) dan tetap memiliki route `/master/ingredients[/new|/:id]` untuk kebutuhan deep link.
+
+---
+
+## 7. Detail Implementasi UI/UX — Specialized Catalog Workspaces
+
+Bagian ini melengkapi FR di atas dengan keputusan desain UI/UX yang sudah diimplementasikan pada `frontend/src/modules/catalog/`.
+
+### 7.1 Peta Route
+
+| Route | Komponen | Keterangan |
+| --- | --- | --- |
+| `/master/products` | `ProductListPage` | Daftar gabungan *Retail Goods* + *Ingredients* dengan pill filter. |
+| `/master/products/new`, `/master/products/:id` | `ProductWorkspace` | Workspace 4 tab untuk produk jual. |
+| `/master/ingredients` | `ProductListPage` (`initialFilter="ingredients"`) | Deep link daftar bahan baku. |
+| `/master/ingredients/new`, `/master/ingredients/:id` | `IngredientWorkspace` | Editor bahan baku (tanpa harga jual). |
+| `/master/treatments` | `TreatmentListPage` | Daftar treatment dengan badge BOM & durasi. |
+| `/master/treatments/new`, `/master/treatments/:id` | `TreatmentWorkspace` | Workspace 4 tab treatment. |
+| `/master/packages` | `PackageListPage` | Daftar paket + harga global/floor. |
+| `/master/packages/new`, `/master/packages/:id` | `PackageWorkspace` | Workspace 4 tab paket. |
+| `/master/memberships` | `MembershipListPage` | Daftar membership + siklus & rollover. |
+| `/master/memberships/new`, `/master/memberships/:id` | `MembershipWorkspace` | Workspace 4 tab membership. |
+
+Route anak dan log yang dihasilkan generator (`/master/catalog-prices`, `/master/package-benefits`, `/master/catalog-price-histories`, dst.) tetap terdaftar di `generatedRoutes.tsx` untuk deep link, tetapi tidak muncul di sidebar.
+
+### 7.2 Daftar Produk Terpadu
+
+- Satu tabel menggabungkan `master.products` dan `master.ingredients` (masing-masing diambil `limit: 100`), lalu dipaginasi di klien 10 baris per halaman.
+- Pill filter: **Semua**, **Produk Jual (Goods)**, **Bahan Baku (Ingredients)**, **Pre-Order Only**.
+- Badge baris produk: `PO • {preorder_lead_time_days} Hari` bila `is_preorder` aktif.
+- Kolom harga menampilkan harga regular, teks kecil `Floor: Rp ...`, dan jumlah override outlet (`{n} cabang`).
+- Tabel treatment menampilkan badge `BOM v{bom_version}` dan `{duration_minutes} mnt`.
+
+### 7.3 Struktur Tab Workspace
+
+Semua workspace memakai `TabBar` yang sama dengan 4 tab:
+
+1. **General & Rules**
+   - Product: pre-order bersyarat (`is_preorder` → `preorder_lead_time_days > 0`, selain itu `NULL`), tipe produk, branding, dan atribut pelacakan.
+   - Treatment: durasi (`duration_minutes`), masa berlaku (`validity_months`), kategori, `requires_doctor`, `requires_consent`, serta tampilan `bom_version`.
+   - Package: `validity_months`, `is_shareable`, kategori, status.
+   - Membership: `duration_months`, `cycle_length_months`, `is_quota_rollover`, `grace_period_days`, dan ringkasan jumlah siklus.
+2. **Pricing & Floor Price Matrix** — lihat 7.4.
+3. **Builder bersarang** — BOM untuk treatment, shared quota pool untuk package, dan cycle builder untuk membership (lihat 7.5–7.7).
+4. **Audit History** — timeline diff dari tabel `logs.*` (lihat 7.8).
+
+Tab Pricing/Builder/Audit dinonaktifkan saat entitas masih baru dan baru aktif setelah entitas tersimpan (mendapat `id`).
+
+### 7.4 Pricing & Floor Price Matrix
+
+- Baris **global** (`outlet_id = null`) selalu ditampilkan lebih dulu, diikuti baris override outlet.
+- Tombol **Tambah Override Outlet** menambah baris dengan pilihan outlet yang belum terpakai.
+- Field per baris: outlet, currency, tax rate, `is_tax_inclusive`, regular price, bottom price, `effective_from`, `effective_to`, `change_reason`, dan status aktif.
+- Validasi inline ketat: `bottom_price` tidak boleh lebih besar dari `regular_price`; baris ditolak sebelum request dikirim dan pesan error ditampilkan di baris tersebut.
+- Harga global ditampilkan sebagai harga dasar pada daftar Products, Packages, dan Memberships; jumlah override outlet dihitung dari harga aktif per parent.
+- Pengambilan data memakai satu hook `useAllCatalogPrices()` (`limit: 100`, `is_active: true`) yang di-group per FK parent untuk menghindari N+1 request.
+
+### 7.5 Treatment BOM Builder
+
+- Baris formularium menampilkan ingredient picker inline, takaran, satuan, flag **Wajib**, **Tagih Ekstra**, status aktif, dan `change_reason`.
+- Baris baru dapat ditambahkan langsung dari builder; baris existing dapat diubah/dihapus.
+- Setiap perubahan otomatis menaikkan `master.treatments.bom_version` melalui trigger dan muncul di tab Audit.
+- Header builder menampilkan ringkasan `BOM Version`, total bahan aktif, jumlah wajib, dan jumlah billable extra.
+
+### 7.6 Package Shared Quota Pool (3 Level)
+
+1. **Benefit card** — kode, nama, deskripsi, quota total pool, satuan, harga alokasi per quota, urutan, status.
+2. **Choice item** — memilih `TREATMENT` atau `PRODUCT`, `quota_weight`, `override_allocated_price` opsional, dan status aktif. Satu quota pool dipakai bersama oleh seluruh choice item, sehingga pemakaian salah satu item mengurangi saldo pool yang sama.
+3. **Allocation summary** — kartu ringkasan jumlah benefit aktif, total quota, dan nilai alokasi (`quota × harga per quota`).
+
+### 7.7 Membership Cycle Builder & Live Preview
+
+- Memakai builder kuota yang sama dengan mode `membership`, dengan field tambahan **Berlaku Pada Siklus**:
+  - kosong (`NULL`) = benefit berlaku pada **semua siklus**;
+  - angka `N` = benefit hanya berlaku pada siklus ke-`N`.
+- **Live Cycle Preview** menghitung `ceil(duration_months / cycle_length_months)` siklus, menampilkan rentang bulan tiap siklus, benefit yang berlaku, dan total kuota per siklus.
+- Ringkasan tambahan: jumlah benefit semua siklus, benefit spesifik siklus, dan nilai alokasi per siklus.
+
+### 7.8 Audit History Timeline
+
+- Sumber data: `logs.catalog_price_histories` dan `logs.treatment_ingredient_histories`.
+- Setiap entri menampilkan timestamp, user pelaku (`changed_by_user_name`), badge aksi (`INSERT`/`UPDATE`/`DELETE`), nilai lama → nilai baru, dan `change_reason`.
+- Untuk menampilkan user pelaku, handler `catalogprice` dan `treatmentingredient` mengisi `updated_by_user_id` dari `iam.GetAuthContext`, karena trigger membaca kolom tersebut.
+- Timeline price dipakai pada tab Audit Products/Treatments/Packages/Memberships; timeline BOM ditampilkan khusus pada tab Audit Treatment.
+
+### 7.9 Komponen & Hook Bersama
+
+- `ui.tsx`: `PageHeader`, `SectionCard`, `TabBar`, `Field`, `TextInput`, `SelectInput`, `TextArea`, `Toggle`, `Button`, `Badge`, `Alert`, `EmptyState`, `LoadingBlock`, `StatCard`.
+- `hooks.ts`: query opsi (categories, outlets, currencies, tax rates, units, ingredients, treatments, products), `useAllCatalogPrices()`, `useTreatmentIngredients()`, `usePackageBenefits()`, `useMembershipBenefits()`, dan item builder.
+- `format.ts`: format Rupiah/angka, `humanizeEnum`, dan helper tanggal.
+- Semua aksi mutasi dibungkus `PermissionGuard` dengan permission `master:<entity>:create|update|delete`; tombol baca mengikuti permission `:read`.
+- Seluruh halaman memakai token Tailwind yang sudah ada (`--bg-surface`, `--border-card`, `--primary`, dst.) dan ikon `lucide-react`.
