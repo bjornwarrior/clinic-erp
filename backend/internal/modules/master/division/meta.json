@@ -1,0 +1,11 @@
+{
+  "entity": "Division",
+  "icon": "Network",
+  "label": "Divisions",
+  "nav_group": "Master: Organization",
+  "package": "division",
+  "permission": "master:division:read",
+  "route": "divisions",
+  "schema": "master",
+  "table": "divisions"
+}

@@ -1,0 +1,11 @@
+{
+  "entity": "ConsentTemplate",
+  "icon": "FileCheck",
+  "label": "Consent Templates",
+  "nav_group": "Master: Clinical \u0026 Legal",
+  "package": "consenttemplate",
+  "permission": "master:consent_template:read",
+  "route": "consent-templates",
+  "schema": "master",
+  "table": "consent_templates"
+}

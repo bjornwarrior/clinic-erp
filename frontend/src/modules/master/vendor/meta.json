@@ -1,0 +1,11 @@
+{
+  "entity": "Vendor",
+  "icon": "Truck",
+  "label": "Vendors \u0026 Suppliers",
+  "nav_group": "Master: Parties",
+  "package": "vendor",
+  "permission": "master:vendor:read",
+  "route": "vendors",
+  "schema": "master",
+  "table": "vendors"
+}

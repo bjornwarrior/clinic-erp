@@ -1,0 +1,11 @@
+{
+  "entity": "PractitionerSpecialty",
+  "icon": "GraduationCap",
+  "label": "Practitioner Specialties",
+  "nav_group": "Master: Clinical \u0026 Legal",
+  "package": "practitionerspecialty",
+  "permission": "master:practitioner_specialty:read",
+  "route": "practitioner-specialties",
+  "schema": "master",
+  "table": "practitioner_specialties"
+}

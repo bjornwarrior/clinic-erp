@@ -5,28 +5,91 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/modules/master/assetcategory"
+	"github.com/username/project-erp/backend/internal/modules/master/bank"
+	"github.com/username/project-erp/backend/internal/modules/master/chartofaccount"
 	"github.com/username/project-erp/backend/internal/modules/master/company"
+	"github.com/username/project-erp/backend/internal/modules/master/consenttemplate"
+	"github.com/username/project-erp/backend/internal/modules/master/country"
+	"github.com/username/project-erp/backend/internal/modules/master/courier"
+	"github.com/username/project-erp/backend/internal/modules/master/currency"
+	"github.com/username/project-erp/backend/internal/modules/master/customergroup"
+	"github.com/username/project-erp/backend/internal/modules/master/department"
 	"github.com/username/project-erp/backend/internal/modules/master/device"
+	"github.com/username/project-erp/backend/internal/modules/master/division"
+	"github.com/username/project-erp/backend/internal/modules/master/documenttype"
+	"github.com/username/project-erp/backend/internal/modules/master/equitytype"
+	"github.com/username/project-erp/backend/internal/modules/master/medicalicd10"
 	"github.com/username/project-erp/backend/internal/modules/master/outlet"
+	"github.com/username/project-erp/backend/internal/modules/master/paymentmethod"
+	"github.com/username/project-erp/backend/internal/modules/master/practitionerspecialty"
+	"github.com/username/project-erp/backend/internal/modules/master/region"
 	"github.com/username/project-erp/backend/internal/modules/master/room"
+	"github.com/username/project-erp/backend/internal/modules/master/systemparameter"
+	"github.com/username/project-erp/backend/internal/modules/master/taxrate"
+	"github.com/username/project-erp/backend/internal/modules/master/vendor"
+	"github.com/username/project-erp/backend/internal/modules/master/vendorcategory"
+	"github.com/username/project-erp/backend/internal/modules/master/wastetype"
 )
 
 // RegisterGeneratedRoutes mounts every generated master-data module under /api/v1.
 func RegisterGeneratedRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
+	assetcategory.NewHandler(assetcategory.NewService(assetcategory.NewRepository(db))).RegisterRoutes(v1, mw)
+	bank.NewHandler(bank.NewService(bank.NewRepository(db))).RegisterRoutes(v1, mw)
+	chartofaccount.NewHandler(chartofaccount.NewService(chartofaccount.NewRepository(db))).RegisterRoutes(v1, mw)
 	company.NewHandler(company.NewService(company.NewRepository(db))).RegisterRoutes(v1, mw)
+	consenttemplate.NewHandler(consenttemplate.NewService(consenttemplate.NewRepository(db))).RegisterRoutes(v1, mw)
+	country.NewHandler(country.NewService(country.NewRepository(db))).RegisterRoutes(v1, mw)
+	courier.NewHandler(courier.NewService(courier.NewRepository(db))).RegisterRoutes(v1, mw)
+	currency.NewHandler(currency.NewService(currency.NewRepository(db))).RegisterRoutes(v1, mw)
+	customergroup.NewHandler(customergroup.NewService(customergroup.NewRepository(db))).RegisterRoutes(v1, mw)
+	department.NewHandler(department.NewService(department.NewRepository(db))).RegisterRoutes(v1, mw)
 	device.NewHandler(device.NewService(device.NewRepository(db))).RegisterRoutes(v1, mw)
+	division.NewHandler(division.NewService(division.NewRepository(db))).RegisterRoutes(v1, mw)
+	documenttype.NewHandler(documenttype.NewService(documenttype.NewRepository(db))).RegisterRoutes(v1, mw)
+	equitytype.NewHandler(equitytype.NewService(equitytype.NewRepository(db))).RegisterRoutes(v1, mw)
+	medicalicd10.NewHandler(medicalicd10.NewService(medicalicd10.NewRepository(db))).RegisterRoutes(v1, mw)
 	outlet.NewHandler(outlet.NewService(outlet.NewRepository(db))).RegisterRoutes(v1, mw)
+	paymentmethod.NewHandler(paymentmethod.NewService(paymentmethod.NewRepository(db))).RegisterRoutes(v1, mw)
+	practitionerspecialty.NewHandler(practitionerspecialty.NewService(practitionerspecialty.NewRepository(db))).RegisterRoutes(v1, mw)
+	region.NewHandler(region.NewService(region.NewRepository(db))).RegisterRoutes(v1, mw)
 	room.NewHandler(room.NewService(room.NewRepository(db))).RegisterRoutes(v1, mw)
+	systemparameter.NewHandler(systemparameter.NewService(systemparameter.NewRepository(db))).RegisterRoutes(v1, mw)
+	taxrate.NewHandler(taxrate.NewService(taxrate.NewRepository(db))).RegisterRoutes(v1, mw)
+	vendorcategory.NewHandler(vendorcategory.NewService(vendorcategory.NewRepository(db))).RegisterRoutes(v1, mw)
+	vendor.NewHandler(vendor.NewService(vendor.NewRepository(db))).RegisterRoutes(v1, mw)
+	wastetype.NewHandler(wastetype.NewService(wastetype.NewRepository(db))).RegisterRoutes(v1, mw)
 }
 
 // GeneratedResources exposes generated permission metadata so IAM can merge it
 // into PermissionRegistry during startup (Filament Shield matrix).
 func GeneratedResources() []iam.ResourceDef {
 	return []iam.ResourceDef{
+		assetcategory.ResourceDefinition(),
+		bank.ResourceDefinition(),
+		chartofaccount.ResourceDefinition(),
 		company.ResourceDefinition(),
+		consenttemplate.ResourceDefinition(),
+		country.ResourceDefinition(),
+		courier.ResourceDefinition(),
+		currency.ResourceDefinition(),
+		customergroup.ResourceDefinition(),
+		department.ResourceDefinition(),
 		device.ResourceDefinition(),
+		division.ResourceDefinition(),
+		documenttype.ResourceDefinition(),
+		equitytype.ResourceDefinition(),
+		medicalicd10.ResourceDefinition(),
 		outlet.ResourceDefinition(),
+		paymentmethod.ResourceDefinition(),
+		practitionerspecialty.ResourceDefinition(),
+		region.ResourceDefinition(),
 		room.ResourceDefinition(),
+		systemparameter.ResourceDefinition(),
+		taxrate.ResourceDefinition(),
+		vendorcategory.ResourceDefinition(),
+		vendor.ResourceDefinition(),
+		wastetype.ResourceDefinition(),
 	}
 }
 

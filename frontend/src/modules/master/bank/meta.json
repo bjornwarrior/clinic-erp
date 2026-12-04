@@ -1,0 +1,11 @@
+{
+  "entity": "Bank",
+  "icon": "Landmark",
+  "label": "Banks",
+  "nav_group": "Master: Finance \u0026 Tax",
+  "package": "bank",
+  "permission": "master:bank:read",
+  "route": "banks",
+  "schema": "master",
+  "table": "banks"
+}

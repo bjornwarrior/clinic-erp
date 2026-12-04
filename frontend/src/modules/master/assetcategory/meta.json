@@ -1,0 +1,11 @@
+{
+  "entity": "AssetCategory",
+  "icon": "Briefcase",
+  "label": "Asset Categories",
+  "nav_group": "Master: System \u0026 Ops",
+  "package": "assetcategory",
+  "permission": "master:asset_category:read",
+  "route": "asset-categories",
+  "schema": "master",
+  "table": "asset_categories"
+}

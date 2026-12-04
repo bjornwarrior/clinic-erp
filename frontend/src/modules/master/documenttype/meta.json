@@ -1,0 +1,11 @@
+{
+  "entity": "DocumentType",
+  "icon": "FileSpreadsheet",
+  "label": "Document Types",
+  "nav_group": "Master: System \u0026 Ops",
+  "package": "documenttype",
+  "permission": "master:document_type:read",
+  "route": "document-types",
+  "schema": "master",
+  "table": "document_types"
+}

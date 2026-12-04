@@ -8,7 +8,6 @@ import {
   LogOut,
   Menu,
   Moon,
-  Package,
   Shield,
   Sparkles,
   Sun,
@@ -17,7 +16,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME } from '../api/client'
 import { PermissionGuard } from '../components/PermissionGuard'
@@ -33,11 +32,74 @@ interface SidebarItem {
   disabled?: boolean
 }
 
+interface SidebarSubGroup {
+  id: string
+  label: string
+  items: SidebarItem[]
+}
+
 interface SidebarGroup {
   id: string
   label: string
   anyOf?: string[]
-  items: SidebarItem[]
+  items?: SidebarItem[]
+  subGroups?: SidebarSubGroup[]
+}
+
+const MASTER_GROUP_ORDER = [
+  'Organization',
+  'Catalog & Services',
+  'Parties',
+  'Clinical & Legal',
+  'Finance & Tax',
+  'Geography',
+  'System & Ops',
+  'General',
+]
+
+function formatMasterSubGroupLabel(rawGroup: string): string {
+  const cleaned = rawGroup.replace(/^Master:\s*/i, '').trim()
+  if (!cleaned || cleaned.toLowerCase() === 'master data') {
+    return 'General'
+  }
+  return cleaned
+}
+
+function buildMasterSubGroups(): SidebarSubGroup[] {
+  if (generatedMasterNav.length === 0) return []
+
+  const grouped = new Map<string, SidebarItem[]>()
+  for (const item of generatedMasterNav) {
+    const label = formatMasterSubGroupLabel(item.group || 'Master Data')
+    const list = grouped.get(label) ?? []
+    list.push({
+      to: item.to,
+      label: item.label,
+      icon: item.icon,
+      permission: item.permission,
+    })
+    grouped.set(label, list)
+  }
+
+  const orderedLabels = [
+    ...MASTER_GROUP_ORDER.filter((label) => grouped.has(label)),
+    ...Array.from(grouped.keys())
+      .filter((label) => !MASTER_GROUP_ORDER.includes(label))
+      .sort((a, b) => a.localeCompare(b)),
+  ]
+
+  return orderedLabels.map((label) => {
+    const slug = label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+
+    return {
+      id: `master-sub-${slug}`,
+      label,
+      items: (grouped.get(label) ?? []).sort((a, b) => a.label.localeCompare(b.label)),
+    }
+  })
 }
 
 export function DashboardLayout({ children }: { children: ReactNode }) {
@@ -49,6 +111,9 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set(['overview']))
+  const [openSubGroups, setOpenSubGroups] = useState<Set<string>>(() => new Set())
+
+  const masterSubGroups = useMemo(() => buildMasterSubGroups(), [])
 
   const groups: SidebarGroup[] = [
     {
@@ -65,18 +130,13 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         { to: '/iam/users', label: 'Users', icon: Users, permission: 'iam:user:read' },
       ],
     },
-    ...(generatedMasterNav.length > 0
+    ...(masterSubGroups.length > 0
       ? [
           {
             id: 'master',
-            label: 'Master Data',
+            label: 'Master',
             anyOf: generatedMasterNav.map((item) => item.permission),
-            items: generatedMasterNav.map((item) => ({
-              to: item.to,
-              label: item.label,
-              icon: item.icon,
-              permission: item.permission,
-            })),
+            subGroups: masterSubGroups,
           },
         ]
       : []),
@@ -84,11 +144,9 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
       id: 'operations',
       label: 'Operasional Klinik',
       items: [
-        { to: '/master/outlets', label: 'Cabang & Ruangan', icon: Building2, disabled: true },
-        { to: '/patients', label: 'Pasien & CRM', icon: UserCheck, disabled: true },
-        { to: '/products', label: 'Katalog Produk', icon: Package, disabled: true },
-        { to: '/services', label: 'Tindakan Medis', icon: Sparkles, disabled: true },
-        { to: '/accounting', label: 'Akuntansi (COA)', icon: Wallet, disabled: true },
+        { to: '/queue', label: 'Antrean & Registrasi', icon: UserCheck, disabled: true },
+        { to: '/emr', label: 'Rekam Medis & EMR', icon: Sparkles, disabled: true },
+        { to: '/pos', label: 'Kasir & Billing POS', icon: Wallet, disabled: true },
       ],
     },
   ]
@@ -96,9 +154,15 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
   const visibleGroups = groups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !item.permission || hasPermission(item.permission)),
+      items: group.items?.filter((item) => !item.permission || hasPermission(item.permission)),
+      subGroups: group.subGroups
+        ?.map((sub) => ({
+          ...sub,
+          items: sub.items.filter((item) => !item.permission || hasPermission(item.permission)),
+        }))
+        .filter((sub) => sub.items.length > 0),
     }))
-    .filter((group) => group.items.length > 0)
+    .filter((group) => (group.items?.length ?? 0) > 0 || (group.subGroups?.length ?? 0) > 0)
     .filter((group) => !group.anyOf || group.anyOf.some((permission) => hasPermission(permission)))
 
   const isItemActive = (item: SidebarItem) => {
@@ -107,19 +171,33 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
     return location.pathname === item.to || location.pathname.startsWith(`${item.to}/`)
   }
 
-  const activeGroupId = visibleGroups.find((group) => group.items.some(isItemActive))?.id
-  const [lastAutoOpenGroup, setLastAutoOpenGroup] = useState<string | undefined>(undefined)
+  const activeGroup = visibleGroups.find(
+    (group) =>
+      group.items?.some(isItemActive) ||
+      group.subGroups?.some((sub) => sub.items.some(isItemActive)),
+  )
+  const activeGroupId = activeGroup?.id
+  const activeSubGroupId = activeGroup?.subGroups?.find((sub) => sub.items.some(isItemActive))?.id
 
-  // Adjust local accordion state during render when the active route moves to a
-  // different group, so the group containing the current page is always visible.
-  if (activeGroupId && activeGroupId !== lastAutoOpenGroup) {
-    setLastAutoOpenGroup(activeGroupId)
-    setOpenGroups((prev) => {
-      if (prev.has(activeGroupId)) return prev
-      const next = new Set(prev)
-      next.add(activeGroupId)
-      return next
-    })
+  const activeRouteKey = `${activeGroupId ?? ''}|${activeSubGroupId ?? ''}`
+  const [lastAutoOpenKey, setLastAutoOpenKey] = useState<string>('|')
+
+  if (activeRouteKey !== '|' && activeRouteKey !== lastAutoOpenKey) {
+    setLastAutoOpenKey(activeRouteKey)
+    if (activeGroupId && !openGroups.has(activeGroupId)) {
+      setOpenGroups((prev) => {
+        const next = new Set(prev)
+        next.add(activeGroupId)
+        return next
+      })
+    }
+    if (activeSubGroupId && !openSubGroups.has(activeSubGroupId)) {
+      setOpenSubGroups((prev) => {
+        const next = new Set(prev)
+        next.add(activeSubGroupId)
+        return next
+      })
+    }
   }
 
   const toggleGroup = (groupId: string) => {
@@ -134,13 +212,25 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
     })
   }
 
+  const toggleSubGroup = (subGroupId: string) => {
+    setOpenSubGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(subGroupId)) {
+        next.delete(subGroupId)
+      } else {
+        next.add(subGroupId)
+      }
+      return next
+    })
+  }
+
   const handleLogout = async () => {
     await logout()
     navigate('/login', { replace: true })
   }
 
   const navItemClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+    `flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
       isActive
         ? 'bg-[var(--primary-soft-bg)] text-[var(--primary-soft-text)]'
         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
@@ -214,9 +304,14 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         </button>
       </div>
 
-      <nav className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-5">
+      <nav className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-4">
         {visibleGroups.map((group) => {
           const isOpen = collapsed || openGroups.has(group.id)
+          const flatCollapsedItems = [
+            ...(group.items ?? []),
+            ...(group.subGroups?.flatMap((sub) => sub.items) ?? []),
+          ]
+
           return (
             <PermissionGuard key={group.id} anyOf={group.anyOf}>
               <div>
@@ -225,16 +320,51 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
                     type="button"
                     onClick={() => toggleGroup(group.id)}
                     aria-expanded={isOpen}
-                    className="mb-1 flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+                    className="mb-1 flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
                   >
-                    <span>{group.label}</span>
+                    <span className="truncate">{group.label}</span>
                     <ChevronDown
-                      className={`h-3.5 w-3.5 transition-transform duration-200 ${isOpen ? '' : '-rotate-90'}`}
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${isOpen ? '' : '-rotate-90'}`}
                     />
                   </button>
                 )}
-                {collapsed && <div className="mx-3 mb-1 h-px bg-[var(--border-subtle)]" />}
-                {isOpen && <div className="space-y-1">{group.items.map(renderNavItem)}</div>}
+                {collapsed && <div className="mx-3 mb-1.5 h-px bg-[var(--border-subtle)]" />}
+
+                {collapsed ? (
+                  <div className="space-y-1">{flatCollapsedItems.map(renderNavItem)}</div>
+                ) : (
+                  isOpen && (
+                    <div className="space-y-1">
+                      {group.items?.map(renderNavItem)}
+
+                      {group.subGroups && group.subGroups.length > 0 && (
+                        <div className="ml-2.5 space-y-1 border-l border-[var(--border-subtle)] pl-2">
+                          {group.subGroups.map((sub) => {
+                            const isSubOpen = openSubGroups.has(sub.id)
+                            return (
+                              <div key={sub.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSubGroup(sub.id)}
+                                  aria-expanded={isSubOpen}
+                                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-muted)]/60 hover:text-[var(--text-primary)]"
+                                >
+                                  <span className="truncate">{sub.label}</span>
+                                  <ChevronDown
+                                    className={`h-3 w-3 shrink-0 transition-transform duration-200 ${isSubOpen ? '' : '-rotate-90'}`}
+                                  />
+                                </button>
+                                {isSubOpen && (
+                                  <div className="mt-0.5 space-y-0.5 pl-1">{sub.items.map(renderNavItem)}</div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                )}
               </div>
             </PermissionGuard>
           )
@@ -246,7 +376,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
           <div className="mb-2 rounded-xl bg-[var(--bg-muted)] px-3 py-2.5">
             <div className="truncate text-xs font-semibold text-[var(--text-primary)]">{user.profile.full_name}</div>
             <div className="truncate text-[11px] text-[var(--text-secondary)]">
-              @{user.profile.username} &bull; Scope:{' '}
+              @{user.profile.username} • Scope:{' '}
               <span className="font-semibold text-[var(--primary-soft-text)]">{user.effective_scope}</span>
             </div>
           </div>

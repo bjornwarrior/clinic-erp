@@ -1,0 +1,11 @@
+{
+  "entity": "CustomerGroup",
+  "icon": "Contact",
+  "label": "Customer Groups",
+  "nav_group": "Master: Parties",
+  "package": "customergroup",
+  "permission": "master:customer_group:read",
+  "route": "customer-groups",
+  "schema": "master",
+  "table": "customer_groups"
+}

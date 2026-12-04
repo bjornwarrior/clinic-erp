@@ -1,0 +1,11 @@
+{
+  "entity": "Country",
+  "icon": "Globe",
+  "label": "Countries",
+  "nav_group": "Master: Geography",
+  "package": "country",
+  "permission": "master:country:read",
+  "route": "countries",
+  "schema": "master",
+  "table": "countries"
+}

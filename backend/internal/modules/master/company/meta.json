@@ -2,7 +2,7 @@
   "entity": "Company",
   "icon": "Building2",
   "label": "Companies",
-  "nav_group": "Master Data",
+  "nav_group": "Master: Organization",
   "package": "company",
   "permission": "master:company:read",
   "route": "companies",

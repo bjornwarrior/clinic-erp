@@ -1,0 +1,11 @@
+{
+  "entity": "TaxRate",
+  "icon": "Percent",
+  "label": "Tax Rates",
+  "nav_group": "Master: Finance \u0026 Tax",
+  "package": "taxrate",
+  "permission": "master:tax_rate:read",
+  "route": "tax-rates",
+  "schema": "master",
+  "table": "tax_rates"
+}

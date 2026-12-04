@@ -1,0 +1,11 @@
+{
+  "entity": "EquityType",
+  "icon": "PieChart",
+  "label": "Equity Types",
+  "nav_group": "Master: System \u0026 Ops",
+  "package": "equitytype",
+  "permission": "master:equity_type:read",
+  "route": "equity-types",
+  "schema": "master",
+  "table": "equity_types"
+}

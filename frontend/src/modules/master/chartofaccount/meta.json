@@ -1,0 +1,11 @@
+{
+  "entity": "ChartOfAccount",
+  "icon": "BookOpen",
+  "label": "Chart of Accounts",
+  "nav_group": "Master: Finance \u0026 Tax",
+  "package": "chartofaccount",
+  "permission": "master:chart_of_account:read",
+  "route": "chart-of-accounts",
+  "schema": "master",
+  "table": "chart_of_accounts"
+}

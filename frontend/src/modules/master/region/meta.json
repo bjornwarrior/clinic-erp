@@ -1,0 +1,11 @@
+{
+  "entity": "Region",
+  "icon": "MapPin",
+  "label": "Regions \u0026 Areas",
+  "nav_group": "Master: Geography",
+  "package": "region",
+  "permission": "master:region:read",
+  "route": "regions",
+  "schema": "master",
+  "table": "regions"
+}

@@ -1,0 +1,11 @@
+{
+  "entity": "MedicalIcd10",
+  "icon": "FileText",
+  "label": "ICD-10 Diagnoses",
+  "nav_group": "Master: Clinical \u0026 Legal",
+  "package": "medicalicd10",
+  "permission": "master:medical_icd10:read",
+  "route": "medical-icd10",
+  "schema": "master",
+  "table": "medical_icd10"
+}

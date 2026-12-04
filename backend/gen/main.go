@@ -93,29 +93,30 @@ type SortEntry struct {
 }
 
 type TemplateData struct {
-	BT            string
-	Fence         string
-	ModulePath    string
-	PackageName   string
-	Schema        string
-	Table         string
-	RouteSegment  string
-	PermPrefix    string
-	PermResource  string
-	EntityName    string
-	EntityPlural  string
-	SingularTitle string
-	PluralTitle   string
-	ResourceLabel string
-	IconName      string
-	PKColumn      string
-	PKGoType      string
-	HasCreatedAt  bool
-	HasUpdatedAt  bool
-	HasDeletedAt  bool
-	NeedsTime     bool
-	NeedsUUID     bool
-	NeedsJSON     bool
+	BT              string
+	Fence           string
+	ModulePath      string
+	PackageName     string
+	Schema          string
+	Table           string
+	RouteSegment    string
+	PermPrefix      string
+	PermResource    string
+	EntityName      string
+	EntityPlural    string
+	SingularTitle   string
+	PluralTitle     string
+	ResourceLabel   string
+	IconName        string
+	PKColumn        string
+	PKGoType        string
+	HasCreatedAt    bool
+	HasUpdatedAt    bool
+	HasDeletedAt    bool
+	HasBoolEditable bool
+	NeedsTime       bool
+	NeedsUUID       bool
+	NeedsJSON       bool
 
 	Columns      []ColumnMeta
 	EditableCols []ColumnMeta
@@ -265,7 +266,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := generateBackendRegistry(); err != nil {
+	if err := generateBackendRegistry(modPath); err != nil {
 		fmt.Printf("Error generate backend registry: %v\n", err)
 		os.Exit(1)
 	}
@@ -589,6 +590,9 @@ func buildTemplateData(
 			c.CreateValidate, c.UpdateValidate = buildValidationTags(c)
 			c.Required = strings.Contains(c.CreateValidate, "required")
 			c.DefaultTS = defaultTS(c)
+			if c.InputKind == "boolean" {
+				td.HasBoolEditable = true
+			}
 			td.EditableCols = append(td.EditableCols, c)
 
 			if c.BaseGoType == "string" && c.ColumnName != "password_hash" && c.InputKind != "json" {
@@ -613,20 +617,16 @@ func buildTemplateData(
 	}
 
 	// Ensure label fields are ordered after base columns for SELECT/scan consistency.
-	for _, lf := range labelFields {
-		td.LabelFields = append(td.LabelFields, lf)
-		selectParts = append(selectParts, fmt.Sprintf("%s.%s AS %s", "fk_"+strings.TrimSuffix(lf.ColumnName, "_code"), quoteIdent(lf.RefColumn), quoteIdent(lf.ColumnName)))
-		td.ReadFields = append(td.ReadFields, ScanField{GoName: lf.GoName})
-	}
-
-	// Rebuild label SELECT expressions with the correct FK alias.
-	selectParts = selectParts[:len(td.Columns)]
 	for _, fk := range td.FKs {
 		for _, lf := range fk.LabelFields {
+			td.LabelFields = append(td.LabelFields, lf)
+			td.ReadFields = append(td.ReadFields, ScanField{GoName: lf.GoName})
 			selectParts = append(selectParts, fmt.Sprintf("%s.%s AS %s", fk.Alias, quoteIdent(lf.RefColumn), quoteIdent(lf.ColumnName)))
 			td.SortEntries = append(td.SortEntries, SortEntry{Key: lf.ColumnName, SQL: fk.Alias + "." + quoteIdent(lf.RefColumn)})
 		}
 	}
+
+	_ = labelFields
 
 	td.SelectColumnsSQL = strings.Join(selectParts, ", ")
 	td.FromClauseSQL = quoteIdent(schema) + "." + quoteIdent(table) + " t"
@@ -682,35 +682,219 @@ func buildMeta(td TemplateData) map[string]any {
 		"label":      td.ResourceLabel,
 		"icon":       td.IconName,
 		"permission": td.PermPrefix + ":read",
-		"nav_group":  "Master Data",
+		"nav_group":  navGroupFor(td.Table),
+	}
+}
+
+func navGroupFor(table string) string {
+	switch table {
+	case "companies", "divisions", "departments", "outlets", "rooms", "devices":
+		return "Master: Organization"
+	case "products", "product_categories", "product_brands", "units", "unit_conversions", "services", "service_categories", "bundles":
+		return "Master: Catalog & Services"
+	case "customers", "customer_groups", "vendors", "vendor_categories":
+		return "Master: Parties"
+	case "practitioner_specialties", "medical_icd10", "consent_templates":
+		return "Master: Clinical & Legal"
+	case "chart_of_accounts", "payment_methods", "payment_gateways", "banks", "tax_rates":
+		return "Master: Finance & Tax"
+	case "currencies", "countries", "regions":
+		return "Master: Geography"
+	case "document_types", "sequence_numbers", "integration_endpoints", "system_parameters", "asset_categories", "equity_types", "waste_types", "couriers":
+		return "Master: System & Ops"
+	default:
+		return "Master Data"
 	}
 }
 
 func resourceLabelFor(table, fallback string) string {
 	switch table {
+	// Organization
 	case "companies":
 		return "Companies"
+	case "divisions":
+		return "Divisions"
+	case "departments":
+		return "Departments"
 	case "outlets":
 		return "Outlets & Branches"
 	case "rooms":
 		return "Treatment Rooms"
 	case "devices":
 		return "Hardware Devices"
+
+	// Catalog & Services
+	case "products":
+		return "Products & SKUs"
+	case "product_categories":
+		return "Product Categories"
+	case "product_brands":
+		return "Product Brands"
+	case "units":
+		return "Units of Measure"
+	case "unit_conversions":
+		return "Unit Conversions"
+	case "services":
+		return "Treatments & Services"
+	case "service_categories":
+		return "Service Categories"
+	case "bundles":
+		return "Treatment Bundles"
+
+	// Parties
+	case "customers":
+		return "Customers & Patients"
+	case "customer_groups":
+		return "Customer Groups"
+	case "vendors":
+		return "Vendors & Suppliers"
+	case "vendor_categories":
+		return "Vendor Categories"
+
+	// Clinical & Legal
+	case "practitioner_specialties":
+		return "Practitioner Specialties"
+	case "medical_icd10":
+		return "ICD-10 Diagnoses"
+	case "consent_templates":
+		return "Consent Templates"
+
+	// Finance & Tax
+	case "chart_of_accounts":
+		return "Chart of Accounts"
+	case "payment_methods":
+		return "Payment Methods"
+	case "payment_gateways":
+		return "Payment Gateways"
+	case "banks":
+		return "Banks"
+	case "tax_rates":
+		return "Tax Rates"
+
+	// Geography
+	case "currencies":
+		return "Currencies"
+	case "countries":
+		return "Countries"
+	case "regions":
+		return "Regions & Areas"
+
+	// System & Operations
+	case "document_types":
+		return "Document Types"
+	case "sequence_numbers":
+		return "Sequence Numbers"
+	case "integration_endpoints":
+		return "Integration Endpoints"
+	case "system_parameters":
+		return "System Parameters"
+	case "asset_categories":
+		return "Asset Categories"
+	case "equity_types":
+		return "Equity Types"
+	case "waste_types":
+		return "Waste Types"
+	case "couriers":
+		return "Couriers & Logistics"
+
 	default:
+		if fallback != "" {
+			return humanTitle(table)
+		}
 		return fallback
 	}
 }
 
 func iconForTable(table string) string {
 	switch table {
+	// Organization
 	case "companies":
 		return "Building2"
+	case "divisions":
+		return "Network"
+	case "departments":
+		return "FolderTree"
 	case "outlets":
 		return "Store"
 	case "rooms":
 		return "DoorOpen"
 	case "devices":
 		return "MonitorSmartphone"
+
+	// Catalog & Services
+	case "products":
+		return "Package"
+	case "product_categories":
+		return "Layers"
+	case "product_brands":
+		return "Award"
+	case "units":
+		return "Ruler"
+	case "unit_conversions":
+		return "ArrowLeftRight"
+	case "services":
+		return "Stethoscope"
+	case "service_categories":
+		return "LayoutGrid"
+	case "bundles":
+		return "Gift"
+
+	// Parties
+	case "customers":
+		return "Users"
+	case "customer_groups":
+		return "Contact"
+	case "vendors":
+		return "Truck"
+	case "vendor_categories":
+		return "Tags"
+
+	// Clinical & Legal
+	case "practitioner_specialties":
+		return "GraduationCap"
+	case "medical_icd10":
+		return "FileText"
+	case "consent_templates":
+		return "FileCheck"
+
+	// Finance & Tax
+	case "chart_of_accounts":
+		return "BookOpen"
+	case "payment_methods":
+		return "CreditCard"
+	case "payment_gateways":
+		return "Wallet"
+	case "banks":
+		return "Landmark"
+	case "tax_rates":
+		return "Percent"
+
+	// Geography
+	case "currencies":
+		return "Coins"
+	case "countries":
+		return "Globe"
+	case "regions":
+		return "MapPin"
+
+	// System & Operations
+	case "document_types":
+		return "FileSpreadsheet"
+	case "sequence_numbers":
+		return "Hash"
+	case "integration_endpoints":
+		return "Link2"
+	case "system_parameters":
+		return "Sliders"
+	case "asset_categories":
+		return "Briefcase"
+	case "equity_types":
+		return "PieChart"
+	case "waste_types":
+		return "Trash2"
+	case "couriers":
+		return "Truck"
+
 	default:
 		return "Boxes"
 	}
@@ -830,7 +1014,7 @@ func buildValidationTags(c ColumnMeta) (string, string) {
 		updateRules = append(updateRules, "email")
 	}
 
-	if c.FK != nil || (strings.HasSuffix(c.ColumnName, "_id") && (c.BaseGoType == "int" || c.BaseGoType == "int64" || c.BaseGoType == "uuid.UUID")) {
+	if (c.FK != nil || strings.HasSuffix(c.ColumnName, "_id")) && (c.BaseGoType == "int" || c.BaseGoType == "int64") {
 		createRules = append(createRules, "gt=0")
 		updateRules = append(updateRules, "gt=0")
 	}
@@ -892,6 +1076,9 @@ func parseDefaultLiteral(raw string) (string, bool) {
 }
 
 func sampleJSON(c ColumnMeta) string {
+	if c.BaseGoType == "uuid.UUID" {
+		return strconv.Quote("00000000-0000-0000-0000-000000000001")
+	}
 	if c.FK != nil {
 		return "1"
 	}
@@ -1081,7 +1268,7 @@ func scanModuleMeta(root string) ([]moduleMeta, error) {
 	return metas, nil
 }
 
-func generateBackendRegistry() error {
+func generateBackendRegistry(modPath string) error {
 	metas, err := scanModuleMeta(filepath.Join("internal", "modules", "master"))
 	if err != nil {
 		return err
@@ -1091,7 +1278,7 @@ func generateBackendRegistry() error {
 	var routeCalls strings.Builder
 	var resourceCalls strings.Builder
 	for _, m := range metas {
-		fmt.Fprintf(&imports, "\t%q\n", "github.com/username/project-erp/backend/internal/modules/master/"+m.Package)
+		fmt.Fprintf(&imports, "\t%q\n", modPath+"/internal/modules/master/"+m.Package)
 		fmt.Fprintf(&routeCalls, "\t%s.NewHandler(%s.NewService(%s.NewRepository(db))).RegisterRoutes(v1, mw)\n", m.Package, m.Package, m.Package)
 		fmt.Fprintf(&resourceCalls, "\t\t%s.ResourceDefinition(),\n", m.Package)
 	}
@@ -1102,7 +1289,7 @@ package master
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
-	"github.com/username/project-erp/backend/internal/modules/iam"
+	"{{.ModulePath}}/internal/modules/iam"
 {{.Imports}})
 
 // RegisterGeneratedRoutes mounts every generated master-data module under /api/v1.
@@ -1121,6 +1308,7 @@ func init() {
 }
 `
 	raw := strings.NewReplacer(
+		"{{.ModulePath}}", modPath,
 		"{{.Imports}}", imports.String(),
 		"{{.Routes}}", routeCalls.String(),
 		"{{.Resources}}", resourceCalls.String(),
@@ -1488,23 +1676,23 @@ import (
 	{{- end}}
 )
 
-type Service struct {
+type {{.EntityName}}Service struct {
 	repo *Repository
 }
 
-func NewService(repo *Repository) *Service {
-	return &Service{repo: repo}
+func NewService(repo *Repository) *{{.EntityName}}Service {
+	return &{{.EntityName}}Service{repo: repo}
 }
 
-func (s *Service) Create(ctx context.Context, req Create{{.EntityName}}Request) (*{{.EntityName}}, error) {
+func (s *{{.EntityName}}Service) Create(ctx context.Context, req Create{{.EntityName}}Request) (*{{.EntityName}}, error) {
 	return s.repo.Create(ctx, req)
 }
 
-func (s *Service) GetByID(ctx context.Context, id {{.PKGoType}}) (*{{.EntityName}}, error) {
+func (s *{{.EntityName}}Service) GetByID(ctx context.Context, id {{.PKGoType}}) (*{{.EntityName}}, error) {
 	return s.repo.GetByID(ctx, id)
 }
 
-func (s *Service) List(ctx context.Context, filter List{{.EntityName}}Filter) (*List{{.EntityName}}Response, error) {
+func (s *{{.EntityName}}Service) List(ctx context.Context, filter List{{.EntityName}}Filter) (*List{{.EntityName}}Response, error) {
 	if filter.Page < 1 {
 		filter.Page = 1
 	}
@@ -1525,11 +1713,11 @@ func (s *Service) List(ctx context.Context, filter List{{.EntityName}}Filter) (*
 	}, nil
 }
 
-func (s *Service) Update(ctx context.Context, id {{.PKGoType}}, req Update{{.EntityName}}Request) (*{{.EntityName}}, error) {
+func (s *{{.EntityName}}Service) Update(ctx context.Context, id {{.PKGoType}}, req Update{{.EntityName}}Request) (*{{.EntityName}}, error) {
 	return s.repo.Update(ctx, id, req)
 }
 
-func (s *Service) Delete(ctx context.Context, id {{.PKGoType}}) error {
+func (s *{{.EntityName}}Service) Delete(ctx context.Context, id {{.PKGoType}}) error {
 	return s.repo.Delete(ctx, id)
 }
 `
@@ -1554,10 +1742,10 @@ import (
 )
 
 type Handler struct {
-	service *Service
+	service *{{.EntityName}}Service
 }
 
-func NewHandler(service *Service) *Handler {
+func NewHandler(service *{{.EntityName}}Service) *Handler {
 	return &Handler{service: service}
 }
 
@@ -1782,7 +1970,7 @@ export const {{.PackageName}}Api = {
     const res = await apiClient.get<ApiEnvelope<{{.EntityName}}[]>>(BASE, { params: cleanParams(params) })
     return res.data
   },
-  getById: async (id: number) => {
+  getById: async (id: {{if eq .PKGoType "uuid.UUID"}}string{{else}}number{{end}}) => {
     const res = await apiClient.get<ApiEnvelope<{{.EntityName}}>>(BASE + '/' + id)
     return res.data.data
   },
@@ -1790,11 +1978,11 @@ export const {{.PackageName}}Api = {
     const res = await apiClient.post<ApiEnvelope<{{.EntityName}}>>(BASE, payload)
     return res.data.data
   },
-  update: async (id: number, payload: Update{{.EntityName}}Payload) => {
+  update: async (id: {{if eq .PKGoType "uuid.UUID"}}string{{else}}number{{end}}, payload: Update{{.EntityName}}Payload) => {
     const res = await apiClient.put<ApiEnvelope<{{.EntityName}}>>(BASE + '/' + id, payload)
     return res.data.data
   },
-  delete: async (id: number) => {
+  delete: async (id: {{if eq .PKGoType "uuid.UUID"}}string{{else}}number{{end}}) => {
     const res = await apiClient.delete<ApiEnvelope<null>>(BASE + '/' + id)
     return res.data
   },
@@ -1802,12 +1990,17 @@ export const {{.PackageName}}Api = {
 `
 
 const formModalTemplate = `// Code generated by backend/gen for {{.Schema}}.{{.Table}}. DO NOT EDIT.
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation{{if .FKs}}, useQuery{{end}} } from '@tanstack/react-query'
+{{- if .HasBoolEditable}}
 import { Check, Minus, X } from 'lucide-react'
+{{- else}}
+import { X } from 'lucide-react'
+{{- end}}
 import { useState, type FormEvent } from 'react'
-import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../../api/client'
+import { {{if .FKs}}apiClient, {{end}}extractErrorMessage{{if .FKs}}, type ApiEnvelope{{end}} } from '../../../api/client'
 import { {{.PackageName}}Api } from './api'
 import type { Create{{.EntityName}}Payload, {{.EntityName}} } from './types'
+{{- if .FKs}}
 
 interface ReferenceOption {
   id: number | string
@@ -1817,6 +2010,8 @@ interface ReferenceOption {
   title?: string | null
   [key: string]: unknown
 }
+{{- end}}
+{{- if .HasBoolEditable}}
 
 interface FieldToggleProps {
   checked: boolean
@@ -1842,6 +2037,7 @@ function FieldToggle({ checked, indeterminate = false, onChange, label }: FieldT
     </button>
   )
 }
+{{- end}}
 
 {{range .FKs}}
 function use{{.Prefix}}Options() {
@@ -1889,7 +2085,7 @@ function toForm(item: {{.EntityName}}): Create{{.EntityName}}Payload {
     {{- if eq .InputKind "datetime"}}
     {{.ColumnName}}: item.{{.ColumnName}} ? item.{{.ColumnName}}.slice(0, 16) : '',
     {{- else if eq .InputKind "fk"}}
-    {{.ColumnName}}: item.{{.ColumnName}} ?? {{if .IsNullable}}null{{else}}0{{end}},
+    {{.ColumnName}}: item.{{.ColumnName}} ?? {{if .IsNullable}}null{{else}}{{if eq .TSType "string"}}''{{else}}0{{end}}{{end}},
     {{- else}}
     {{.ColumnName}}: item.{{.ColumnName}},
     {{- end}}
@@ -1902,7 +2098,7 @@ function buildPayload(form: Create{{.EntityName}}Payload): Create{{.EntityName}}
     ...form,
     {{- range .EditableCols}}
     {{- if eq .InputKind "datetime"}}
-    {{.ColumnName}}: form.{{.ColumnName}} ? new Date(form.{{.ColumnName}}).toISOString() : null,
+    {{.ColumnName}}: form.{{.ColumnName}} ? new Date(form.{{.ColumnName}}).toISOString() : {{if .IsNullable}}null{{else}}''{{end}},
     {{- end}}
     {{- end}}
   }
@@ -1968,13 +2164,13 @@ export function {{.EntityName}}FormModal({ item, onClose, onSaved }: {{.EntityNa
             {{- if eq .InputKind "fk"}}
             <select
               id="field-{{.ColumnName}}"
-			  value={ {{- if eq .TSType "string"}}form.{{.ColumnName}} === null || form.{{.ColumnName}} === undefined || form.{{.ColumnName}} === '' ? '' : String(form.{{.ColumnName}}){{else}}form.{{.ColumnName}} === null || form.{{.ColumnName}} === undefined || form.{{.ColumnName}} === 0 ? '' : String(form.{{.ColumnName}}){{end}} }
-			  required={ {{- .Required -}} }
+              value={ {{- if eq .TSType "string"}}form.{{.ColumnName}} === null || form.{{.ColumnName}} === undefined || form.{{.ColumnName}} === '' ? '' : String(form.{{.ColumnName}}){{else}}form.{{.ColumnName}} === null || form.{{.ColumnName}} === undefined || form.{{.ColumnName}} === 0 ? '' : String(form.{{.ColumnName}}){{end}} }
+              required={ {{- .Required -}} }
               onChange={(e) => {
                 const raw = e.target.value
                 setForm((prev) => ({
                   ...prev,
-                  {{.ColumnName}}: raw === '' ? {{if .IsNullable}}null{{else}}0{{end}} : {{if eq .BaseGoType "uuid.UUID"}}raw{{else}}Number(raw){{end}},
+                  {{.ColumnName}}: raw === '' ? {{if .IsNullable}}null{{else}}{{if eq .TSType "string"}}''{{else}}0{{end}}{{end}} : {{if eq .BaseGoType "uuid.UUID"}}raw{{else}}Number(raw){{end}},
                 }))
               }}
               className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
@@ -2015,7 +2211,13 @@ export function {{.EntityName}}FormModal({ item, onClose, onSaved }: {{.EntityNa
               type="datetime-local"
               required={ {{- .Required -}} }
               value={form.{{.ColumnName}} ?? ''}
-              onChange={(e) => setForm((prev) => ({ ...prev, {{.ColumnName}}: e.target.value }))}
+              onChange={(e) => {
+                const val = e.target.value
+                setForm((prev) => ({
+                  ...prev,
+                  {{.ColumnName}}: {{if .IsNullable}}val === '' ? null : val{{else}}val{{end}},
+                }))
+              }}
               className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
             />
             {{- else if or (eq .InputKind "textarea") (eq .InputKind "json")}}
@@ -2082,19 +2284,22 @@ const listPageTemplate = `// Code generated by backend/gen for {{.Schema}}.{{.Ta
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../../api/client'
+import { {{if .FKs}}apiClient, {{end}}extractErrorMessage{{if .FKs}}, type ApiEnvelope{{end}} } from '../../../api/client'
 import { PermissionGuard } from '../../../components/PermissionGuard'
 import { {{.PackageName}}Api } from './api'
 import { {{.EntityName}}FormModal } from './FormModal'
 import type { List{{.EntityName}}Filter, {{.EntityName}} } from './types'
+{{- if .FKs}}
 
 interface ReferenceOption {
-  id: number
+  id: number | string
   code?: string | null
   name?: string | null
   full_name?: string | null
   title?: string | null
+  [key: string]: unknown
 }
+{{- end}}
 
 {{range .FKs}}
 function use{{.Prefix}}Options() {
@@ -2139,6 +2344,8 @@ export function {{.EntityName}}ListPage() {
   {{- range .FilterCols}}
   {{- if eq .BaseGoType "bool"}}
   const [filter{{.GoName}}, setFilter{{.GoName}}] = useState<'true' | 'false' | ''>('')
+  {{- else if eq .BaseGoType "uuid.UUID"}}
+  const [filter{{.GoName}}, setFilter{{.GoName}}] = useState<string>('')
   {{- else}}
   const [filter{{.GoName}}, setFilter{{.GoName}}] = useState<number | ''>('')
   {{- end}}
@@ -2167,7 +2374,7 @@ export function {{.EntityName}}ListPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: number) => {{.PackageName}}Api.delete(id),
+    mutationFn: (id: {{if eq .PKGoType "uuid.UUID"}}string{{else}}number{{end}}) => {{.PackageName}}Api.delete(id),
     onSuccess: () => {
       setDeleteTarget(null)
       setBanner({ type: 'success', text: 'Data {{.SingularTitle}} berhasil dihapus.' })
@@ -2250,7 +2457,7 @@ export function {{.EntityName}}ListPage() {
             aria-label="Filter {{.Title}}"
             value={filter{{.GoName}}}
             onChange={(e) => {
-              setFilter{{.GoName}}(e.target.value ? Number(e.target.value) : '')
+              setFilter{{.GoName}}(e.target.value ? {{if eq .BaseGoType "uuid.UUID"}}e.target.value{{else}}Number(e.target.value){{end}} : '')
               setPage(1)
             }}
             className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
@@ -2294,10 +2501,10 @@ export function {{.EntityName}}ListPage() {
                   {{- range .Columns}}
                   {{- if not .IsAuditCol}}
                   <td className="px-5 py-4 align-top">
-					  {{- if eq .InputKind "fk"}}
-					  { {{- if eq .TSType "string"}}item.{{.ColumnName}} === null || item.{{.ColumnName}} === undefined || item.{{.ColumnName}} === ''{{else}}item.{{.ColumnName}} === null || item.{{.ColumnName}} === undefined || item.{{.ColumnName}} === 0{{end}} ? (
-						<span className="text-xs text-[var(--text-secondary)]">-</span>
-					  ) : (
+                    {{- if eq .InputKind "fk"}}
+                    { {{- if eq .TSType "string"}}item.{{.ColumnName}} === null || item.{{.ColumnName}} === undefined || item.{{.ColumnName}} === ''{{else}}item.{{.ColumnName}} === null || item.{{.ColumnName}} === undefined || item.{{.ColumnName}} === 0{{end}} ? (
+                      <span className="text-xs text-[var(--text-secondary)]">-</span>
+                    ) : (
                       {{- if .FK.HasName}}
                       <span className="inline-flex flex-wrap items-center gap-1.5">
                         {{- if .FK.HasCode}}
@@ -2535,7 +2742,7 @@ Mengembalikan daftar data dengan pagination dan metadata.
 | ` + "`sort_by`" + ` | string | Tidak | Whitelist kolom: {{range $i, $c := .Columns}}{{if $i}}, {{end}}` + "`{{$c.ColumnName}}`" + `{{end}}. |
 | ` + "`sort_order`" + ` | string | Tidak | ` + "`asc`" + ` atau ` + "`desc`" + `. |
 {{- range .FilterCols}}
-| ` + "`{{.ColumnName}}`" + ` | {{if eq .BaseGoType "bool"}}boolean{{else}}integer{{end}} | Tidak | Filter presisi kolom {{.ColumnName}}. |
+| ` + "`{{.ColumnName}}`" + ` | {{if eq .BaseGoType "bool"}}boolean{{else if eq .BaseGoType "uuid.UUID"}}string{{else}}integer{{end}} | Tidak | Filter presisi kolom {{.ColumnName}}. |
 {{- end}}
 
 **Contoh request**
