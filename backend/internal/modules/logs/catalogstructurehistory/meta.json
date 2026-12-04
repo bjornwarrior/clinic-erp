@@ -1,0 +1,11 @@
+{
+  "entity": "CatalogStructureHistory",
+  "icon": "Boxes",
+  "label": "Catalog Structure Histories",
+  "nav_group": "Master Data",
+  "package": "catalogstructurehistory",
+  "permission": "logs:catalog_structure_history:read",
+  "route": "catalog-structure-histories",
+  "schema": "logs",
+  "table": "catalog_structure_histories"
+}

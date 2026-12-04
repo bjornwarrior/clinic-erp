@@ -1,0 +1,33 @@
+RANGKUMAN TABEL SKEMA HR (22 TABEL)
+
+1. DATA INTI & PROFIL KARYAWAN (CORE EMPLOYEE ENTITIES)
+1. hr.employees - Master identitas utama karyawan (terikat ke master.users & master.companies/outlets).
+2. hr.employee_personal_details - Detail PII sensitif (KTP, NPWP, BPJS, Rekening Bank Payroll).
+3. hr.employee_addresses - Alamat domisili dan KTP karyawan (terikat ke master.regions).
+4. hr.employee_families - Data keluarga/tanggungan karyawan untuk kalkulasi PTKP PPh 21.
+
+2. STRUKTUR JABATAN, KARIR & KONTRAK KERJA
+5. hr.job_positions - Katalog posisi/jabatan (Aesthetic Doctor, Nurse, Cashier, Manager).
+6. hr.job_levels - Jenjang/grade kepangkatan (Junior, Senior, Lead, Managerial).
+7. hr.employment_types - Jenis ikatan kerja (Permanent/PKWTT, Contract/PKWT, Dokter Mitra).
+8. hr.employee_assignments - Histori penempatan, transfer cabang, dan jabatan ganda.
+9. hr.employee_contracts - Rekam kontrak kerja legal karyawan dan masa berlakunya.
+
+3. KEPATUHAN MEDIS, LISENSI & SPESIALISASI (MEDICAL & PROFESSIONAL COMPLIANCE)
+10. hr.medical_practitioner_details - Data khusus tenaga medis (No. STR/SIP, Masa Berlaku, Spesialisasi).
+11. hr.practitioner_schedules_config - Konfigurasi kuota dan alokasi jam praktik dokter/terapis.
+12. hr.employee_certifications - Rekam sertifikat keahlian spesifik (Laser Operator, Botox Injection).
+13. hr.employee_educations - Riwayat pendidikan formal karyawan.
+
+4. TATA KELOLA KOMPENSASI DASAR, BENEFIT & TUNJANGAN (BASE COMPENSATION SCHEMA)
+14. hr.salary_grades - Matriks rentang gaji pokok berdasarkan posisi dan level.
+15. hr.employee_salaries - Mapping gaji pokok individual karyawan aktif saat ini.
+16. hr.allowance_types - Master jenis tunjangan tetap/tidak tetap (Jabatan, Keahlian, Transport).
+17. hr.employee_allowances - Mapping tunjangan aktif per karyawan.
+18. hr.commission_eligibility_rules - Aturan dasar kelayakan karyawan menerima komisi/insentif.
+
+5. PERFORMA, SANKSI & TERMINATING (OFFBOARDING & GOVERNANCE)
+19. hr.performance_appraisals - Catatan evaluasi kinerja tahunan/berkala (KPI) karyawan.
+20. hr.disciplinary_actions - Catatan Surat Peringatan (SP1, SP2, SP3) dan sanksi kedisiplinan.
+21. hr.termination_reasons - Master alasan pemberhentian/resign.
+22. hr.employee_terminations - Catatan offboarding/pemutusan hubungan kerja (PHK/Resign/Pension).

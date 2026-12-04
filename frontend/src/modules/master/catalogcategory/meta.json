@@ -2,7 +2,7 @@
   "entity": "CatalogCategory",
   "icon": "FolderTree",
   "label": "Catalog Categories",
-  "nav_group": "Master: Catalog \u0026 Services",
+  "nav_group": "Master: Catalog (Support)",
   "package": "catalogcategory",
   "permission": "master:catalog_category:read",
   "route": "catalog-categories",

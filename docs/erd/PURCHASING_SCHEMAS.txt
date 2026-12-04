@@ -1,0 +1,373 @@
+DOKUMENTASI SKEMA DATABASE GLORY: PURCHASING SCHEMA
+================================================================================
+Rancangan: Farras Akhirio Ramadhan — 2026-08-09
+Disesuaikan dengan arsitektur 30 skema GLORY Clinic (UUID v4, TIMESTAMPTZ,
+numeric precision konsisten, foreign-key ke master.*).
+
+CATATAN PENYESUAIAN (vs konsep awal):
+1. Semua referensi "master.suppliers" diubah -> "master.vendors"
+   (master table resmi memakai nama vendors, lihat MASTER_TABLE.txt).
+2. Tabel tambahan (po_headers) DIRUJUK sebagai purchasing.purchase_orders
+   yang sudah eksis di arsitektur inti (skema purchasing, no.5).
+3. Konvensi kolom mengikuti SALES_SCHEMAS.txt: UUID client-generated,
+   TIMESTAMPTZ, NUMERIC(18,4), CHECK constraint, index idx_<tabel>_<kolom>.
+4. Debit note items: ditambah FK unit_id -> master.units (konsistensi).
+5. Delivery & logistik inbound dipindahkan ke skema delivery (baru, no.31)
+   — goods_receipts tetap di purchasing (penerimaan barang), sedangkan
+   tracking kurir & freight cost di delivery.
+
+1. DAFTAR TABEL DALAM SKEMA (SUMMARY)
+--------------------------------------------------------------------------------
+- purchasing.purchase_requests      (Header Purchase Request / permintaan pembelian)
+- purchasing.pr_items               (Detail item yang diminta + alokasi biaya)
+- purchasing.purchase_orders        (Header PO — sudah ada, dirujuk)
+- purchasing.po_items               (Detail item PO + alokasi buyer company)
+- purchasing.goods_receipts         (Header GRN / penerimaan barang)
+- purchasing.gr_items               (Detail penerimaan fisik + QC + batch)
+- purchasing.vendor_bills           (Faktur tagihan dari supplier/vendor)
+- purchasing.three_way_matches      (Log 3-way matching PO vs GRN vs Bill)
+- purchasing.debit_notes            (Header retur pembelian / debit note)
+- purchasing.debit_note_items       (Detail barang retur)
+
+2. PENJELASAN TABEL
+--------------------------------------------------------------------------------
+1. purchasing.purchase_requests
+   Header Purchase Request (PR) — awal rantai pengadaan. Permintaan pembelian
+   diajukan oleh staff/departemen (requested_by_user_id -> master.users,
+   requesting_department_id -> master.departments), dengan tujuan
+   (STOCK_REPLENISHMENT/OUTLET_REQUISITION/PROJECT/MAINTENANCE/OTHER),
+   urgency (NORMAL/URGENT/EMERGENCY), status lifecycle
+   (DRAFT -> SUBMITTED -> APPROVED -> PARTIALLY_ORDERED -> ORDERED ->
+   REJECTED/CANCELLED), batch PR mungkin dipecah menjadi beberapa PO.
+   priority (LOW/MEDIUM/HIGH/CRITICAL). Approval dicatat 2 level:
+   approval_level_1_by/at + approval_level_2_by/at (sesuai struktur PT
+   multi-level). Master: sequence_numbers untuk nomor PR otomatis.
+
+2. purchasing.pr_items
+   Detail barang yang diminta. Mencatat product_id, unit_id, quantity_requested,
+   note/kebutuhan. buyer_company_id (PT penanggung biaya, default dari header).
+   relasi dari PO ke PR: purchase_orders.pr_from_request_id OPSIONAL memetakan
+   batch PR ke PO/PR items ke po_items (via po_items.pr_item_id OPSIONAL).
+
+3. purchasing.purchase_orders
+   Header PO — mengonversi PR yang disetujui menjadi pesanan vendor.
+   pr_from_request_id OPSIONAL -> purchase_requests.id (asal PR).
+
+4. purchasing.po_items
+   Detail item pada Purchase Order. Mencatat quantity_ordered, unit_price,
+   diskon, tax_rate (%) & tax_amount, subtotal. Mendukung alokasi multi-PT
+   (buyer_company_id -> master.companies) — PT mana yang menanggung biaya item.
+   pr_item_id OPSIONAL -> pr_items.id (PR item yang dikonversi).
+   FK: po_id -> purchasing.purchase_orders, product_id -> master.products,
+       unit_id -> master.units, buyer_company_id -> master.companies.
+
+5. purchasing.goods_receipts
+   Header GRN: penerimaan barang sesuai PO. Mencatat company_id (PT penerima),
+   destination_outlet_id (cabang/gudang), info ekspedisi (shipping_carrier,
+   tracking_number, shipping_cost, dibayar oleh BUYER/SUPPLIER/SHARED),
+   received_by_user_id, received_date, status lifecycle
+   (DRAFT -> RECEIVED -> INSPECTED -> RETURNED_PARTIAL / CANCELLED).
+
+6. purchasing.gr_items
+   Detail per item yang diterima. Krusial untuk F&B/medical/retail:
+   quantity_ordered vs quantity_received (fisik tiba), quantity_accepted
+   (lolos QC) & quantity_rejected (defect) dengan rejection_reason,
+   plus batch_number & expired_date (tracking batch -> inventory.item_batches).
+   Constraint: quantity_accepted <= quantity_received.
+
+4. purchasing.vendor_bills
+   Faktur tagihan dari vendor. Mencatat vendor_invoice_number (nomor asli),
+   bill_date & due_date, subtotal/tax/shipping/total, payment_status
+   (UNPAID/PARTIALLY_PAID/PAID/CANCELLED). Buyer company adalah PT yang WAJIB
+   membayar. Terhubung ke PO dan menjadi dasar three-way matching.
+
+7. purchasing.three_way_matches
+   Log pencocokan 3 dokumen: PO vs GRN vs Vendor Bill. Flag is_qty_matched,
+   is_price_matched, is_tax_matched; match_status
+   (PENDING/MATCHED/DISCREPANCY/FORCE_APPROVED/REJECTED);
+   price_variance_amount & qty_variance_amount; verified_by_user_id
+   (approver / staff finance) + verified_at untuk audit trail.
+
+6. purchasing.debit_notes
+   Header retur pembelian ke vendor. Mencatat reason
+   (DAMAGED_GOODS/WRONG_ITEM/OVER_BILLED/EXPIRED/OTHER), status
+   (DRAFT -> ISSUED_TO_VENDOR -> ACCEPTED_BY_VENDOR -> REFUNDED/CANCELLED),
+   referensi goods_receipt_id & vendor_bill_id (potong utang), total_amount,
+   tax_amount.
+
+8. purchasing.debit_note_items
+   Detail barang yang diretur: quantity_returned, unit_price, subtotal,
+   batch_number. FK Wajib: debit_note_id, product_id -> master.products,
+   unit_id -> master.units.
+
+3. DDL FINAL (PostgreSQL 15+, didisunasi)
+================================================================================
+
+CREATE SCHEMA IF NOT EXISTS purchasing;
+
+-- 1. PURCHASE REQUEST HEADER (Permintaan Pembelian — Awal Rantai Pengadaan)
+CREATE TABLE purchasing.purchase_requests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    pr_number VARCHAR(50) NOT NULL UNIQUE,
+
+    requested_by_user_id UUID NOT NULL,
+    requesting_department_id UUID NOT NULL,
+    destination_outlet_id UUID NOT NULL,
+    buyer_company_id UUID NOT NULL,
+
+    purpose VARCHAR(40) NOT NULL
+        CHECK (purpose IN ('STOCK_REPLENISHMENT', 'OUTLET_REQUISITION', 'PROJECT', 'MAINTENANCE', 'OTHER')),
+    urgency VARCHAR(20) NOT NULL DEFAULT 'NORMAL'
+        CHECK (urgency IN ('NORMAL', 'URGENT', 'EMERGENCY')),
+    priority VARCHAR(20) NOT NULL DEFAULT 'MEDIUM'
+        CHECK (priority IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+
+    expected_delivery_date DATE,
+    notes TEXT,
+
+    status VARCHAR(30) NOT NULL DEFAULT 'DRAFT'
+        CHECK (status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_ORDERED', 'ORDERED', 'REJECTED', 'CANCELLED')),
+
+    -- Approval 2 level (struktur PT multi-level)
+    approval_level_1_by_user_id UUID,
+    approval_level_1_at TIMESTAMPTZ,
+    approval_level_2_by_user_id UUID,
+    approval_level_2_at TIMESTAMPTZ,
+    rejection_reason TEXT,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_pr_requester FOREIGN KEY (requested_by_user_id) REFERENCES master.users(id),
+    CONSTRAINT fk_pr_dept FOREIGN KEY (requesting_department_id) REFERENCES master.departments(id),
+    CONSTRAINT fk_pr_outlet FOREIGN KEY (destination_outlet_id) REFERENCES master.outlets(id),
+    CONSTRAINT fk_pr_company FOREIGN KEY (buyer_company_id) REFERENCES master.companies(id),
+    CONSTRAINT fk_pr_appr1 FOREIGN KEY (approval_level_1_by_user_id) REFERENCES master.users(id),
+    CONSTRAINT fk_pr_appr2 FOREIGN KEY (approval_level_2_by_user_id) REFERENCES master.users(id)
+);
+
+-- 2. PURCHASE REQUEST ITEMS (Detail Item yang Diminta)
+CREATE TABLE purchasing.pr_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    pr_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    unit_id UUID NOT NULL,
+
+    quantity_requested NUMERIC(12, 4) NOT NULL CHECK (quantity_requested > 0),
+    buyer_company_id UUID NOT NULL,
+
+    note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_pri_pr FOREIGN KEY (pr_id) REFERENCES purchasing.purchase_requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_pri_product FOREIGN KEY (product_id) REFERENCES master.products(id),
+    CONSTRAINT fk_pri_unit FOREIGN KEY (unit_id) REFERENCES master.units(id),
+    CONSTRAINT fk_pri_company FOREIGN KEY (buyer_company_id) REFERENCES master.companies(id)
+);
+
+-- 3. DETAIL ITEM PURCHASE ORDER (PO Items)
+CREATE TABLE purchasing.po_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    po_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    unit_id UUID NOT NULL,
+
+    quantity_ordered NUMERIC(12, 4) NOT NULL CHECK (quantity_ordered > 0),
+    unit_price NUMERIC(18, 4) NOT NULL CHECK (unit_price >= 0),
+    discount_amount NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+    tax_rate NUMERIC(5, 2) NOT NULL DEFAULT 0 CHECK (tax_rate >= 0),
+    tax_amount NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
+    subtotal NUMERIC(18, 4) NOT NULL CHECK (subtotal >= 0),
+
+    buyer_company_id UUID NOT NULL,
+    pr_item_id UUID,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_poi_po FOREIGN KEY (po_id) REFERENCES purchasing.purchase_orders(id) ON DELETE CASCADE,
+    CONSTRAINT fk_poi_product FOREIGN KEY (product_id) REFERENCES master.products(id),
+    CONSTRAINT fk_poi_unit FOREIGN KEY (unit_id) REFERENCES master.units(id),
+    CONSTRAINT fk_poi_buyer_company FOREIGN KEY (buyer_company_id) REFERENCES master.companies(id),
+    CONSTRAINT fk_poi_pr_item FOREIGN KEY (pr_item_id) REFERENCES purchasing.pr_items(id)
+);
+
+-- 4. GOODS RECEIPT NOTES / GRN HEADER
+CREATE TABLE purchasing.goods_receipts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    grn_number VARCHAR(50) NOT NULL UNIQUE,
+    po_id UUID NOT NULL,
+
+    company_id UUID NOT NULL,
+    destination_outlet_id UUID NOT NULL,
+
+    shipping_carrier VARCHAR(100),
+    tracking_number VARCHAR(100),
+    shipping_cost NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (shipping_cost >= 0),
+    shipping_cost_paid_by VARCHAR(20) NOT NULL DEFAULT 'BUYER'
+        CHECK (shipping_cost_paid_by IN ('BUYER', 'SUPPLIER', 'SHARED')),
+
+    received_by_user_id UUID NOT NULL,
+    received_date TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status VARCHAR(30) NOT NULL DEFAULT 'RECEIVED'
+        CHECK (status IN ('DRAFT', 'RECEIVED', 'INSPECTED', 'RETURNED_PARTIAL', 'CANCELLED')),
+
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_gr_po FOREIGN KEY (po_id) REFERENCES purchasing.purchase_orders(id),
+    CONSTRAINT fk_gr_company FOREIGN KEY (company_id) REFERENCES master.companies(id),
+    CONSTRAINT fk_gr_outlet FOREIGN KEY (destination_outlet_id) REFERENCES master.outlets(id),
+    CONSTRAINT fk_gr_receiver FOREIGN KEY (received_by_user_id) REFERENCES master.users(id)
+);
+
+-- 5. GOODS RECEIPT ITEMS (Penerimaan Fisik + Quality Check + Batch)
+CREATE TABLE purchasing.gr_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    goods_receipt_id UUID NOT NULL,
+    po_item_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+
+    quantity_ordered NUMERIC(12, 4) NOT NULL CHECK (quantity_ordered > 0),
+    quantity_received NUMERIC(12, 4) NOT NULL CHECK (quantity_received >= 0),
+    quantity_accepted NUMERIC(12, 4) NOT NULL CHECK (quantity_accepted >= 0),
+    quantity_rejected NUMERIC(12, 4) NOT NULL DEFAULT 0 CHECK (quantity_rejected >= 0),
+
+    batch_number VARCHAR(100),
+    expired_date DATE,
+    rejection_reason TEXT,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_gri_gr FOREIGN KEY (goods_receipt_id) REFERENCES purchasing.goods_receipts(id) ON DELETE CASCADE,
+    CONSTRAINT fk_gri_poi FOREIGN KEY (po_item_id) REFERENCES purchasing.po_items(id),
+    CONSTRAINT fk_gri_product FOREIGN KEY (product_id) REFERENCES master.products(id),
+    CONSTRAINT chk_gri_qty_accepted CHECK (quantity_accepted <= quantity_received)
+);
+
+-- 6. VENDOR BILLS (Faktur dari Vendor)
+CREATE TABLE purchasing.vendor_bills (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    bill_number VARCHAR(50) NOT NULL UNIQUE,
+    vendor_invoice_number VARCHAR(100) NOT NULL,
+
+    po_id UUID NOT NULL,
+    vendor_id UUID NOT NULL,
+    buyer_company_id UUID NOT NULL,
+
+    bill_date DATE NOT NULL,
+    due_date DATE NOT NULL,
+
+    subtotal NUMERIC(18, 4) NOT NULL CHECK (subtotal >= 0),
+    tax_amount NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
+    shipping_fee NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (shipping_fee >= 0),
+    total_amount NUMERIC(18, 4) NOT NULL CHECK (total_amount >= 0),
+
+    payment_status VARCHAR(30) NOT NULL DEFAULT 'UNPAID'
+        CHECK (payment_status IN ('UNPAID', 'PARTIALLY_PAID', 'PAID', 'CANCELLED')),
+
+    created_by_user_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_vb_po FOREIGN KEY (po_id) REFERENCES purchasing.purchase_orders(id),
+    CONSTRAINT fk_vb_vendor FOREIGN KEY (vendor_id) REFERENCES master.vendors(id),
+    CONSTRAINT fk_vb_company FOREIGN KEY (buyer_company_id) REFERENCES master.companies(id),
+    CONSTRAINT fk_vb_creator FOREIGN KEY (created_by_user_id) REFERENCES master.users(id)
+);
+
+-- 7. THREE-WAY MATCHING LOG (PO vs GRN vs Vendor Bill)
+CREATE TABLE purchasing.three_way_matches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    vendor_bill_id UUID NOT NULL UNIQUE,
+    po_id UUID NOT NULL,
+    goods_receipt_id UUID NOT NULL,
+
+    is_qty_matched BOOLEAN NOT NULL DEFAULT FALSE,
+    is_price_matched BOOLEAN NOT NULL DEFAULT FALSE,
+    is_tax_matched BOOLEAN NOT NULL DEFAULT FALSE,
+
+    match_status VARCHAR(30) NOT NULL DEFAULT 'PENDING'
+        CHECK (match_status IN ('PENDING', 'MATCHED', 'DISCREPANCY', 'FORCE_APPROVED', 'REJECTED')),
+
+    price_variance_amount NUMERIC(18, 4) NOT NULL DEFAULT 0,
+    qty_variance_amount NUMERIC(12, 4) NOT NULL DEFAULT 0,
+
+    discrepancy_notes TEXT,
+    verified_by_user_id UUID,
+    verified_at TIMESTAMPTZ,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_twm_bill FOREIGN KEY (vendor_bill_id) REFERENCES purchasing.vendor_bills(id) ON DELETE CASCADE,
+    CONSTRAINT fk_twm_po FOREIGN KEY (po_id) REFERENCES purchasing.purchase_orders(id),
+    CONSTRAINT fk_twm_grn FOREIGN KEY (goods_receipt_id) REFERENCES purchasing.goods_receipts(id),
+    CONSTRAINT fk_twm_verifier FOREIGN KEY (verified_by_user_id) REFERENCES master.users(id)
+);
+
+-- 8. DEBIT NOTES / PURCHASE RETURN (Retur ke Vendor)
+CREATE TABLE purchasing.debit_notes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    debit_note_number VARCHAR(50) NOT NULL UNIQUE,
+
+    vendor_id UUID NOT NULL,
+    buyer_company_id UUID NOT NULL,
+    goods_receipt_id UUID,
+    vendor_bill_id UUID,
+
+    reason VARCHAR(50) NOT NULL
+        CHECK (reason IN ('DAMAGED_GOODS', 'WRONG_ITEM', 'OVER_BILLED', 'EXPIRED', 'OTHER')),
+
+    status VARCHAR(30) NOT NULL DEFAULT 'DRAFT'
+        CHECK (status IN ('DRAFT', 'ISSUED_TO_VENDOR', 'ACCEPTED_BY_VENDOR', 'REFUNDED', 'CANCELLED')),
+
+    total_amount NUMERIC(18, 4) NOT NULL CHECK (total_amount >= 0),
+    tax_amount NUMERIC(18, 4) NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
+
+    notes TEXT,
+    created_by_user_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_dn_vendor FOREIGN KEY (vendor_id) REFERENCES master.vendors(id),
+    CONSTRAINT fk_dn_company FOREIGN KEY (buyer_company_id) REFERENCES master.companies(id),
+    CONSTRAINT fk_dn_grn FOREIGN KEY (goods_receipt_id) REFERENCES purchasing.goods_receipts(id),
+    CONSTRAINT fk_dn_bill FOREIGN KEY (vendor_bill_id) REFERENCES purchasing.vendor_bills(id),
+    CONSTRAINT fk_dn_creator FOREIGN KEY (created_by_user_id) REFERENCES master.users(id)
+);
+
+-- 9. DEBIT NOTE ITEMS (Detail Barang Diretur)
+CREATE TABLE purchasing.debit_note_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    debit_note_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    unit_id UUID NOT NULL,
+
+    quantity_returned NUMERIC(12, 4) NOT NULL CHECK (quantity_returned > 0),
+    unit_price NUMERIC(18, 4) NOT NULL CHECK (unit_price >= 0),
+    subtotal NUMERIC(18, 4) NOT NULL CHECK (subtotal >= 0),
+
+    batch_number VARCHAR(100),
+    notes TEXT,
+
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_dni_dn FOREIGN KEY (debit_note_id) REFERENCES purchasing.debit_notes(id) ON DELETE CASCADE,
+    CONSTRAINT fk_dni_product FOREIGN KEY (product_id) REFERENCES master.products(id),
+    CONSTRAINT fk_dni_unit FOREIGN KEY (unit_id) REFERENCES master.units(id)
+);
+
+-- INDEX UNTUK OPTIMASI LOGISTIK & VERIFIKASI FINANCE
+CREATE INDEX idx_purchase_requests_status ON purchasing.purchase_requests(status);
+CREATE INDEX idx_purchase_requests_department ON purchasing.purchase_requests(requesting_department_id);
+CREATE INDEX idx_pr_items_pr_id ON purchasing.pr_items(pr_id);
+CREATE INDEX idx_po_items_po_id ON purchasing.po_items(po_id);
+CREATE INDEX idx_goods_receipts_po_id ON purchasing.goods_receipts(po_id);
+CREATE INDEX idx_gr_items_grn_id ON purchasing.gr_items(goods_receipt_id);
+CREATE INDEX idx_vendor_bills_po_id ON purchasing.vendor_bills(po_id);
+CREATE INDEX idx_three_way_matches_status ON purchasing.three_way_matches(match_status);
+CREATE INDEX idx_debit_notes_vendor ON purchasing.debit_notes(vendor_id);
+
+================================================================================
+END OF PURCHASING SCHEMA DOCUMENTATION

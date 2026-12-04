@@ -1,6 +1,11 @@
-import { History, ReceiptText } from 'lucide-react'
+import { History, Layers, ReceiptText } from 'lucide-react'
 import { formatDateTime, formatNumber, formatRupiah, humanizeEnum } from './format'
-import { usePriceHistory, useTreatmentIngredientHistory, type CatalogItemType } from './hooks'
+import {
+  useCatalogStructureHistory,
+  usePriceHistory,
+  useTreatmentIngredientHistory,
+  type CatalogItemType,
+} from './hooks'
 import { Alert, Badge, EmptyState, LoadingBlock, type BadgeTone } from './ui'
 
 function actionTone(action: string): BadgeTone {
@@ -35,13 +40,23 @@ export function AuditTimeline({
   itemType,
   ownerId,
   showBom = false,
+  showStructure,
 }: {
   itemType: CatalogItemType
   ownerId: number
   showBom?: boolean
+  showStructure?: boolean
 }) {
+  const isStructureDomain = itemType === 'PACKAGE' || itemType === 'MEMBERSHIP'
+  const shouldShowStructure = showStructure ?? isStructureDomain
+
   const priceHistory = usePriceHistory(itemType, ownerId)
   const bomHistory = useTreatmentIngredientHistory(ownerId, showBom && itemType === 'TREATMENT')
+  const structureHistory = useCatalogStructureHistory(
+    itemType === 'MEMBERSHIP' ? 'MEMBERSHIP' : 'PACKAGE',
+    ownerId,
+    shouldShowStructure && isStructureDomain,
+  )
 
   return (
     <div className="space-y-5">
@@ -51,8 +66,12 @@ export function AuditTimeline({
             <ReceiptText className="h-4.5 w-4.5" />
           </span>
           <div>
-            <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">Riwayat Perubahan Harga</h2>
-            <p className="text-xs text-[var(--text-secondary)]">Timeline append-only dari logs.catalog_price_histories.</p>
+            <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+              Riwayat Perubahan Harga
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Timeline append-only dari logs.catalog_price_histories.
+            </p>
           </div>
         </div>
 
@@ -69,7 +88,10 @@ export function AuditTimeline({
         ) : (
           <ol className="relative space-y-4 border-l border-[var(--border-card)] pl-5">
             {(priceHistory.data ?? []).map((entry) => (
-              <li key={entry.id} className="relative rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
+              <li
+                key={entry.id}
+                className="relative rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4"
+              >
                 <span className="absolute -left-[27px] top-5 h-3 w-3 rounded-full border-2 border-[var(--bg-surface)] bg-[var(--primary)]" />
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -106,6 +128,83 @@ export function AuditTimeline({
         )}
       </section>
 
+      {shouldShowStructure && isStructureDomain && (
+        <section className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-5 shadow-xs">
+          <div className="mb-4 flex items-center gap-2">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--primary-soft-bg)] text-[var(--primary)]">
+              <Layers className="h-4.5 w-4.5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                Riwayat Perubahan Benefit & Opsi
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Timeline ringan perubahan wadah benefit & pilihan item dari logs.catalog_structure_histories.
+              </p>
+            </div>
+          </div>
+
+          {structureHistory.isLoading ? (
+            <LoadingBlock label="Memuat riwayat benefit & opsi..." />
+          ) : structureHistory.isError ? (
+            <Alert tone="error">Gagal memuat riwayat struktur benefit.</Alert>
+          ) : (structureHistory.data ?? []).length === 0 ? (
+            <EmptyState
+              icon={Layers}
+              title="Belum ada riwayat perubahan benefit"
+              description="Perubahan kuota, alokasi harga, atau opsi treatment/produk di dalam benefit akan tercatat otomatis di sini."
+            />
+          ) : (
+            <ol className="relative space-y-4 border-l border-[var(--border-card)] pl-5">
+              {(structureHistory.data ?? []).map((entry) => (
+                <li
+                  key={entry.id}
+                  className="relative rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4"
+                >
+                  <span className="absolute -left-[27px] top-5 h-3 w-3 rounded-full border-2 border-[var(--bg-surface)] bg-[var(--primary)]" />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={actionTone(entry.action_type)}>{entry.action_type}</Badge>
+                      <Badge tone={entry.target_level === 'BENEFIT' ? 'primary' : 'neutral'}>
+                        {entry.target_level === 'BENEFIT' ? 'Benefit Group' : 'Choice Item'}
+                      </Badge>
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                        {entry.changed_by_user_name || 'Sistem / Trigger'}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-secondary)]">{formatDateTime(entry.changed_at)}</span>
+                  </div>
+
+                  <p className="mt-2.5 rounded-lg bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)]">
+                    {entry.summary}
+                  </p>
+
+                  {(entry.old_data || entry.new_data) && (
+                    <details className="mt-2 text-[11px] text-[var(--text-secondary)]">
+                      <summary className="cursor-pointer select-none font-medium hover:text-[var(--text-primary)]">
+                        Lihat detail snapshot data
+                      </summary>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                        {entry.old_data && (
+                          <pre className="max-h-40 overflow-auto rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2 font-mono text-[10px]">
+                            {JSON.stringify(entry.old_data, null, 2)}
+                          </pre>
+                        )}
+                        {entry.new_data && (
+                          <pre className="max-h-40 overflow-auto rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2 font-mono text-[10px]">
+                            {JSON.stringify(entry.new_data, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      )}
+
       {showBom && itemType === 'TREATMENT' && (
         <section className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-5 shadow-xs">
           <div className="mb-4 flex items-center gap-2">
@@ -113,8 +212,12 @@ export function AuditTimeline({
               <History className="h-4.5 w-4.5" />
             </span>
             <div>
-              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">Riwayat Formularium (BOM)</h2>
-              <p className="text-xs text-[var(--text-secondary)]">Timeline append-only dari logs.treatment_ingredient_histories.</p>
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                Riwayat Formularium (BOM)
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Timeline append-only dari logs.treatment_ingredient_histories.
+              </p>
             </div>
           </div>
 
@@ -131,7 +234,10 @@ export function AuditTimeline({
           ) : (
             <ol className="relative space-y-4 border-l border-[var(--border-card)] pl-5">
               {(bomHistory.data ?? []).map((entry) => (
-                <li key={entry.id} className="relative rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
+                <li
+                  key={entry.id}
+                  className="relative rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4"
+                >
                   <span className="absolute -left-[27px] top-5 h-3 w-3 rounded-full border-2 border-[var(--bg-surface)] bg-[var(--primary)]" />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -164,8 +270,12 @@ export function AuditTimeline({
                     />
                     <DiffValue
                       label="Tagih Ekstra"
-                      before={entry.old_is_billable_extra === null ? '—' : humanizeEnum(String(entry.old_is_billable_extra))}
-                      after={entry.new_is_billable_extra === null ? '—' : humanizeEnum(String(entry.new_is_billable_extra))}
+                      before={
+                        entry.old_is_billable_extra === null ? '—' : humanizeEnum(String(entry.old_is_billable_extra))
+                      }
+                      after={
+                        entry.new_is_billable_extra === null ? '—' : humanizeEnum(String(entry.new_is_billable_extra))
+                      }
                     />
                   </div>
                   {entry.change_reason && (

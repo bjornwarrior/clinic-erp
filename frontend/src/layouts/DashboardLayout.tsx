@@ -49,7 +49,7 @@ interface SidebarGroup {
 const MASTER_GROUP_ORDER = [
   'Organization',
   'Catalog',
-  'Catalog & Services',
+  'Catalog (Support)',
   'Parties',
   'Clinical & Legal',
   'Finance & Tax',

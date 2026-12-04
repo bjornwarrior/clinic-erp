@@ -24,6 +24,47 @@ export interface ReferenceOption {
 
 export type CatalogItemType = 'PRODUCT' | 'TREATMENT' | 'ADMIN_FEE' | 'PACKAGE' | 'MEMBERSHIP'
 
+export interface CatalogStructureHistoryEntry {
+  id: number
+  domain_type: 'PACKAGE' | 'MEMBERSHIP'
+  parent_id: number
+  target_level: 'BENEFIT' | 'ITEM'
+  target_id: number | null
+  action_type: 'ADD' | 'UPDATE' | 'REMOVE'
+  summary: string
+  old_data: Record<string, unknown> | null
+  new_data: Record<string, unknown> | null
+  changed_by_user_id: string | null
+  changed_by_user_name?: string | null
+  changed_at: string
+}
+
+export function useCatalogStructureHistory(
+  domainType: 'PACKAGE' | 'MEMBERSHIP',
+  parentId: number,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ['logs', 'catalog-structure-histories', domainType, parentId],
+    enabled: enabled && parentId > 0,
+    queryFn: async () => {
+      const { data } = await apiClient.get<
+        CatalogStructureHistoryEntry[] | { items: CatalogStructureHistoryEntry[] }
+      >('/logs/catalog-structure-histories', {
+        params: {
+          domain_type: domainType,
+          parent_id: parentId,
+          limit: 100,
+        },
+      })
+      const list = Array.isArray(data) ? data : (data.items ?? [])
+      return list
+        .filter((row) => row.domain_type === domainType && row.parent_id === parentId)
+        .sort((a, b) => new Date(b.changed_at).getTime() - new Date(a.changed_at).getTime())
+    },
+  })
+}
+
 async function fetchOptions(path: string): Promise<ReferenceOption[]> {
   const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>(path, {
     params: { limit: 100 },

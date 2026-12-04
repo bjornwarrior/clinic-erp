@@ -6,12 +6,14 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/logs/catalogpricehistory"
+	"github.com/username/project-erp/backend/internal/modules/logs/catalogstructurehistory"
 	"github.com/username/project-erp/backend/internal/modules/logs/treatmentingredienthistory"
 )
 
 // RegisterGeneratedRoutes mounts every generated logs module under /api/v1.
 func RegisterGeneratedRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	catalogpricehistory.NewHandler(catalogpricehistory.NewService(catalogpricehistory.NewRepository(db))).RegisterRoutes(v1, mw)
+	catalogstructurehistory.NewHandler(catalogstructurehistory.NewService(catalogstructurehistory.NewRepository(db))).RegisterRoutes(v1, mw)
 	treatmentingredienthistory.NewHandler(treatmentingredienthistory.NewService(treatmentingredienthistory.NewRepository(db))).RegisterRoutes(v1, mw)
 }
 
@@ -20,6 +22,7 @@ func RegisterGeneratedRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middlewar
 func GeneratedResources() []iam.ResourceDef {
 	return []iam.ResourceDef{
 		catalogpricehistory.ResourceDefinition(),
+		catalogstructurehistory.ResourceDefinition(),
 		treatmentingredienthistory.ResourceDefinition(),
 	}
 }

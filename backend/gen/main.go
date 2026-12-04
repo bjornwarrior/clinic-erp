@@ -707,11 +707,9 @@ func navGroupFor(table string) string {
 		// Only catalog parent entities are exposed in the sidebar. Child tables
 		// and audit logs are managed inline from their parent workspace.
 		return "Master: Catalog"
-	case "catalog_categories", "brands", "units", "unit_conversions",
-		"ingredients", "treatment_ingredients", "package_benefits", "package_benefit_items",
-		"membership_benefits", "membership_benefit_items", "catalog_prices",
-		"catalog_price_histories", "treatment_ingredient_histories":
-		return "Master: Catalog & Services"
+	case "brands", "catalog_categories", "units", "unit_conversions",
+		"ingredients":
+		return "Master: Catalog (Support)"
 	case "customers", "customer_groups", "vendors", "vendor_categories":
 		return "Master: Parties"
 	case "practitioner_specialties", "medical_icd10", "consent_templates":
@@ -742,16 +740,19 @@ func isAuditUserColumn(column string) bool {
 // navHiddenFor marks generated modules that must not appear in the sidebar.
 // Their routes stay registered so they can still be reached through deep links
 // or inline workspaces (pricing matrix, BOM builder, benefit builder, audit).
+// 1. Pastikan TIDAK ada "units", "unit_conversions", "catalog_categories" di navHiddenFor()
 func navHiddenFor(table string) bool {
-	switch table {
-	case "catalog_categories", "brands", "units", "unit_conversions",
-		"ingredients", "treatment_ingredients", "package_benefits", "package_benefit_items",
-		"membership_benefits", "membership_benefit_items", "catalog_prices",
-		"catalog_price_histories", "treatment_ingredient_histories":
-		return true
-	default:
-		return false
+	hidden := map[string]bool{
+		"treatment_ingredients":          true,
+		"package_benefits":               true,
+		"package_benefit_items":          true,
+		"membership_benefits":            true,
+		"membership_benefit_items":       true,
+		"catalog_prices":                 true,
+		"catalog_price_histories":        true,
+		"treatment_ingredient_histories": true,
 	}
+	return hidden[table]
 }
 
 func resourceLabelFor(table, fallback string) string {

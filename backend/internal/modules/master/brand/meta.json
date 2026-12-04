@@ -2,7 +2,7 @@
   "entity": "Brand",
   "icon": "Award",
   "label": "Brands \u0026 Principals",
-  "nav_group": "Master: Catalog \u0026 Services",
+  "nav_group": "Master: Catalog (Support)",
   "package": "brand",
   "permission": "master:brand:read",
   "route": "brands",

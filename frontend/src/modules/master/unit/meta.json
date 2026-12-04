@@ -2,7 +2,7 @@
   "entity": "Unit",
   "icon": "Ruler",
   "label": "Units of Measure",
-  "nav_group": "Master: Catalog \u0026 Services",
+  "nav_group": "Master: Catalog (Support)",
   "package": "unit",
   "permission": "master:unit:read",
   "route": "units",
