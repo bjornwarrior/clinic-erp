@@ -1,0 +1,11 @@
+{
+  "entity": "AdministrationFee",
+  "icon": "Receipt",
+  "label": "Administration Fees",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "administrationfee",
+  "permission": "master:administration_fee:read",
+  "route": "administration-fees",
+  "schema": "master",
+  "table": "administration_fees"
+}

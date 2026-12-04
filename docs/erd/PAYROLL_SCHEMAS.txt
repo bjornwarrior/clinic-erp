@@ -1,0 +1,118 @@
+DOKUMENTASI SKEMA DATABASE GLORY: PAYROLL SCHEMA
+================================================================================
+Rancangan: Farras Akhirio Ramadhan — 2026-08-09
+Disesuaikan dengan arsitektur 30 skema GLORY Clinic (UUID v4, TIMESTAMPTZ,
+numeric precision konsisten, foreign-key ke master.*).
+
+CATATAN PENYESUAIAN (vs konsep awal):
+1. Gaji pokok & tunjangan TIDAK dibuat ulang — diambil dari
+   hr.employee_salaries & hr.employee_allowances (sudah ada di skema hr).
+   Payroll merekam HASIL perhitungan (payroll_items + component_lines).
+2. Lembur & kehadiran dari attendance.monthly_attendance_summaries
+   (agregat bulanan siap impor payroll).
+3. Komisi dari commission.commission_runs masuk sebagai komponen
+   COMMISSION di payroll_item (missing link komisi -> gaji).
+4. PPh 21 mendukung metode TER (tarif efektif) & PTKP status.
+5. BPJS: JHT/JKM/JKK/JP/JKN dengan rate terpisah employee vs company.
+6. Jurnal beban gaji: payroll_runs.journal_entry_id -> accounting.
+
+1. DAFTAR TABEL DALAM SKEMA (SUMMARY)
+--------------------------------------------------------------------------------
+- payroll.payroll_periods              (Periode: bulanan/semi/pekanan)
+- payroll.payroll_runs                 (Batch proses gaji + approval)
+- payroll.payroll_components           (Master komponen EARNING/DEDUCTION)
+- payroll.payroll_items                (Ringkasan gaji per karyawan per run)
+- payroll.payroll_component_lines      (Rincian komponen + sumber nilai)
+- payroll.employee_tax_profiles        (NPWP, PTKP, metode PPh21)
+- payroll.employee_bpjs_profiles       (No BPJS + rate iuran)
+- payroll.payroll_advances             (Kasbon/pinjaman karyawan)
+- payroll.payroll_advance_installments (Cicilan kasbon per run)
+- payroll.payslips                     (Slip gaji final + acknowledgement)
+- payroll.payroll_disbursements        (Pembayaran gaji via bank)
+
+2. PENJELASAN TABEL
+--------------------------------------------------------------------------------
+1. payroll.payroll_periods
+   Periode penggajian: kode (2026-08), tipe (MONTHLY/SEMI_MONTHLY/WEEKLY/
+   DAILY), rentang tanggal, tanggal bayar (pay_date). Status OPEN -> LOCKED
+   -> PROCESSED -> PAID -> CLOSED.
+
+2. payroll.payroll_runs
+   Batch perhitungan gaji: status DRAFT -> CALCULATING -> CALCULATED ->
+   REVIEWED -> APPROVED -> PAID (atau REJECTED/CANCELLED). Total gross/
+   deduction/net. Approval berjenjang (review -> approve). Link jurnal
+   akuntansi (journal_entry_id) untuk beban gaji.
+
+3. payroll.payroll_components
+   Master komponen gaji:
+   - EARNING: BASIC (gaji pokok), ALLOWANCE (tunjangan), OVERTIME (lembur),
+     COMMISSION (komisi), BONUS, THR, MEAL, TRANSPORT
+   - DEDUCTION: BPJS_EMPLOYEE, PPh21, ADVANCE (kasbon), dsb
+   - is_taxable (objek PPh21), is_bpjs_subject (dasar BPJS)
+
+4. payroll.payroll_items
+   HASIL GAJI PER KARYAWAN per run (UNIQUE run_id+employee_id):
+   - Basis kehadiran: work/leave/absence days, overtime hours (dari
+     attendance summary)
+   - basic_salary, gross_earnings, total_deductions, net_salary
+   - commission_run_id + commission_amount (komisi diintegrasikan)
+   - status per karyawan (CALCULATED -> PAID / SUSPENDED)
+   - rekening bank tujuan transfer
+
+5. payroll.payroll_component_lines
+   RINCIAN komponen per karyawan: component_id + amount + sumber
+   (source_type/source_id: OVERTIME dari attendance, COMMISSION dari
+   commission run, ADVANCE dari kasbon). Jejak audit penuh nilai gaji.
+
+6. payroll.employee_tax_profiles
+   Profil pajak per karyawan: NPWP, PTKP status (TK/0, K/1, dll), metode
+   GROSS/GROSS_UP/NET, effective_rate (TER) & tax_exemption_amount (PTKP
+   bulanan). Dasar hitung PPh21.
+
+7. payroll.employee_bpjs_profiles
+   Profil BPJS: nomor JKN & JHT, rate employee vs company (JHT 2%/3.7%,
+   JP 1%/2%, Kes 1%/4%, JKK 0.24%, JKM 0.3%), bpjs_ceiling (batas atas
+   gaji dasar BPJS).
+
+8. payroll.payroll_advances
+   Kasbon/pinjaman: jumlah, jumlah cicilan, cicilan per bulan
+   (constraint installment_amount * installment_count = amount),
+   status REQUESTED -> APPROVED -> RELEASED -> PAID_OFF.
+
+9. payroll.payroll_advance_installments
+   Cicilan kasbon per run gaji: installment_no, amount, is_paid.
+
+10. payroll.payslips
+    Slip gaji final per karyawan per periode: gross/deductions/net,
+    pdf_url, is_acknowledged (karyawan konfirmasi terima).
+
+11. payroll.payroll_disbursements
+    Transfer gaji via bank: total, status PENDING -> PROCESSING ->
+    SUBMITTED -> SUCCESS/FAILED, bank_response JSONB (dari gateway).
+
+3. ALUR BISNIS UTAMA (CASE)
+--------------------------------------------------------------------------------
+[CASE: Proses gaji bulanan + komisi]
+1. Periode 2026-08 dibuka -> payroll_periods status OPEN.
+2. Commission run bulan Juli APPROVED -> payroll_runs dibuat
+   (CALCULATED): payroll_items per karyawan.
+3. Komponen: BASIC (hr.employee_salaries) + ALLOWANCE (hr.employee_
+   allowances) + OVERTIME (attendance summary) + COMMISSION
+   (commission_amount) + BPJS_EMPLOYEE + PPh21 + ADVANCE (kasbon).
+4. Payroll run REVIEWED -> APPROVED -> jurnal beban gaji dibuat di
+   accounting -> disbursement SUCCESS -> payslips PDF di-generate.
+
+[CASE: Karyawan dengan kasbon]
+1. Kasbon Rp 1.000.000 / 5 bulan -> payroll_advances (installment 200.000).
+2. Setiap run: payroll_advance_installments (installment_no 1..5) ->
+   component DEDUCTION ADVANCE 200.000 -> is_paid.
+3. Setelah cicilan 5 lunas -> status PAID_OFF.
+
+4. INTEGRASI DENGAN SKEMA LAIN
+--------------------------------------------------------------------------------
+- hr.(employees, employee_salaries, allowance_types, employee_allowances)
+- attendance.(monthly_attendance_summaries, overtime_logs)
+- commission.(commission_runs, commission_results)
+- accounting.journal_entries (beban gaji)
+- master.(companies, outlets, users, banks, payment_methods)
+- taxation (pelaporan PPh21/Pasal 21 tahunan)

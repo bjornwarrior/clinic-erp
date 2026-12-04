@@ -5,6 +5,17 @@ import { AuthProvider } from './contexts/AuthContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { DashboardLayout } from './layouts/DashboardLayout'
 import { LoginPage } from './modules/auth/LoginPage'
+import {
+  IngredientWorkspace,
+  MembershipListPage,
+  MembershipWorkspace,
+  PackageListPage,
+  PackageWorkspace,
+  ProductListPage,
+  ProductWorkspace,
+  TreatmentListPage,
+  TreatmentWorkspace,
+} from './modules/catalog'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
@@ -78,17 +89,178 @@ export function App() {
                   </ProtectedRoute>
                 }
               />
-              {generatedRoutes.map((route) => (
-                <Route
-                  key={route.path}
-                  path={route.path}
-                  element={
-                    <ProtectedRoute permission={route.permission}>
-                      <DashboardLayout>{route.element}</DashboardLayout>
-                    </ProtectedRoute>
-                  }
-                />
-              ))}
+              {generatedRoutes
+                .filter(
+                  (route) =>
+                    ![
+                      '/master/products',
+                      '/master/ingredients',
+                      '/master/treatments',
+                      '/master/packages',
+                      '/master/memberships',
+                    ].includes(route.path),
+                )
+                .map((route) => (
+                  <Route
+                    key={route.path}
+                    path={route.path}
+                    element={
+                      <ProtectedRoute permission={route.permission}>
+                        <DashboardLayout>{route.element}</DashboardLayout>
+                      </ProtectedRoute>
+                    }
+                  />
+                ))}
+              <Route
+                path="/master/products"
+                element={
+                  <ProtectedRoute permission="master:product:read">
+                    <DashboardLayout>
+                      <ProductListPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/ingredients"
+                element={
+                  <ProtectedRoute permission="master:ingredient:read">
+                    <DashboardLayout>
+                      <ProductListPage initialFilter="ingredients" />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/products/new"
+                element={
+                  <ProtectedRoute permission="master:product:create">
+                    <DashboardLayout>
+                      <ProductWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/products/:id"
+                element={
+                  <ProtectedRoute permission="master:product:read">
+                    <DashboardLayout>
+                      <ProductWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/ingredients/new"
+                element={
+                  <ProtectedRoute permission="master:ingredient:create">
+                    <DashboardLayout>
+                      <IngredientWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/ingredients/:id"
+                element={
+                  <ProtectedRoute permission="master:ingredient:read">
+                    <DashboardLayout>
+                      <IngredientWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/treatments"
+                element={
+                  <ProtectedRoute permission="master:treatment:read">
+                    <DashboardLayout>
+                      <TreatmentListPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/treatments/new"
+                element={
+                  <ProtectedRoute permission="master:treatment:create">
+                    <DashboardLayout>
+                      <TreatmentWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/treatments/:id"
+                element={
+                  <ProtectedRoute permission="master:treatment:read">
+                    <DashboardLayout>
+                      <TreatmentWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/packages"
+                element={
+                  <ProtectedRoute permission="master:package:read">
+                    <DashboardLayout>
+                      <PackageListPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/packages/new"
+                element={
+                  <ProtectedRoute permission="master:package:create">
+                    <DashboardLayout>
+                      <PackageWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/packages/:id"
+                element={
+                  <ProtectedRoute permission="master:package:read">
+                    <DashboardLayout>
+                      <PackageWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/memberships"
+                element={
+                  <ProtectedRoute permission="master:membership:read">
+                    <DashboardLayout>
+                      <MembershipListPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/memberships/new"
+                element={
+                  <ProtectedRoute permission="master:membership:create">
+                    <DashboardLayout>
+                      <MembershipWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/master/memberships/:id"
+                element={
+                  <ProtectedRoute permission="master:membership:read">
+                    <DashboardLayout>
+                      <MembershipWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>

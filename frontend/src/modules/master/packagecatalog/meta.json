@@ -1,0 +1,11 @@
+{
+  "entity": "Package",
+  "icon": "Gift",
+  "label": "Packages \u0026 Bundles",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "packagecatalog",
+  "permission": "master:package:read",
+  "route": "packages",
+  "schema": "master",
+  "table": "packages"
+}

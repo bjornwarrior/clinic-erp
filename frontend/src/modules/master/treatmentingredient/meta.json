@@ -1,0 +1,11 @@
+{
+  "entity": "TreatmentIngredient",
+  "icon": "ClipboardList",
+  "label": "Treatment Formularium (BOM)",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "treatmentingredient",
+  "permission": "master:treatment_ingredient:read",
+  "route": "treatment-ingredients",
+  "schema": "master",
+  "table": "treatment_ingredients"
+}

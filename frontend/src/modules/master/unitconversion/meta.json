@@ -1,0 +1,11 @@
+{
+  "entity": "UnitConversion",
+  "icon": "ArrowLeftRight",
+  "label": "Unit Conversions",
+  "nav_group": "Master: Catalog (Support)",
+  "package": "unitconversion",
+  "permission": "master:unit_conversion:read",
+  "route": "unit-conversions",
+  "schema": "master",
+  "table": "unit_conversions"
+}

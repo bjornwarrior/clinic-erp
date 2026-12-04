@@ -1,0 +1,11 @@
+{
+  "entity": "PackageBenefitItem",
+  "icon": "ListChecks",
+  "label": "Package Benefit Items",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "packagebenefititem",
+  "permission": "master:package_benefit_item:read",
+  "route": "package-benefit-items",
+  "schema": "master",
+  "table": "package_benefit_items"
+}

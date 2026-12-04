@@ -1,0 +1,11 @@
+{
+  "entity": "Product",
+  "icon": "Package",
+  "label": "Products",
+  "nav_group": "Master: Catalog",
+  "package": "product",
+  "permission": "master:product:read",
+  "route": "products",
+  "schema": "master",
+  "table": "products"
+}

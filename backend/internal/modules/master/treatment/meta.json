@@ -1,0 +1,11 @@
+{
+  "entity": "Treatment",
+  "icon": "Stethoscope",
+  "label": "Treatments \u0026 Services",
+  "nav_group": "Master: Catalog \u0026 Services",
+  "package": "treatment",
+  "permission": "master:treatment:read",
+  "route": "treatments",
+  "schema": "master",
+  "table": "treatments"
+}

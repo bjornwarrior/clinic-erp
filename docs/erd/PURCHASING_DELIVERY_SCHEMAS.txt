@@ -1,0 +1,99 @@
+================================================================================
+DOKUMENTASI SKEMA DATABASE GLORY: PURCHASING & DELIVERY
+================================================================================
+
+PENYESUAIAN DENGAN ARSITEKTUR 30 SKEMA YANG SUDAH ADA
+--------------------------------------------------------------------------------
+1. master.vendors (BUKAN master.suppliers) — konsisten dengan MASTER_TABLE.txt
+   yang mendefinisikan master.vendors sebagai "Master data pemasok, distributor,
+   atau kontraktor eksternal". Semua FK vendor_id mengarah ke master.vendors.
+2. master.companies / master.outlets / master.users / master.units /
+   master.products — seluruh FK mengikuti master yang sudah ada.
+3. inventory.valuation_layers — delivery.cost_allocations.valuation_layer_id
+   terhubung ke lapisan HPP inventory (landed cost masuk HPP/COGS).
+4. delivery.shipments.reference_type mendukung 'FULFILLMENT_ORDER' → terkait
+   sales.fulfillment_orders (outbound delivery penjualan/retail).
+5. purchase_orders HEADER ditambahkan (rancangan awal hanya po_items karena
+   menganggap header sudah ada) agar skema lengkap & self-contained.
+6. purchase_requests + pr_items DITAMBAHKAN di awal rantai pengadaan —
+   permintaan pembelian (PR) dengan approval 2 level, lalu dikonversi ke PO
+   (po.pr_from_request_id / po_items.pr_item_id OPSIONAL).
+
+RANGKUMAN TABEL SKEMA PURCHASING (10 TABEL)
+--------------------------------------------------------------------------------
+1. purchasing.purchase_requests
+   Header PR: nomor PR, pemohon (user), departemen pemohon, cabang tujuan, PT
+   penanggung biaya, purpose (STOCK_REPLENISHMENT/OUTLET_REQUISITION/PROJECT/
+   MAINTENANCE/OTHER), urgency (NORMAL/URGENT/EMERGENCY), priority
+   (LOW/MEDIUM/HIGH/CRITICAL), status lifecycle DRAFT→SUBMITTED→APPROVED→
+   PARTIALLY_ORDERED→ORDERED→REJECTED/CANCELLED, approval 2 level.
+
+2. purchasing.pr_items
+   Detail item yang diminta: produk, satuan, quantity_requested,
+   buyer_company_id (multi-PT), note. Dikonversi ke PO items via pr_item_id.
+
+3. purchasing.purchase_orders
+   Header PO: nomor, vendor, PT pembeli, cabang tujuan, currency, status
+   (DRAFT→SUBMITTED→APPROVED→PARTIALLY_RECEIVED→RECEIVED→CLOSED/CANCELLED).
+   pr_from_request_id OPSIONAL → asal PR.
+
+4. purchasing.po_items
+   Detail PO: produk, satuan, qty, harga, diskon, pajak, subtotal,
+   buyer_company_id (multi-PT allocation), quantity_received progress,
+   pr_item_id OPSIONAL.
+
+5. purchasing.goods_receipts
+   GRN header: nomor, PO ref, PT & outlet penerima, carrier logistik,
+   tracking number, ongkir (paid_by BUYER/SUPPLIER/SHARED), penerima, status.
+
+6. purchasing.gr_items
+   Detail GRN: qty ordered vs received vs accepted vs rejected, batch &
+   expired date (krusial F&B/Medical), rejection reason.
+
+7. purchasing.vendor_bills
+   Faktur tagihan supplier: nomor bill & invoice vendor, PO ref, jatuh tempo,
+   subtotal/pajak/ongkir, payment_status (UNPAID/PARTIALLY_PAID/PAID/CANCELLED).
+
+8. purchasing.three_way_matches
+   Pencocokan 3 arah PO vs GRN vs Bill: qty/price/tax match, variance,
+   status (PENDING/MATCHED/DISCREPANCY/FORCE_APPROVED/REJECTED) + verifier.
+
+9. purchasing.debit_notes
+   Retur pembelian: reason (DAMAGED_GOODS/WRONG_ITEM/OVER_BILLED/EXPIRED/OTHER),
+   status (DRAFT→ISSUED→ACCEPTED→REFUNDED→CANCELLED), ref GRN/bill.
+
+10. purchasing.debit_note_items
+   Detail retur: qty, harga, subtotal, batch number.
+
+RANGKUMAN TABEL SKEMA DELIVERY (8 TABEL)
+--------------------------------------------------------------------------------
+1. delivery.couriers          — Master kurir/ekspedisi/armada (JNE, JNT, internal).
+2. delivery.shipments        — Header pengiriman: resi, kurir, asal-tujuan,
+                                polymorphic ref (PO/GRN/SO/Transfer/Fulfillment),
+                                status (DRAFT→MANIFESTED→IN_TRANSIT→DELIVERED).
+3. delivery.shipment_items   — Detail item: qty shipped/received, berat, volume.
+4. delivery.freight_costs    — Rincian biaya ongkir (base, fuel, asuransi, dll)
+                                 + payment_bearer (BUYER/SELLER/CUSTOMER).
+5. delivery.cost_allocations — Alokasi landed cost ke HPP per item
+                                 (BY_WEIGHT/VOLUME/VALUE/EQUAL_SPLIT)
+                                 + link inventory.valuation_layers.
+6. delivery.proof_of_deliveries — POD: penerima, tanda tangan, foto, GPS.
+
+RELASI ANTAR SKEMA (INTEGRASI)
+--------------------------------------------------------------------------------
+purchasing ↔ inventory: GRN → stock_movements/stock_deltas (tambah stok),
+                         valuation_layers (hpp dari PO cost).
+delivery ↔ inventory:   cost_allocations → valuation_layers (landed cost).
+purchasing ↔ accounting: vendor_bills & debit_notes → jurnal AP.
+delivery ↔ sales:       shipments → sales.fulfillment_orders (outbound).
+purchasing ↔ waste:     gr_items.quantity_rejected → waste.waste_records.
+delivery ↔ waste:       barang rusak saat delivery → waste_records.
+
+INDEXING
+--------------------------------------------------------------------------------
+17 index pendukung (purchase_requests×2, pr_items, po_items, goods_receipts,
+gr_items, vendor_bills, three_way_matches, debit_notes, couriers, shipments×3,
+shipment_items, freight_costs, cost_allocations×2).
+
+STATUS: DRAFT — MENUNGGU REVIEW TIM DEVELOPMENT
+================================================================================

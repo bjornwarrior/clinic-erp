@@ -1,0 +1,93 @@
+DOKUMENTASI SKEMA DATABASE GLORY: TAXATION SCHEMA
+================================================================================
+Rancangan: Farras Akhirio Ramadhan — 2026-08-09
+Disesuaikan dengan arsitektur 30 skema GLORY Clinic (UUID v4, TIMESTAMPTZ,
+numeric precision konsisten, foreign-key ke master.*).
+
+CATATAN PENYESUAIAN (vs konsep awal):
+1. Tarif dasar memakai master.tax_rates (sudah ada); skema ini menyimpan
+   tarif pajak OPERASIONAL detail (PPN/PPh dengan masa berlaku) di
+   taxation.tax_rates — komplementer, bukan duplikat.
+2. Wajib pajak (NPWP/PKP) direpresentasikan di tax_subjects dengan
+   polymorphic link ke master.companies / master.vendors / master.customers.
+3. Faktur pajak (PPN) terhubung ke sales.transactions (keluaran) &
+   purchasing.vendor_bills (masukan).
+4. PPh21 karyawan bersumber dari payroll.employee_tax_profiles & komponen
+   PPh21 di payroll.
+
+1. DAFTAR TABEL DALAM SKEMA (SUMMARY)
+--------------------------------------------------------------------------------
+- taxation.tax_subjects                (Wajib pajak: company/vendor/customer + NPWP/PKP)
+- taxation.tax_rates                   (Tarif operasional PPN/PPh + masa berlaku)
+- taxation.tax_invoices                (Faktur pajak PPN keluar/masuk)
+- taxation.tax_invoice_items           (Detail baris faktur pajak)
+- taxation.withholding_tax_transactions(PPh 21/23/4(2)/25 — bukti potong)
+- taxation.tax_return_submissions      (SPT PPN/PPh — pelaporan)
+- taxation.tax_payments                (Setoran pajak + BPN)
+
+2. PENJELASAN TABEL
+--------------------------------------------------------------------------------
+1. taxation.tax_subjects
+   Wajib pajak dengan NPWP unik + status PKP (nomor pengukuhan). Tipe
+   COMPANY/VENDOR/CUSTOMER dengan constraint tepat satu referensi.
+   Menyimpan alamat pajak & KPP (wajib sesuai data DJP).
+
+2. taxation.tax_rates
+   Tarif pajak operasional: PPN (11%), PPh21 (TER), PPh23 (2%), PPh4Ayat2
+   (0.5% jasa konstruksi, 10% sewa), PPh22, bea meterai. Berlaku per
+   obyek (produk/jasa/gaji/sewa/dividen) + periode efektif.
+
+3. taxation.tax_invoices
+   FAKTUR PAJAK PPN:
+   - Nomor seri (010.000-22.12345678), tanggal
+   - direction: OUTGOING (keluaran — penjualan) / INCOMING (masukan —
+     pembelian)
+   - issuer & receiver subject (PKP)
+   - DPP (dp_value), PPN (vat_amount), total
+   - Sumber: SALES_TRANSACTION / VENDOR_BILL / MANUAL
+   - e-faktur status (UPLOADED/APPROVED/REJECTED) + masa SPT
+   - Status: DRAFT -> ISSUED -> REPORTED / CANCELLED / REPLACED
+
+4. taxation.tax_invoice_items
+   Baris faktur: deskripsi, qty, harga, DPP, PPN per baris.
+
+5. taxation.withholding_tax_transactions
+   BUKTI POTONG PPh: payer & payee subject, gross, rate, tax_amount,
+   net (constraint net = gross - tax). Sumber: PAYROLL_RUN (PPh21),
+   VENDOR_BILL (PPh23/4(2)), DIVIDEND/RENT/ROYALTY. Voucher number.
+
+6. taxation.tax_return_submissions
+   SPT: PPN_1111, PPh21_1721, PPh23, PPh4Ayat2, PPh25, PPh29,
+   CORPORATE_1771. Per (company, spt_type, tax_period) UNIQUE. Status
+   DRAFT -> FILLED -> SUBMITTED -> RECEIVED -> FINAL. e-filing reference.
+
+7. taxation.tax_payments
+   Setoran pajak: TAX_DUE/INSTALLMENT/ADVANCE/PENALTY + BPN (Bukti
+   Penerimaan Negara), metode bayar, status RECORDED -> PAID.
+
+3. ALUR BISNIS UTAMA (CASE)
+--------------------------------------------------------------------------------
+[CASE: Faktur pajak dari transaksi POS]
+1. Transaksi penjualan > 4.8jt atau customer minta faktur -> tax_invoices
+   (direction=OUTGOING, source=SALES_TRANSACTION, DPP=..., PPN=11%).
+2. e-faktur UPLOADED -> APPROVED -> status ISSUED.
+3. Masuk SPT PPN 1111 masa berjalan -> SUBMITTED -> amount_due dihitung.
+
+[CASE: PPh21 bulanan karyawan]
+1. Payroll run selesai -> komponen PPh21 per karyawan.
+2. withholding_tax_transactions (PPh21, source=PAYROLL_RUN,
+   payer=company, payee=employee, gross=..., tax_amount=...).
+3. SPT PPh21_1721 per masa -> jumlah dipotong -> tax_payments BPN.
+
+[CASE: PPh23 atas jasa vendor]
+1. Vendor bill jasa (mis. maintenance) -> dipotong PPh23 2%.
+2. withholding (PPh23, source=VENDOR_BILL) -> bukti potong + voucher.
+
+4. INTEGRASI DENGAN SKEMA LAIN
+--------------------------------------------------------------------------------
+- master.(tax_rates, companies, vendors, customers, payment_methods)
+- sales.transactions (PPN keluaran)
+- purchasing.vendor_bills (PPN masukan & PPh23)
+- payroll.(employee_tax_profiles, payroll_runs) (PPh21)
+- accounting (jurnal pajak: PPN keluaran/masukan, utang PPh)
+- audit (trail pelaporan pajak)
