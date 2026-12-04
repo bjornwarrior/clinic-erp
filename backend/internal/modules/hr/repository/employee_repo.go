@@ -1,0 +1,1212 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/modules/hr/domain"
+	"github.com/username/project-erp/backend/internal/shared/queryutil"
+	"github.com/username/project-erp/backend/internal/shared/response"
+)
+
+type EmployeeRepository struct {
+	db *pgxpool.Pool
+}
+
+func NewEmployeeRepository(db *pgxpool.Pool) *EmployeeRepository {
+	return &EmployeeRepository{db: db}
+}
+
+var allowedEmployeeSort = map[string]string{
+	"employee_number":   "e.employee_number",
+	"full_name":         "e.full_name",
+	"employment_status": "e.employment_status",
+	"joined_at":         "e.joined_at",
+	"created_at":        "e.created_at",
+}
+
+func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmployeeFilter) ([]domain.Employee, response.PaginationMeta, error) {
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	limit := f.Limit
+	if limit < 1 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
+	offset := (page - 1) * limit
+	escaped := queryutil.EscapeLikePattern(f.Search)
+	sortCol, sortDir := queryutil.SanitizeSort(f.SortBy, f.SortOrder, allowedEmployeeSort, "e.created_at")
+	if f.SortBy == "" && f.SortOrder == "" {
+		sortDir = "DESC"
+	}
+
+	var total int64
+	if err := r.db.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM hr.employees e
+		WHERE ($1 = '' OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\' OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\')
+		  AND ($2::int IS NULL OR e.company_id = $2::int)
+		  AND ($3::int IS NULL OR e.home_outlet_id = $3::int)
+		  AND ($4 = '' OR e.employment_status = $4)
+		  AND ($5::boolean IS NULL OR e.is_active = $5::boolean)
+	`, escaped, f.CompanyID, f.OutletID, strings.TrimSpace(f.EmploymentStatus), f.IsActive).Scan(&total); err != nil {
+		return nil, response.PaginationMeta{}, fmt.Errorf("count employees: %w", err)
+	}
+
+	q := `
+		SELECT
+			e.id::text, e.employee_number, e.user_id::text, u.username,
+			e.company_id, c.name, e.home_outlet_id, o.code, o.name,
+			e.full_name, e.legal_name, e.nickname, e.birth_date::text,
+			e.gender, e.marital_status, e.photo_url, e.employment_status,
+			e.joined_at::text, e.resigned_at::text, e.is_active, e.created_at, e.updated_at
+		FROM hr.employees e
+		LEFT JOIN iam.users u ON u.id = e.user_id
+		LEFT JOIN master.companies c ON c.id = e.company_id
+		LEFT JOIN master.outlets o ON o.id = e.home_outlet_id
+		WHERE ($1 = '' OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\' OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\')
+		  AND ($2::int IS NULL OR e.company_id = $2::int)
+		  AND ($3::int IS NULL OR e.home_outlet_id = $3::int)
+		  AND ($4 = '' OR e.employment_status = $4)
+		  AND ($5::boolean IS NULL OR e.is_active = $5::boolean)
+		ORDER BY ` + sortCol + ` ` + sortDir + `, e.id ASC
+		LIMIT $6 OFFSET $7
+	`
+	rows, err := r.db.Query(ctx, q, escaped, f.CompanyID, f.OutletID, strings.TrimSpace(f.EmploymentStatus), f.IsActive, limit, offset)
+	if err != nil {
+		return nil, response.PaginationMeta{}, fmt.Errorf("list employees: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]domain.Employee, 0)
+	for rows.Next() {
+		var e domain.Employee
+		if err := rows.Scan(
+			&e.ID, &e.EmployeeNumber, &e.UserID, &e.Username,
+			&e.CompanyID, &e.CompanyName, &e.HomeOutletID, &e.HomeOutletCode, &e.HomeOutletName,
+			&e.FullName, &e.LegalName, &e.Nickname, &e.BirthDate,
+			&e.Gender, &e.MaritalStatus, &e.PhotoURL, &e.EmploymentStatus,
+			&e.JoinedAt, &e.ResignedAt, &e.IsActive, &e.CreatedAt, &e.UpdatedAt,
+		); err != nil {
+			return nil, response.PaginationMeta{}, err
+		}
+		items = append(items, e)
+	}
+	totalPages := int((total + int64(limit) - 1) / int64(limit))
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	return items, response.PaginationMeta{Page: page, Limit: limit, TotalItems: total, TotalPages: totalPages}, rows.Err()
+}
+
+func (r *EmployeeRepository) GetEmployeeByID(ctx context.Context, id string) (*domain.Employee, error) {
+	var e domain.Employee
+	err := r.db.QueryRow(ctx, `
+		SELECT
+			e.id::text, e.employee_number, e.user_id::text, u.username,
+			e.company_id, c.name, e.home_outlet_id, o.code, o.name,
+			e.full_name, e.legal_name, e.nickname, e.birth_date::text,
+			e.gender, e.marital_status, e.photo_url, e.employment_status,
+			e.joined_at::text, e.resigned_at::text, e.is_active, e.created_at, e.updated_at
+		FROM hr.employees e
+		LEFT JOIN iam.users u ON u.id = e.user_id
+		LEFT JOIN master.companies c ON c.id = e.company_id
+		LEFT JOIN master.outlets o ON o.id = e.home_outlet_id
+		WHERE e.id = $1::uuid
+	`, id).Scan(
+		&e.ID, &e.EmployeeNumber, &e.UserID, &e.Username,
+		&e.CompanyID, &e.CompanyName, &e.HomeOutletID, &e.HomeOutletCode, &e.HomeOutletName,
+		&e.FullName, &e.LegalName, &e.Nickname, &e.BirthDate,
+		&e.Gender, &e.MaritalStatus, &e.PhotoURL, &e.EmploymentStatus,
+		&e.JoinedAt, &e.ResignedAt, &e.IsActive, &e.CreatedAt, &e.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewAppError(domain.ErrNotFound, "EMPLOYEE_NOT_FOUND", "Karyawan tidak ditemukan")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get employee: %w", err)
+	}
+	return &e, nil
+}
+
+func (r *EmployeeRepository) CreateEmployee(ctx context.Context, req domain.UpsertEmployeeRequest) (*domain.Employee, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.employees (
+			employee_number, user_id, company_id, home_outlet_id,
+			full_name, legal_name, nickname, birth_date, gender, marital_status,
+			photo_url, employment_status, joined_at, is_active
+		)
+		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8::date, $9, COALESCE($10, 'SINGLE'), $11, $12, $13::date, $14)
+		RETURNING id::text
+	`,
+		strings.TrimSpace(req.EmployeeNumber),
+		nullableStr(req.UserID),
+		req.CompanyID,
+		req.HomeOutletID,
+		strings.TrimSpace(req.FullName),
+		nullableStr(req.LegalName),
+		nullableStr(req.Nickname),
+		nullableStr(req.BirthDate),
+		nullableStr(req.Gender),
+		nullableStr(req.MaritalStatus),
+		nullableStr(req.PhotoURL),
+		req.EmploymentStatus,
+		nullableStr(req.JoinedAt),
+		boolOrDefault(req.IsActive, true),
+	).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_EMPLOYEE", "Nomor induk karyawan atau user_id sudah terdaftar")
+		}
+		if isForeignKeyViolation(err) || isCheckViolation(err) {
+			return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMPLOYEE_REF", "Referensi perusahaan/cabang/user atau status tidak valid")
+		}
+		return nil, fmt.Errorf("create employee: %w", err)
+	}
+	return r.GetEmployeeByID(ctx, id)
+}
+
+func (r *EmployeeRepository) UpdateEmployee(ctx context.Context, id string, req domain.UpsertEmployeeRequest) (*domain.Employee, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE hr.employees
+		SET employee_number = $2,
+			user_id = $3::uuid,
+			company_id = $4,
+			home_outlet_id = $5,
+			full_name = $6,
+			legal_name = $7,
+			nickname = $8,
+			birth_date = $9::date,
+			gender = $10,
+			marital_status = COALESCE($11, marital_status),
+			photo_url = $12,
+			employment_status = $13,
+			joined_at = $14::date,
+			is_active = $15,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`,
+		id,
+		strings.TrimSpace(req.EmployeeNumber),
+		nullableStr(req.UserID),
+		req.CompanyID,
+		req.HomeOutletID,
+		strings.TrimSpace(req.FullName),
+		nullableStr(req.LegalName),
+		nullableStr(req.Nickname),
+		nullableStr(req.BirthDate),
+		nullableStr(req.Gender),
+		nullableStr(req.MaritalStatus),
+		nullableStr(req.PhotoURL),
+		req.EmploymentStatus,
+		nullableStr(req.JoinedAt),
+		boolOrDefault(req.IsActive, true),
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_EMPLOYEE", "Nomor induk karyawan atau user_id sudah digunakan")
+		}
+		if isForeignKeyViolation(err) || isCheckViolation(err) {
+			return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMPLOYEE_REF", "Referensi perusahaan/cabang/user atau status tidak valid")
+		}
+		return nil, fmt.Errorf("update employee: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, domain.NewAppError(domain.ErrNotFound, "EMPLOYEE_NOT_FOUND", "Karyawan tidak ditemukan")
+	}
+	return r.GetEmployeeByID(ctx, id)
+}
+
+// Personal Details (SSOT PII)
+func (r *EmployeeRepository) GetPersonalDetail(ctx context.Context, employeeID string) (*domain.EmployeePersonalDetail, error) {
+	var d domain.EmployeePersonalDetail
+	err := r.db.QueryRow(ctx, `
+		SELECT p.id::text, p.employee_id::text, p.nik, p.npwp,
+			   p.bpjs_kesehatan_no, p.bpjs_ketenagakerjaan_no,
+			   p.bank_id, b.name, p.bank_account_number, p.bank_account_name,
+			   p.emergency_contact_name, p.emergency_contact_phone,
+			   p.created_at, p.updated_at
+		FROM hr.employee_personal_details p
+		LEFT JOIN master.banks b ON b.id = p.bank_id
+		WHERE p.employee_id = $1::uuid
+	`, employeeID).Scan(
+		&d.ID, &d.EmployeeID, &d.NIK, &d.NPWP,
+		&d.BPJSKesehatanNo, &d.BPJSKetenagakerjaanNo,
+		&d.BankID, &d.BankName, &d.BankAccountNumber, &d.BankAccountName,
+		&d.EmergencyContactName, &d.EmergencyContactPhone,
+		&d.CreatedAt, &d.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get personal detail: %w", err)
+	}
+	return &d, nil
+}
+
+func (r *EmployeeRepository) UpsertPersonalDetail(ctx context.Context, employeeID string, req domain.UpsertPersonalDetailRequest) (*domain.EmployeePersonalDetail, error) {
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO hr.employee_personal_details (
+			employee_id, nik, npwp, bpjs_kesehatan_no, bpjs_ketenagakerjaan_no,
+			bank_id, bank_account_number, bank_account_name,
+			emergency_contact_name, emergency_contact_phone
+		)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (employee_id) DO UPDATE SET
+			nik = EXCLUDED.nik,
+			npwp = EXCLUDED.npwp,
+			bpjs_kesehatan_no = EXCLUDED.bpjs_kesehatan_no,
+			bpjs_ketenagakerjaan_no = EXCLUDED.bpjs_ketenagakerjaan_no,
+			bank_id = EXCLUDED.bank_id,
+			bank_account_number = EXCLUDED.bank_account_number,
+			bank_account_name = EXCLUDED.bank_account_name,
+			emergency_contact_name = EXCLUDED.emergency_contact_name,
+			emergency_contact_phone = EXCLUDED.emergency_contact_phone,
+			updated_at = NOW()
+	`,
+		employeeID,
+		nullableStr(req.NIK), nullableStr(req.NPWP),
+		nullableStr(req.BPJSKesehatanNo), nullableStr(req.BPJSKetenagakerjaanNo),
+		req.BankID, nullableStr(req.BankAccountNumber), nullableStr(req.BankAccountName),
+		nullableStr(req.EmergencyContactName), nullableStr(req.EmergencyContactPhone),
+	)
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return nil, domain.NewAppError(domain.ErrValidation, "INVALID_PERSONAL_REF", "Karyawan atau bank tidak ditemukan")
+		}
+		return nil, fmt.Errorf("upsert personal detail: %w", err)
+	}
+	return r.GetPersonalDetail(ctx, employeeID)
+}
+
+// Addresses (1 primary guard)
+func (r *EmployeeRepository) ListAddresses(ctx context.Context, employeeID string) ([]domain.EmployeeAddress, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT a.id::text, a.employee_id::text, a.address_type, a.region_id, rg.name,
+			   a.address, a.postal_code, a.is_primary, a.created_at, a.updated_at
+		FROM hr.employee_addresses a
+		LEFT JOIN master.regions rg ON rg.id = a.region_id
+		WHERE a.employee_id = $1::uuid
+		ORDER BY a.is_primary DESC, a.created_at DESC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmployeeAddress, 0)
+	for rows.Next() {
+		var a domain.EmployeeAddress
+		if err := rows.Scan(&a.ID, &a.EmployeeID, &a.AddressType, &a.RegionID, &a.RegionName, &a.Address, &a.PostalCode, &a.IsPrimary, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateAddress(ctx context.Context, employeeID string, req domain.UpsertAddressRequest) (*domain.EmployeeAddress, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if req.IsPrimary {
+		if _, err := tx.Exec(ctx, `UPDATE hr.employee_addresses SET is_primary = false, updated_at = NOW() WHERE employee_id = $1::uuid AND is_primary = true`, employeeID); err != nil {
+			return nil, err
+		}
+	}
+
+	var id string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO hr.employee_addresses (employee_id, address_type, region_id, address, postal_code, is_primary)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6)
+		RETURNING id::text
+	`, employeeID, req.AddressType, req.RegionID, strings.TrimSpace(req.Address), nullableStr(req.PostalCode), req.IsPrimary).Scan(&id)
+	if err != nil {
+		return nil, fmt.Errorf("create address: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	list, err := r.ListAddresses(ctx, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range list {
+		if a.ID == id {
+			return &a, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *EmployeeRepository) DeleteAddress(ctx context.Context, employeeID, addressID string) error {
+	tag, err := r.db.Exec(ctx, `DELETE FROM hr.employee_addresses WHERE id = $1::uuid AND employee_id = $2::uuid`, addressID, employeeID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.NewAppError(domain.ErrNotFound, "ADDRESS_NOT_FOUND", "Alamat tidak ditemukan")
+	}
+	return nil
+}
+
+// Families (PTKP Dependents)
+func (r *EmployeeRepository) ListFamilies(ctx context.Context, employeeID string) ([]domain.EmployeeFamily, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, employee_id::text, relation, full_name, birth_date::text, nik, is_tax_dependent, created_at, updated_at
+		FROM hr.employee_families
+		WHERE employee_id = $1::uuid
+		ORDER BY created_at ASC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmployeeFamily, 0)
+	for rows.Next() {
+		var f domain.EmployeeFamily
+		if err := rows.Scan(&f.ID, &f.EmployeeID, &f.Relation, &f.FullName, &f.BirthDate, &f.NIK, &f.IsTaxDependent, &f.CreatedAt, &f.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateFamily(ctx context.Context, employeeID string, req domain.UpsertFamilyRequest) (*domain.EmployeeFamily, error) {
+	var f domain.EmployeeFamily
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.employee_families (employee_id, relation, full_name, birth_date, nik, is_tax_dependent)
+		VALUES ($1::uuid, $2, $3, $4::date, $5, $6)
+		RETURNING id::text, employee_id::text, relation, full_name, birth_date::text, nik, is_tax_dependent, created_at, updated_at
+	`, employeeID, req.Relation, strings.TrimSpace(req.FullName), nullableStr(req.BirthDate), nullableStr(req.NIK), req.IsTaxDependent).Scan(
+		&f.ID, &f.EmployeeID, &f.Relation, &f.FullName, &f.BirthDate, &f.NIK, &f.IsTaxDependent, &f.CreatedAt, &f.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create family member: %w", err)
+	}
+	return &f, nil
+}
+
+func (r *EmployeeRepository) DeleteFamily(ctx context.Context, employeeID, familyID string) error {
+	tag, err := r.db.Exec(ctx, `DELETE FROM hr.employee_families WHERE id = $1::uuid AND employee_id = $2::uuid`, familyID, employeeID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.NewAppError(domain.ErrNotFound, "FAMILY_NOT_FOUND", "Data keluarga tidak ditemukan")
+	}
+	return nil
+}
+
+// Job Positions, Levels & Employment Types
+func (r *EmployeeRepository) ListJobPositions(ctx context.Context) ([]domain.JobPosition, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT p.id::text, p.code, p.name, p.department_id, d.name, p.job_category, p.is_active, p.created_at, p.updated_at
+		FROM hr.job_positions p
+		LEFT JOIN master.departments d ON d.id = p.department_id
+		ORDER BY p.name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.JobPosition, 0)
+	for rows.Next() {
+		var p domain.JobPosition
+		if err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.DepartmentID, &p.DepartmentName, &p.JobCategory, &p.IsActive, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateJobPosition(ctx context.Context, req domain.UpsertJobPositionRequest) (*domain.JobPosition, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.job_positions (code, name, department_id, job_category, is_active)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id::text
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.DepartmentID, req.JobCategory, boolOrDefault(req.IsActive, true)).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_POSITION", "Kode posisi sudah digunakan")
+		}
+		return nil, err
+	}
+	list, err := r.ListJobPositions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range list {
+		if p.ID == id {
+			return &p, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *EmployeeRepository) ListJobLevels(ctx context.Context) ([]domain.JobLevel, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, code, name, level_order, is_active, created_at, updated_at
+		FROM hr.job_levels
+		ORDER BY level_order ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.JobLevel, 0)
+	for rows.Next() {
+		var l domain.JobLevel
+		if err := rows.Scan(&l.ID, &l.Code, &l.Name, &l.LevelOrder, &l.IsActive, &l.CreatedAt, &l.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateJobLevel(ctx context.Context, req domain.UpsertJobLevelRequest) (*domain.JobLevel, error) {
+	var l domain.JobLevel
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.job_levels (code, name, level_order, is_active)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id::text, code, name, level_order, is_active, created_at, updated_at
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.LevelOrder, boolOrDefault(req.IsActive, true)).Scan(
+		&l.ID, &l.Code, &l.Name, &l.LevelOrder, &l.IsActive, &l.CreatedAt, &l.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_LEVEL", "Kode atau urutan level sudah digunakan")
+		}
+		return nil, err
+	}
+	return &l, nil
+}
+
+func (r *EmployeeRepository) ListEmploymentTypes(ctx context.Context) ([]domain.EmploymentType, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, code, name, is_contract_based, is_active, created_at
+		FROM hr.employment_types
+		ORDER BY name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmploymentType, 0)
+	for rows.Next() {
+		var t domain.EmploymentType
+		if err := rows.Scan(&t.ID, &t.Code, &t.Name, &t.IsContractBased, &t.IsActive, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateEmploymentType(ctx context.Context, req domain.UpsertEmploymentTypeRequest) (*domain.EmploymentType, error) {
+	var t domain.EmploymentType
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.employment_types (code, name, is_contract_based, is_active)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id::text, code, name, is_contract_based, is_active, created_at
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.IsContractBased, boolOrDefault(req.IsActive, true)).Scan(
+		&t.ID, &t.Code, &t.Name, &t.IsContractBased, &t.IsActive, &t.CreatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_EMP_TYPE", "Kode ikatan kerja sudah digunakan")
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+// Assignments (1 primary active guard)
+func (r *EmployeeRepository) ListAssignments(ctx context.Context, employeeID string) ([]domain.EmployeeAssignment, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT a.id::text, a.employee_id::text, a.outlet_id, o.code, o.name,
+			   a.position_id::text, p.name, a.job_level_id::text, l.name,
+			   a.is_primary, a.effective_from::text, a.effective_to::text, a.is_active, a.created_at, a.updated_at
+		FROM hr.employee_assignments a
+		JOIN master.outlets o ON o.id = a.outlet_id
+		JOIN hr.job_positions p ON p.id = a.position_id
+		LEFT JOIN hr.job_levels l ON l.id = a.job_level_id
+		WHERE a.employee_id = $1::uuid
+		ORDER BY a.is_primary DESC, a.is_active DESC, a.effective_from DESC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmployeeAssignment, 0)
+	for rows.Next() {
+		var a domain.EmployeeAssignment
+		if err := rows.Scan(
+			&a.ID, &a.EmployeeID, &a.OutletID, &a.OutletCode, &a.OutletName,
+			&a.PositionID, &a.PositionName, &a.JobLevelID, &a.JobLevelName,
+			&a.IsPrimary, &a.EffectiveFrom, &a.EffectiveTo, &a.IsActive, &a.CreatedAt, &a.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateAssignment(ctx context.Context, employeeID string, req domain.UpsertAssignmentRequest) (*domain.EmployeeAssignment, error) {
+	isActive := boolOrDefault(req.IsActive, true)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if req.IsPrimary && isActive {
+		if _, err := tx.Exec(ctx, `
+			UPDATE hr.employee_assignments
+			SET is_primary = false, updated_at = NOW()
+			WHERE employee_id = $1::uuid AND is_primary = true AND is_active = true
+		`, employeeID); err != nil {
+			return nil, err
+		}
+	}
+
+	var id string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO hr.employee_assignments (employee_id, outlet_id, position_id, job_level_id, is_primary, effective_from, effective_to, is_active)
+		VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5, $6::date, $7::date, $8)
+		RETURNING id::text
+	`, employeeID, req.OutletID, req.PositionID, nullableStr(req.JobLevelID), req.IsPrimary, req.EffectiveFrom, nullableStr(req.EffectiveTo), isActive).Scan(&id)
+	if err != nil {
+		if isForeignKeyViolation(err) || isCheckViolation(err) {
+			return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ASSIGNMENT", "Data penempatan cabang/posisi atau tanggal tidak valid")
+		}
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	list, err := r.ListAssignments(ctx, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range list {
+		if a.ID == id {
+			return &a, nil
+		}
+	}
+	return nil, nil
+}
+
+// Contracts & Renewal
+func (r *EmployeeRepository) ListContracts(ctx context.Context, employeeID *string, expiringWithinDays *int) ([]domain.EmployeeContract, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT c.id::text, c.employee_id::text, e.full_name, c.employment_type_id::text, et.name,
+			   c.contract_number, c.start_date::text, c.end_date::text, c.renewal_count,
+			   c.status, c.document_url, c.created_at, c.updated_at
+		FROM hr.employee_contracts c
+		JOIN hr.employees e ON e.id = c.employee_id
+		JOIN hr.employment_types et ON et.id = c.employment_type_id
+		WHERE ($1::uuid IS NULL OR c.employee_id = $1::uuid)
+		  AND ($2::int IS NULL OR (c.status = 'ACTIVE' AND c.end_date IS NOT NULL AND c.end_date <= CURRENT_DATE + make_interval(days => $2)))
+		ORDER BY c.start_date DESC
+	`, employeeID, expiringWithinDays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmployeeContract, 0)
+	for rows.Next() {
+		var c domain.EmployeeContract
+		if err := rows.Scan(
+			&c.ID, &c.EmployeeID, &c.EmployeeName, &c.EmploymentTypeID, &c.EmploymentTypeName,
+			&c.ContractNumber, &c.StartDate, &c.EndDate, &c.RenewalCount,
+			&c.Status, &c.DocumentURL, &c.CreatedAt, &c.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateContract(ctx context.Context, employeeID string, req domain.UpsertContractRequest) (*domain.EmployeeContract, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	renewalCount := 0
+	if req.RenewFromID != nil && strings.TrimSpace(*req.RenewFromID) != "" {
+		var prevCount int
+		if err := tx.QueryRow(ctx, `
+			UPDATE hr.employee_contracts
+			SET status = 'RENEWED', updated_at = NOW()
+			WHERE id = $1::uuid AND employee_id = $2::uuid
+			RETURNING renewal_count
+		`, strings.TrimSpace(*req.RenewFromID), employeeID).Scan(&prevCount); err != nil {
+			return nil, domain.NewAppError(domain.ErrNotFound, "CONTRACT_NOT_FOUND", "Kontrak sebelumnya tidak ditemukan")
+		}
+		renewalCount = prevCount + 1
+	}
+
+	status := strings.TrimSpace(req.Status)
+	if status == "" {
+		status = "ACTIVE"
+	}
+
+	var id string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO hr.employee_contracts (employee_id, employment_type_id, contract_number, start_date, end_date, renewal_count, status, document_url)
+		VALUES ($1::uuid, $2::uuid, $3, $4::date, $5::date, $6, $7, $8)
+		RETURNING id::text
+	`, employeeID, req.EmploymentTypeID, nullableStr(req.ContractNumber), req.StartDate, nullableStr(req.EndDate), renewalCount, status, nullableStr(req.DocumentURL)).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_CONTRACT", "Nomor kontrak sudah terdaftar")
+		}
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	list, err := r.ListContracts(ctx, &employeeID, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range list {
+		if c.ID == id {
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+// Salaries, Grades & Allowances
+func (r *EmployeeRepository) ListSalaryGrades(ctx context.Context) ([]domain.SalaryGrade, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT sg.id::text, sg.code, sg.position_id::text, p.name, sg.job_level_id::text, l.name,
+			   sg.min_salary, sg.max_salary, sg.currency_id, sg.is_active, sg.created_at, sg.updated_at
+		FROM hr.salary_grades sg
+		LEFT JOIN hr.job_positions p ON p.id = sg.position_id
+		LEFT JOIN hr.job_levels l ON l.id = sg.job_level_id
+		ORDER BY sg.code ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.SalaryGrade, 0)
+	for rows.Next() {
+		var s domain.SalaryGrade
+		if err := rows.Scan(
+			&s.ID, &s.Code, &s.PositionID, &s.PositionName, &s.JobLevelID, &s.JobLevelName,
+			&s.MinSalary, &s.MaxSalary, &s.CurrencyID, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateSalaryGrade(ctx context.Context, req domain.UpsertSalaryGradeRequest) (*domain.SalaryGrade, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.salary_grades (code, position_id, job_level_id, min_salary, max_salary, currency_id, is_active)
+		VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7)
+		RETURNING id::text
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), nullableStr(req.PositionID), nullableStr(req.JobLevelID), req.MinSalary, req.MaxSalary, req.CurrencyID, boolOrDefault(req.IsActive, true)).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_SALARY_GRADE", "Kode grade gaji sudah digunakan")
+		}
+		return nil, err
+	}
+	list, err := r.ListSalaryGrades(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range list {
+		if g.ID == id {
+			return &g, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *EmployeeRepository) GetSalaryGradeByID(ctx context.Context, id string) (*domain.SalaryGrade, error) {
+	var s domain.SalaryGrade
+	err := r.db.QueryRow(ctx, `
+		SELECT sg.id::text, sg.code, sg.position_id::text, p.name, sg.job_level_id::text, l.name,
+			   sg.min_salary, sg.max_salary, sg.currency_id, sg.is_active, sg.created_at, sg.updated_at
+		FROM hr.salary_grades sg
+		LEFT JOIN hr.job_positions p ON p.id = sg.position_id
+		LEFT JOIN hr.job_levels l ON l.id = sg.job_level_id
+		WHERE sg.id = $1::uuid
+	`, id).Scan(
+		&s.ID, &s.Code, &s.PositionID, &s.PositionName, &s.JobLevelID, &s.JobLevelName,
+		&s.MinSalary, &s.MaxSalary, &s.CurrencyID, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &s, err
+}
+
+func (r *EmployeeRepository) ListEmployeeSalaries(ctx context.Context, employeeID string) ([]domain.EmployeeSalary, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, employee_id::text, salary_grade_id::text, basic_salary, currency_id,
+			   effective_from::text, effective_to::text, is_active, created_at, updated_at
+		FROM hr.employee_salaries
+		WHERE employee_id = $1::uuid
+		ORDER BY is_active DESC, effective_from DESC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmployeeSalary, 0)
+	for rows.Next() {
+		var s domain.EmployeeSalary
+		if err := rows.Scan(
+			&s.ID, &s.EmployeeID, &s.SalaryGradeID, &s.BasicSalary, &s.CurrencyID,
+			&s.EffectiveFrom, &s.EffectiveTo, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateEmployeeSalary(ctx context.Context, employeeID string, req domain.UpsertEmployeeSalaryRequest) (*domain.EmployeeSalary, error) {
+	isActive := boolOrDefault(req.IsActive, true)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if isActive {
+		if _, err := tx.Exec(ctx, `
+			UPDATE hr.employee_salaries
+			SET is_active = false, effective_to = COALESCE(effective_to, $2::date), updated_at = NOW()
+			WHERE employee_id = $1::uuid AND is_active = true
+		`, employeeID, req.EffectiveFrom); err != nil {
+			return nil, err
+		}
+	}
+
+	var s domain.EmployeeSalary
+	err = tx.QueryRow(ctx, `
+		INSERT INTO hr.employee_salaries (employee_id, salary_grade_id, basic_salary, currency_id, effective_from, effective_to, is_active)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5::date, $6::date, $7)
+		RETURNING id::text, employee_id::text, salary_grade_id::text, basic_salary, currency_id,
+				  effective_from::text, effective_to::text, is_active, created_at, updated_at
+	`, employeeID, nullableStr(req.SalaryGradeID), req.BasicSalary, req.CurrencyID, req.EffectiveFrom, nullableStr(req.EffectiveTo), isActive).Scan(
+		&s.ID, &s.EmployeeID, &s.SalaryGradeID, &s.BasicSalary, &s.CurrencyID,
+		&s.EffectiveFrom, &s.EffectiveTo, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (r *EmployeeRepository) ListAllowanceTypes(ctx context.Context) ([]domain.AllowanceType, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, code, name, allowance_category, is_taxable, is_active, created_at, updated_at
+		FROM hr.allowance_types
+		ORDER BY name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.AllowanceType, 0)
+	for rows.Next() {
+		var a domain.AllowanceType
+		if err := rows.Scan(&a.ID, &a.Code, &a.Name, &a.AllowanceCategory, &a.IsTaxable, &a.IsActive, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateAllowanceType(ctx context.Context, req domain.UpsertAllowanceTypeRequest) (*domain.AllowanceType, error) {
+	var a domain.AllowanceType
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.allowance_types (code, name, allowance_category, is_taxable, is_active)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id::text, code, name, allowance_category, is_taxable, is_active, created_at, updated_at
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.AllowanceCategory, boolOrDefault(req.IsTaxable, true), boolOrDefault(req.IsActive, true)).Scan(
+		&a.ID, &a.Code, &a.Name, &a.AllowanceCategory, &a.IsTaxable, &a.IsActive, &a.CreatedAt, &a.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_ALLOWANCE_TYPE", "Kode jenis tunjangan sudah digunakan")
+		}
+		return nil, err
+	}
+	return &a, nil
+}
+
+func (r *EmployeeRepository) ListEmployeeAllowances(ctx context.Context, employeeID string) ([]domain.EmployeeAllowance, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT ea.id::text, ea.employee_id::text, ea.allowance_type_id::text, at.code, at.name, at.is_taxable,
+			   ea.amount, ea.currency_id, ea.effective_from::text, ea.effective_to::text, ea.is_active, ea.created_at, ea.updated_at
+		FROM hr.employee_allowances ea
+		JOIN hr.allowance_types at ON at.id = ea.allowance_type_id
+		WHERE ea.employee_id = $1::uuid
+		ORDER BY ea.is_active DESC, ea.effective_from DESC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.EmployeeAllowance, 0)
+	for rows.Next() {
+		var a domain.EmployeeAllowance
+		if err := rows.Scan(
+			&a.ID, &a.EmployeeID, &a.AllowanceTypeID, &a.AllowanceTypeCode, &a.AllowanceTypeName, &a.IsTaxable,
+			&a.Amount, &a.CurrencyID, &a.EffectiveFrom, &a.EffectiveTo, &a.IsActive, &a.CreatedAt, &a.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateEmployeeAllowance(ctx context.Context, employeeID string, req domain.UpsertEmployeeAllowanceRequest) (*domain.EmployeeAllowance, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.employee_allowances (employee_id, allowance_type_id, amount, currency_id, effective_from, effective_to, is_active)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5::date, $6::date, $7)
+		RETURNING id::text
+	`, employeeID, req.AllowanceTypeID, req.Amount, req.CurrencyID, req.EffectiveFrom, nullableStr(req.EffectiveTo), boolOrDefault(req.IsActive, true)).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	list, err := r.ListEmployeeAllowances(ctx, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range list {
+		if a.ID == id {
+			return &a, nil
+		}
+	}
+	return nil, nil
+}
+
+// Commission Eligibility, Performance, Disciplinary & Offboarding
+func (r *EmployeeRepository) ListCommissionRules(ctx context.Context) ([]domain.CommissionEligibilityRule, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT cr.id::text, cr.code, cr.name, cr.role_type, cr.position_id::text, jp.name,
+			   cr.min_tenure_months, COALESCE(cr.min_target_amount, 0), cr.is_active, cr.created_at, cr.updated_at
+		FROM hr.commission_eligibility_rules cr
+		LEFT JOIN hr.job_positions jp ON jp.id = cr.position_id
+		ORDER BY cr.role_type ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.CommissionEligibilityRule, 0)
+	for rows.Next() {
+		var c domain.CommissionEligibilityRule
+		if err := rows.Scan(
+			&c.ID, &c.Code, &c.Name, &c.RoleType, &c.PositionID, &c.PositionName,
+			&c.MinTenureMonths, &c.MinTargetAmount, &c.IsActive, &c.CreatedAt, &c.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateCommissionRule(ctx context.Context, req domain.UpsertCommissionRuleRequest) (*domain.CommissionEligibilityRule, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.commission_eligibility_rules (code, name, role_type, position_id, min_tenure_months, min_target_amount, is_active)
+		VALUES ($1, $2, $3, $4::uuid, $5, $6, $7)
+		RETURNING id::text
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.RoleType, nullableStr(req.PositionID), req.MinTenureMonths, req.MinTargetAmount, boolOrDefault(req.IsActive, true)).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_COMM_RULE", "Kode aturan komisi sudah digunakan")
+		}
+		return nil, err
+	}
+	list, err := r.ListCommissionRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range list {
+		if c.ID == id {
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *EmployeeRepository) ListAppraisals(ctx context.Context, employeeID string) ([]domain.PerformanceAppraisal, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT pa.id::text, pa.employee_id::text, pa.reviewer_employee_id::text, rev.full_name,
+			   pa.appraisal_period, pa.score, pa.rating, pa.notes, pa.reviewed_at, pa.created_at
+		FROM hr.performance_appraisals pa
+		LEFT JOIN hr.employees rev ON rev.id = pa.reviewer_employee_id
+		WHERE pa.employee_id = $1::uuid
+		ORDER BY pa.created_at DESC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.PerformanceAppraisal, 0)
+	for rows.Next() {
+		var p domain.PerformanceAppraisal
+		if err := rows.Scan(&p.ID, &p.EmployeeID, &p.ReviewerEmployeeID, &p.ReviewerName, &p.AppraisalPeriod, &p.Score, &p.Rating, &p.Notes, &p.ReviewedAt, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateAppraisal(ctx context.Context, employeeID string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.performance_appraisals (employee_id, reviewer_employee_id, appraisal_period, score, rating, notes, reviewed_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, NOW())
+		RETURNING id::text
+	`, employeeID, nullableStr(req.ReviewerEmployeeID), strings.TrimSpace(req.AppraisalPeriod), req.Score, nullableStr(req.Rating), nullableStr(req.Notes)).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	list, err := r.ListAppraisals(ctx, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range list {
+		if a.ID == id {
+			return &a, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *EmployeeRepository) ListDisciplinaryActions(ctx context.Context, employeeID string) ([]domain.DisciplinaryAction, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT da.id::text, da.employee_id::text, da.action_type, da.reason, da.action_date::text,
+			   da.issued_by_employee_id::text, iss.full_name, da.document_url, da.created_at
+		FROM hr.disciplinary_actions da
+		LEFT JOIN hr.employees iss ON iss.id = da.issued_by_employee_id
+		WHERE da.employee_id = $1::uuid
+		ORDER BY da.action_date DESC
+	`, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.DisciplinaryAction, 0)
+	for rows.Next() {
+		var d domain.DisciplinaryAction
+		if err := rows.Scan(&d.ID, &d.EmployeeID, &d.ActionType, &d.Reason, &d.ActionDate, &d.IssuedByEmployeeID, &d.IssuedByName, &d.DocumentURL, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateDisciplinaryAction(ctx context.Context, employeeID string, req domain.CreateDisciplinaryRequest) (*domain.DisciplinaryAction, error) {
+	var id string
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.disciplinary_actions (employee_id, action_type, reason, action_date, issued_by_employee_id, document_url)
+		VALUES ($1::uuid, $2, $3, $4::date, $5::uuid, $6)
+		RETURNING id::text
+	`, employeeID, req.ActionType, strings.TrimSpace(req.Reason), req.ActionDate, nullableStr(req.IssuedByEmployeeID), nullableStr(req.DocumentURL)).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	list, err := r.ListDisciplinaryActions(ctx, employeeID)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range list {
+		if d.ID == id {
+			return &d, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *EmployeeRepository) ListTerminationReasons(ctx context.Context) ([]domain.TerminationReason, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, code, name, reason_category, is_active, created_at
+		FROM hr.termination_reasons
+		ORDER BY name ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.TerminationReason, 0)
+	for rows.Next() {
+		var tr domain.TerminationReason
+		if err := rows.Scan(&tr.ID, &tr.Code, &tr.Name, &tr.ReasonCategory, &tr.IsActive, &tr.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, tr)
+	}
+	return out, rows.Err()
+}
+
+func (r *EmployeeRepository) CreateTerminationReason(ctx context.Context, req domain.UpsertTerminationReasonRequest) (*domain.TerminationReason, error) {
+	var tr domain.TerminationReason
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO hr.termination_reasons (code, name, reason_category, is_active)
+		VALUES ($1, $2, $3, $4)
+		RETURNING id::text, code, name, reason_category, is_active, created_at
+	`, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.ReasonCategory, boolOrDefault(req.IsActive, true)).Scan(
+		&tr.ID, &tr.Code, &tr.Name, &tr.ReasonCategory, &tr.IsActive, &tr.CreatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_TERM_REASON", "Kode alasan berhenti sudah digunakan")
+		}
+		return nil, err
+	}
+	return &tr, nil
+}
+
+func (r *EmployeeRepository) GetTerminationByEmployee(ctx context.Context, employeeID string) (*domain.EmployeeTermination, error) {
+	var t domain.EmployeeTermination
+	err := r.db.QueryRow(ctx, `
+		SELECT et.id::text, et.employee_id::text, e.full_name, et.termination_reason_id::text,
+			   tr.name, tr.reason_category, et.termination_date::text, et.last_working_date::text,
+			   COALESCE(et.severance_amount, 0), et.handover_notes, et.exit_clearance_status, et.created_at, et.updated_at
+		FROM hr.employee_terminations et
+		JOIN hr.employees e ON e.id = et.employee_id
+		JOIN hr.termination_reasons tr ON tr.id = et.termination_reason_id
+		WHERE et.employee_id = $1::uuid
+	`, employeeID).Scan(
+		&t.ID, &t.EmployeeID, &t.EmployeeName, &t.TerminationReasonID,
+		&t.ReasonName, &t.ReasonCategory, &t.TerminationDate, &t.LastWorkingDate,
+		&t.SeveranceAmount, &t.HandoverNotes, &t.ExitClearanceStatus, &t.CreatedAt, &t.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// UpsertTermination records employee offboarding and, once CLEARED, automatically updates
+// hr.employees status + deactivates the linked iam.users account and revokes active sessions.
+func (r *EmployeeRepository) UpsertTermination(ctx context.Context, employeeID string, req domain.UpsertTerminationRequest) (*domain.EmployeeTermination, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var reasonCat string
+	if err := tx.QueryRow(ctx, `SELECT reason_category FROM hr.termination_reasons WHERE id = $1::uuid`, req.TerminationReasonID).Scan(&reasonCat); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewAppError(domain.ErrNotFound, "REASON_NOT_FOUND", "Alasan berhenti tidak ditemukan")
+		}
+		return nil, err
+	}
+
+	status := strings.TrimSpace(req.ExitClearanceStatus)
+	if status == "" {
+		status = "PENDING"
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO hr.employee_terminations (
+			employee_id, termination_reason_id, termination_date, last_working_date,
+			severance_amount, handover_notes, exit_clearance_status
+		)
+		VALUES ($1::uuid, $2::uuid, $3::date, $4::date, $5, $6, $7)
+		ON CONFLICT (employee_id) DO UPDATE SET
+			termination_reason_id = EXCLUDED.termination_reason_id,
+			termination_date = EXCLUDED.termination_date,
+			last_working_date = EXCLUDED.last_working_date,
+			severance_amount = EXCLUDED.severance_amount,
+			handover_notes = EXCLUDED.handover_notes,
+			exit_clearance_status = EXCLUDED.exit_clearance_status,
+			updated_at = NOW()
+	`, employeeID, req.TerminationReasonID, req.TerminationDate, req.LastWorkingDate, req.SeveranceAmount, nullableStr(req.HandoverNotes), status); err != nil {
+		return nil, err
+	}
+
+	if status == "CLEARED" {
+		empStatus := "TERMINATED"
+		switch reasonCat {
+		case "RESIGNATION":
+			empStatus = "RESIGNED"
+		case "RETIREMENT":
+			empStatus = "RETIRED"
+		}
+
+		var linkedUserID *string
+		if err := tx.QueryRow(ctx, `
+			UPDATE hr.employees
+			SET employment_status = $2,
+				resigned_at = $3::date,
+				is_active = false,
+				updated_at = NOW()
+			WHERE id = $1::uuid
+			RETURNING user_id::text
+		`, employeeID, empStatus, req.LastWorkingDate).Scan(&linkedUserID); err != nil {
+			return nil, err
+		}
+
+		if linkedUserID != nil && *linkedUserID != "" {
+			if _, err := tx.Exec(ctx, `UPDATE iam.users SET is_active = false, updated_at = NOW() WHERE id = $1::uuid`, *linkedUserID); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE iam.user_sessions SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL`, *linkedUserID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetTerminationByEmployee(ctx, employeeID)
+}
+
+func decimalZero() decimal.Decimal { return decimal.Zero }

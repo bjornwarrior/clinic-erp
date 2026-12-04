@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
+	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/logs"
 	"github.com/username/project-erp/backend/internal/modules/master"
@@ -115,6 +116,7 @@ func main() {
 
 	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
+	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 
 	go func() {
 		if err := e.Start(":" + cfg.AppPort); err != nil && err != http.ErrServerClosed {
