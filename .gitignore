@@ -1,0 +1,38 @@
+# Environment & Secrets (Wajib diabaikan, hanya .env.example yang di-commit)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Go Build & Test Artifacts
+backend/bin/
+backend/tmp/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+
+# Node / Frontend Artifacts
+node_modules/
+**/node_modules/
+frontend/dist/
+frontend/build/
+.vite/
+*.local
+
+# Docker & Database Local Data
+postgres_data/
+*.log
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
