@@ -101,24 +101,6 @@ function formatUnitOption(option: ReferenceOption): string {
   return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
 }
 
-function useUpdatedByUserOptions() {
-  return useQuery({
-    queryKey: ['reference-options', '/iam/users'],
-    queryFn: async () => {
-      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/iam/users', { params: { limit: 100 } })
-      const payload = res.data.data
-      if (Array.isArray(payload)) return payload
-      return payload?.items ?? []
-    },
-    staleTime: 60_000,
-  })
-}
-
-function formatUpdatedByUserOption(option: ReferenceOption): string {
-  const label = option.full_name
-  return label ? String(label) : '#' + String(option.id)
-}
-
 
 function emptyForm(): CreateTreatmentIngredientPayload {
   return {
@@ -167,7 +149,6 @@ export function TreatmentIngredientFormModal({ item, onClose, onSaved }: Treatme
   const TreatmentOptions = useTreatmentOptions()
   const IngredientOptions = useIngredientOptions()
   const UnitOptions = useUnitOptions()
-  const UpdatedByUserOptions = useUpdatedByUserOptions()
 
   const saveMutation = useMutation({
     mutationFn: () => {

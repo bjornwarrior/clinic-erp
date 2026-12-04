@@ -38,8 +38,8 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
 	query := `
-		INSERT INTO master.treatment_ingredients ("treatment_id", "ingredient_id", "unit_id", "standard_quantity", "is_mandatory", "is_billable_extra", "notes", "change_reason", "is_active")
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO master.treatment_ingredients ("treatment_id", "ingredient_id", "unit_id", "standard_quantity", "is_mandatory", "is_billable_extra", "notes", "change_reason", "is_active", "updated_by_user_id")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING id`
 
 	var id int
@@ -53,6 +53,7 @@ func (r *Repository) Create(ctx context.Context, req CreateTreatmentIngredientRe
 		req.Notes,
 		req.ChangeReason,
 		req.IsActive,
+		req.UpdatedByUserID,
 	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -232,8 +233,8 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 func (r *Repository) Update(ctx context.Context, id int, req UpdateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
 	query := `
 		UPDATE master.treatment_ingredients
-		SET "treatment_id" = $1, "ingredient_id" = $2, "unit_id" = $3, "standard_quantity" = $4, "is_mandatory" = $5, "is_billable_extra" = $6, "notes" = $7, "change_reason" = $8, "is_active" = $9, updated_at = NOW()
-		WHERE id = $10`
+		SET "treatment_id" = $1, "ingredient_id" = $2, "unit_id" = $3, "standard_quantity" = $4, "is_mandatory" = $5, "is_billable_extra" = $6, "notes" = $7, "change_reason" = $8, "is_active" = $9, "updated_by_user_id" = $10, updated_at = NOW()
+		WHERE id = $11`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.TreatmentID,
@@ -245,6 +246,7 @@ func (r *Repository) Update(ctx context.Context, id int, req UpdateTreatmentIngr
 		req.Notes,
 		req.ChangeReason,
 		req.IsActive,
+		req.UpdatedByUserID,
 		id,
 	)
 	if err != nil {

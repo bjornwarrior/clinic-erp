@@ -3,6 +3,7 @@ package catalogprice
 
 import (
 	"errors"
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/shared/response"
@@ -59,6 +60,12 @@ func (h *Handler) Create(c echo.Context) error {
 	}
 	if err := c.Validate(&req); err != nil {
 		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+
+	if authCtx, ok := iam.GetAuthContext(c); ok {
+		if uid, parseErr := uuid.Parse(authCtx.UserID); parseErr == nil {
+			req.UpdatedByUserID = &uid
+		}
 	}
 
 	res, err := h.service.Create(c.Request().Context(), req)
@@ -125,6 +132,12 @@ func (h *Handler) Update(c echo.Context) error {
 	}
 	if err := c.Validate(&req); err != nil {
 		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+
+	if authCtx, ok := iam.GetAuthContext(c); ok {
+		if uid, parseErr := uuid.Parse(authCtx.UserID); parseErr == nil {
+			req.UpdatedByUserID = &uid
+		}
 	}
 
 	res, err := h.service.Update(c.Request().Context(), id, req)

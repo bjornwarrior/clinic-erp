@@ -63,6 +63,7 @@ type CreateCatalogPriceRequest struct {
 	EffectiveTo         *time.Time `json:"effective_to" validate:"omitempty"`
 	ChangeReason        *string    `json:"change_reason" validate:"omitempty"`
 	IsActive            bool       `json:"is_active" validate:"omitempty"`
+	UpdatedByUserID     *uuid.UUID `json:"-"`
 }
 
 type UpdateCatalogPriceRequest struct {
@@ -82,6 +83,7 @@ type UpdateCatalogPriceRequest struct {
 	EffectiveTo         *time.Time `json:"effective_to" validate:"omitempty"`
 	ChangeReason        *string    `json:"change_reason" validate:"omitempty"`
 	IsActive            bool       `json:"is_active" validate:"omitempty"`
+	UpdatedByUserID     *uuid.UUID `json:"-"`
 }
 
 type ListCatalogPriceFilter struct {

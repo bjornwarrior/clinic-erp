@@ -185,7 +185,7 @@ export function ProductFormModal({ item, onClose, onSaved }: ProductFormModalPro
         <div className="mb-5 flex items-center justify-between border-b border-[var(--border-card)] pb-4">
           <div>
             <h2 className="text-lg font-bold text-[var(--text-primary)]">
-              {isEdit ? 'Edit Products & SKUs' : 'Tambah Products & SKUs'}
+              {isEdit ? 'Edit Products' : 'Tambah Products'}
             </h2>
             <p className="text-xs text-[var(--text-secondary)]">Lengkapi data product di bawah ini.</p>
           </div>

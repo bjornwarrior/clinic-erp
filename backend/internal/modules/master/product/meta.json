@@ -1,8 +1,8 @@
 {
   "entity": "Product",
   "icon": "Package",
-  "label": "Products \u0026 SKUs",
-  "nav_group": "Master: Catalog \u0026 Services",
+  "label": "Products",
+  "nav_group": "Master: Catalog",
   "package": "product",
   "permission": "master:product:read",
   "route": "products",

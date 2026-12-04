@@ -41,24 +41,6 @@ function FieldToggle({ checked, indeterminate = false, onChange, label }: FieldT
 }
 
 
-function useUpdatedByUserOptions() {
-  return useQuery({
-    queryKey: ['reference-options', '/iam/users'],
-    queryFn: async () => {
-      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/iam/users', { params: { limit: 100 } })
-      const payload = res.data.data
-      if (Array.isArray(payload)) return payload
-      return payload?.items ?? []
-    },
-    staleTime: 60_000,
-  })
-}
-
-function formatUpdatedByUserOption(option: ReferenceOption): string {
-  const label = option.full_name
-  return label ? String(label) : '#' + String(option.id)
-}
-
 function useProductOptions() {
   return useQuery({
     queryKey: ['reference-options', '/master/products'],
@@ -280,7 +262,6 @@ export function CatalogPriceFormModal({ item, onClose, onSaved }: CatalogPriceFo
   const isEdit = Boolean(item)
   const [form, setForm] = useState<CreateCatalogPricePayload>(() => (item ? toForm(item) : emptyForm()))
   const [error, setError] = useState<string | null>(null)
-  const UpdatedByUserOptions = useUpdatedByUserOptions()
   const ProductOptions = useProductOptions()
   const TreatmentOptions = useTreatmentOptions()
   const AdministrationFeeOptions = useAdministrationFeeOptions()

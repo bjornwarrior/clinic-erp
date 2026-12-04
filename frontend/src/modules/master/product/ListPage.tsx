@@ -140,7 +140,7 @@ export function ProductListPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Products & SKUs</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Products</h1>
           <p className="text-sm text-[var(--text-secondary)]">Kelola data master product lengkap dengan relasi antar entitas.</p>
         </div>
 
@@ -154,7 +154,7 @@ export function ProductListPage() {
             className="inline-flex items-center gap-2 self-start rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--primary-hover)]"
           >
             <Plus className="h-4 w-4" />
-            <span>Tambah Products & SKUs</span>
+            <span>Tambah Products</span>
           </button>
         </PermissionGuard>
       </div>
@@ -531,7 +531,7 @@ export function ProductListPage() {
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
-            <h2 className="text-lg font-bold text-[var(--text-primary)]">Hapus Products & SKUs?</h2>
+            <h2 className="text-lg font-bold text-[var(--text-primary)]">Hapus Products?</h2>
             <p className="mt-2 text-sm text-[var(--text-secondary)]">
               Data product yang dihapus tidak dapat ditampilkan kembali pada daftar aktif.
             </p>

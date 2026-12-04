@@ -33,12 +33,12 @@ func ResourceDefinition() iam.ResourceDef {
 	return iam.ResourceDef{
 		Module:   "master",
 		Resource: "product",
-		Label:    "Products & SKUs",
+		Label:    "Products",
 		Permissions: []iam.PermissionDef{
-			{Action: "create", Name: "Tambah Products & SKUs", Description: "Membuat data product baru"},
-			{Action: "read", Name: "Lihat Products & SKUs", Description: "Melihat daftar dan detail product"},
-			{Action: "update", Name: "Ubah Products & SKUs", Description: "Memperbarui data product"},
-			{Action: "delete", Name: "Hapus Products & SKUs", Description: "Menghapus data product"},
+			{Action: "create", Name: "Tambah Products", Description: "Membuat data product baru"},
+			{Action: "read", Name: "Lihat Products", Description: "Melihat daftar dan detail product"},
+			{Action: "update", Name: "Ubah Products", Description: "Memperbarui data product"},
+			{Action: "delete", Name: "Hapus Products", Description: "Menghapus data product"},
 		},
 	}
 }

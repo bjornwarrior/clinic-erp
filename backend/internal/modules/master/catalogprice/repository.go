@@ -43,8 +43,8 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateCatalogPriceRequest) (*CatalogPrice, error) {
 	query := `
-		INSERT INTO master.catalog_prices ("item_type", "product_id", "treatment_id", "administration_fee_id", "package_id", "membership_id", "outlet_id", "currency_id", "tax_rate_id", "is_tax_inclusive", "regular_price", "bottom_price", "effective_from", "effective_to", "change_reason", "is_active")
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		INSERT INTO master.catalog_prices ("item_type", "product_id", "treatment_id", "administration_fee_id", "package_id", "membership_id", "outlet_id", "currency_id", "tax_rate_id", "is_tax_inclusive", "regular_price", "bottom_price", "effective_from", "effective_to", "change_reason", "is_active", "updated_by_user_id")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		RETURNING id`
 
 	var id int
@@ -65,6 +65,7 @@ func (r *Repository) Create(ctx context.Context, req CreateCatalogPriceRequest) 
 		req.EffectiveTo,
 		req.ChangeReason,
 		req.IsActive,
+		req.UpdatedByUserID,
 	).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -325,8 +326,8 @@ func (r *Repository) List(ctx context.Context, filter ListCatalogPriceFilter) ([
 func (r *Repository) Update(ctx context.Context, id int, req UpdateCatalogPriceRequest) (*CatalogPrice, error) {
 	query := `
 		UPDATE master.catalog_prices
-		SET "item_type" = $1, "product_id" = $2, "treatment_id" = $3, "administration_fee_id" = $4, "package_id" = $5, "membership_id" = $6, "outlet_id" = $7, "currency_id" = $8, "tax_rate_id" = $9, "is_tax_inclusive" = $10, "regular_price" = $11, "bottom_price" = $12, "effective_from" = $13, "effective_to" = $14, "change_reason" = $15, "is_active" = $16, updated_at = NOW()
-		WHERE id = $17`
+		SET "item_type" = $1, "product_id" = $2, "treatment_id" = $3, "administration_fee_id" = $4, "package_id" = $5, "membership_id" = $6, "outlet_id" = $7, "currency_id" = $8, "tax_rate_id" = $9, "is_tax_inclusive" = $10, "regular_price" = $11, "bottom_price" = $12, "effective_from" = $13, "effective_to" = $14, "change_reason" = $15, "is_active" = $16, "updated_by_user_id" = $17, updated_at = NOW()
+		WHERE id = $18`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.ItemType,
@@ -345,6 +346,7 @@ func (r *Repository) Update(ctx context.Context, id int, req UpdateCatalogPriceR
 		req.EffectiveTo,
 		req.ChangeReason,
 		req.IsActive,
+		req.UpdatedByUserID,
 		id,
 	)
 	if err != nil {

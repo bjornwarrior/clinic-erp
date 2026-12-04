@@ -18,24 +18,6 @@ interface ReferenceOption {
 }
 
 
-function useUpdatedByUserOptions() {
-  return useQuery({
-    queryKey: ['reference-options', '/iam/users'],
-    queryFn: async () => {
-      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/iam/users', { params: { limit: 100 } })
-      const payload = res.data.data
-      if (Array.isArray(payload)) return payload
-      return payload?.items ?? []
-    },
-    staleTime: 60_000,
-  })
-}
-
-function formatUpdatedByUserOption(option: ReferenceOption): string {
-  const label = option.full_name
-  return label ? String(label) : '#' + String(option.id)
-}
-
 function useProductOptions() {
   return useQuery({
     queryKey: ['reference-options', '/master/products'],
@@ -215,7 +197,6 @@ export function CatalogPriceListPage() {
   const [filterTaxRateID, setFilterTaxRateID] = useState<number | ''>('')
   const [filterIsTaxInclusive, setFilterIsTaxInclusive] = useState<'true' | 'false' | ''>('')
   const [filterIsActive, setFilterIsActive] = useState<'true' | 'false' | ''>('')
-  const UpdatedByUserOptions = useUpdatedByUserOptions()
   const ProductOptions = useProductOptions()
   const TreatmentOptions = useTreatmentOptions()
   const AdministrationFeeOptions = useAdministrationFeeOptions()

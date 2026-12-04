@@ -30,27 +30,29 @@ type TreatmentIngredient struct {
 }
 
 type CreateTreatmentIngredientRequest struct {
-	TreatmentID      int     `json:"treatment_id" validate:"required,gt=0"`
-	IngredientID     int     `json:"ingredient_id" validate:"required,gt=0"`
-	UnitID           int     `json:"unit_id" validate:"required,gt=0"`
-	StandardQuantity float64 `json:"standard_quantity" validate:"required"`
-	IsMandatory      bool    `json:"is_mandatory" validate:"omitempty"`
-	IsBillableExtra  bool    `json:"is_billable_extra" validate:"omitempty"`
-	Notes            *string `json:"notes" validate:"omitempty"`
-	ChangeReason     *string `json:"change_reason" validate:"omitempty"`
-	IsActive         bool    `json:"is_active" validate:"omitempty"`
+	TreatmentID      int        `json:"treatment_id" validate:"required,gt=0"`
+	IngredientID     int        `json:"ingredient_id" validate:"required,gt=0"`
+	UnitID           int        `json:"unit_id" validate:"required,gt=0"`
+	StandardQuantity float64    `json:"standard_quantity" validate:"required"`
+	IsMandatory      bool       `json:"is_mandatory" validate:"omitempty"`
+	IsBillableExtra  bool       `json:"is_billable_extra" validate:"omitempty"`
+	Notes            *string    `json:"notes" validate:"omitempty"`
+	ChangeReason     *string    `json:"change_reason" validate:"omitempty"`
+	IsActive         bool       `json:"is_active" validate:"omitempty"`
+	UpdatedByUserID  *uuid.UUID `json:"-"`
 }
 
 type UpdateTreatmentIngredientRequest struct {
-	TreatmentID      int     `json:"treatment_id" validate:"required,gt=0"`
-	IngredientID     int     `json:"ingredient_id" validate:"required,gt=0"`
-	UnitID           int     `json:"unit_id" validate:"required,gt=0"`
-	StandardQuantity float64 `json:"standard_quantity" validate:"required"`
-	IsMandatory      bool    `json:"is_mandatory" validate:"omitempty"`
-	IsBillableExtra  bool    `json:"is_billable_extra" validate:"omitempty"`
-	Notes            *string `json:"notes" validate:"omitempty"`
-	ChangeReason     *string `json:"change_reason" validate:"omitempty"`
-	IsActive         bool    `json:"is_active" validate:"omitempty"`
+	TreatmentID      int        `json:"treatment_id" validate:"required,gt=0"`
+	IngredientID     int        `json:"ingredient_id" validate:"required,gt=0"`
+	UnitID           int        `json:"unit_id" validate:"required,gt=0"`
+	StandardQuantity float64    `json:"standard_quantity" validate:"required"`
+	IsMandatory      bool       `json:"is_mandatory" validate:"omitempty"`
+	IsBillableExtra  bool       `json:"is_billable_extra" validate:"omitempty"`
+	Notes            *string    `json:"notes" validate:"omitempty"`
+	ChangeReason     *string    `json:"change_reason" validate:"omitempty"`
+	IsActive         bool       `json:"is_active" validate:"omitempty"`
+	UpdatedByUserID  *uuid.UUID `json:"-"`
 }
 
 type ListTreatmentIngredientFilter struct {

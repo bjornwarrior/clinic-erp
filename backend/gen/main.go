@@ -50,6 +50,7 @@ type FKMeta struct {
 	HasName     bool
 	CodeField   LabelField
 	NameField   LabelField
+	IsAuditFK   bool
 }
 
 type ColumnMeta struct {
@@ -124,6 +125,7 @@ type TemplateData struct {
 	SearchExprs  []string
 	FilterCols   []ColumnMeta
 	FKs          []FKMeta
+	OptionFKs    []FKMeta
 	LabelFields  []LabelField
 	ReadFields   []ScanField
 	SortEntries  []SortEntry
@@ -478,6 +480,7 @@ func buildTemplateData(
 			RefRoute:   strings.ReplaceAll(raw.RefTable, "_", "-"),
 			Alias:      "fk_" + raw.ColumnName,
 			Prefix:     toPascalCase(prefix),
+			IsAuditFK:  isAuditUserColumn(raw.ColumnName),
 		}
 
 		codeCol := ""
@@ -523,6 +526,9 @@ func buildTemplateData(
 		}
 
 		td.FKs = append(td.FKs, fk)
+		if !fk.IsAuditFK {
+			td.OptionFKs = append(td.OptionFKs, fk)
+		}
 		joinParts = append(joinParts, fmt.Sprintf("LEFT JOIN %s.%s %s ON t.%s = %s.id", quoteIdent(raw.RefSchema), quoteIdent(raw.RefTable), fk.Alias, quoteIdent(raw.ColumnName), fk.Alias))
 	}
 
@@ -569,7 +575,8 @@ func buildTemplateData(
 		case "deleted_at":
 			td.HasDeletedAt = true
 			c.IsAuditCol = true
-		case "created_by_user_id", "updated_by_user_id", "changed_by_user_id":
+		}
+		if isAuditUserColumn(c.ColumnName) {
 			// Audit stamp columns are populated by the application/trigger context,
 			// never directly by CRUD forms.
 			c.IsAuditCol = true
@@ -696,14 +703,15 @@ func navGroupFor(table string) string {
 	switch table {
 	case "companies", "divisions", "departments", "outlets", "rooms", "devices":
 		return "Master: Organization"
+	case "products", "treatments", "administration_fees", "packages", "memberships":
+		// Only catalog parent entities are exposed in the sidebar. Child tables
+		// and audit logs are managed inline from their parent workspace.
+		return "Master: Catalog"
 	case "catalog_categories", "brands", "units", "unit_conversions",
-		"products", "ingredients", "treatments", "treatment_ingredients",
-		"administration_fees", "packages", "package_benefits", "package_benefit_items",
-		"memberships", "membership_benefits", "membership_benefit_items",
-		"catalog_prices":
+		"ingredients", "treatment_ingredients", "package_benefits", "package_benefit_items",
+		"membership_benefits", "membership_benefit_items", "catalog_prices",
+		"catalog_price_histories", "treatment_ingredient_histories":
 		return "Master: Catalog & Services"
-	case "catalog_price_histories", "treatment_ingredient_histories":
-		return "Master: Audit Trail"
 	case "customers", "customer_groups", "vendors", "vendor_categories":
 		return "Master: Parties"
 	case "practitioner_specialties", "medical_icd10", "consent_templates":
@@ -716,6 +724,33 @@ func navGroupFor(table string) string {
 		return "Master: System & Ops"
 	default:
 		return "Master Data"
+	}
+}
+
+// isAuditUserColumn reports whether a column is an application-managed actor
+// stamp. These columns are still joined for read-only display (e.g. audit
+// timelines) but never rendered as form inputs or reference-option selects.
+func isAuditUserColumn(column string) bool {
+	switch column {
+	case "created_by_user_id", "updated_by_user_id", "changed_by_user_id":
+		return true
+	default:
+		return false
+	}
+}
+
+// navHiddenFor marks generated modules that must not appear in the sidebar.
+// Their routes stay registered so they can still be reached through deep links
+// or inline workspaces (pricing matrix, BOM builder, benefit builder, audit).
+func navHiddenFor(table string) bool {
+	switch table {
+	case "catalog_categories", "brands", "units", "unit_conversions",
+		"ingredients", "treatment_ingredients", "package_benefits", "package_benefit_items",
+		"membership_benefits", "membership_benefit_items", "catalog_prices",
+		"catalog_price_histories", "treatment_ingredient_histories":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -745,17 +780,17 @@ func resourceLabelFor(table, fallback string) string {
 	case "unit_conversions":
 		return "Unit Conversions"
 	case "products":
-		return "Products & SKUs"
+		return "Products"
 	case "ingredients":
 		return "Ingredients & Raw Materials"
 	case "treatments":
-		return "Treatments & Services"
+		return "Treatments"
 	case "treatment_ingredients":
 		return "Treatment Formularium (BOM)"
 	case "administration_fees":
 		return "Administration Fees"
 	case "packages":
-		return "Packages & Bundles"
+		return "Packages (Bundles)"
 	case "package_benefits":
 		return "Package Benefits"
 	case "package_benefit_items":
@@ -1424,17 +1459,30 @@ export const generatedRoutes: GeneratedRouteDef[] = [
 	var navEntries strings.Builder
 	groupSet := make(map[string]bool)
 	for _, m := range metas {
-		icon := m.Icon
+		if navHiddenFor(m.Table) {
+			continue
+		}
+		icon := iconForTable(m.Table)
+		if icon == "" {
+			icon = m.Icon
+		}
 		if icon == "" {
 			icon = "Boxes"
 		}
+		label := resourceLabelFor(m.Table, m.Label)
+		if label == "" {
+			label = m.Label
+		}
 		iconSet[icon] = true
-		group := m.NavGroup
+		group := navGroupFor(m.Table)
+		if group == "" {
+			group = m.NavGroup
+		}
 		if group == "" {
 			group = "Master Data"
 		}
 		groupSet[group] = true
-		fmt.Fprintf(&navEntries, "  {\n    to: '/%s/%s',\n    label: %q,\n    permission: '%s',\n    icon: %s,\n    group: %q,\n  },\n", m.Schema, m.Route, m.Label, m.Permission, icon, group)
+		fmt.Fprintf(&navEntries, "  {\n    to: '/%s/%s',\n    label: %q,\n    permission: '%s',\n    icon: %s,\n    group: %q,\n  },\n", m.Schema, m.Route, label, m.Permission, icon, group)
 	}
 
 	icons := make([]string, 0, len(iconSet))
@@ -2045,17 +2093,17 @@ export const {{.PackageName}}Api = {
 `
 
 const formModalTemplate = `// Code generated by backend/gen for {{.Schema}}.{{.Table}}. DO NOT EDIT.
-import { useMutation{{if .FKs}}, useQuery{{end}} } from '@tanstack/react-query'
+import { useMutation{{if .OptionFKs}}, useQuery{{end}} } from '@tanstack/react-query'
 {{- if .HasBoolEditable}}
 import { Check, Minus, X } from 'lucide-react'
 {{- else}}
 import { X } from 'lucide-react'
 {{- end}}
 import { useState, type FormEvent } from 'react'
-import { {{if .FKs}}apiClient, {{end}}extractErrorMessage{{if .FKs}}, type ApiEnvelope{{end}} } from '../../../api/client'
+import { {{if .OptionFKs}}apiClient, {{end}}extractErrorMessage{{if .OptionFKs}}, type ApiEnvelope{{end}} } from '../../../api/client'
 import { {{.PackageName}}Api } from './api'
 import type { Create{{.EntityName}}Payload, {{.EntityName}} } from './types'
-{{- if .FKs}}
+{{- if .OptionFKs}}
 
 interface ReferenceOption {
   id: number | string
@@ -2094,7 +2142,7 @@ function FieldToggle({ checked, indeterminate = false, onChange, label }: FieldT
 }
 {{- end}}
 
-{{range .FKs}}
+{{range .OptionFKs}}
 function use{{.Prefix}}Options() {
   return useQuery({
     queryKey: ['reference-options', '/{{.RefSchema}}/{{.RefRoute}}'],
@@ -2172,7 +2220,7 @@ export function {{.EntityName}}FormModal({ item, onClose, onSaved }: {{.EntityNa
   const [form, setForm] = useState<Create{{.EntityName}}Payload>(() => (item ? toForm(item) : emptyForm()))
   const [error, setError] = useState<string | null>(null)
 
-  {{- range .FKs}}
+  {{- range .OptionFKs}}
   const {{.Prefix}}Options = use{{.Prefix}}Options()
   {{- end}}
 
@@ -2341,12 +2389,12 @@ const listPageTemplate = `// Code generated by backend/gen for {{.Schema}}.{{.Ta
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { {{if .FKs}}apiClient, {{end}}extractErrorMessage{{if .FKs}}, type ApiEnvelope{{end}} } from '../../../api/client'
+import { {{if .OptionFKs}}apiClient, {{end}}extractErrorMessage{{if .OptionFKs}}, type ApiEnvelope{{end}} } from '../../../api/client'
 import { PermissionGuard } from '../../../components/PermissionGuard'
 import { {{.PackageName}}Api } from './api'
 import { {{.EntityName}}FormModal } from './FormModal'
 import type { List{{.EntityName}}Filter, {{.EntityName}} } from './types'
-{{- if .FKs}}
+{{- if .OptionFKs}}
 
 interface ReferenceOption {
   id: number | string
@@ -2358,7 +2406,7 @@ interface ReferenceOption {
 }
 {{- end}}
 
-{{range .FKs}}
+{{range .OptionFKs}}
 function use{{.Prefix}}Options() {
   return useQuery({
     queryKey: ['reference-options', '/{{.RefSchema}}/{{.RefRoute}}'],
@@ -2410,7 +2458,7 @@ export function {{.EntityName}}ListPage() {
   {{- end}}
   {{- end}}
 
-  {{- range .FKs}}
+  {{- range .OptionFKs}}
   const {{.Prefix}}Options = use{{.Prefix}}Options()
   {{- end}}
 

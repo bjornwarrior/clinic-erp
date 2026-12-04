@@ -1,4 +1,4 @@
-# Products & SKUs — Modul `master.products`
+# Products — Modul `master.products`
 
 > Dokumentasi ini di-generate otomatis oleh `backend/gen`. Jalankan ulang generator jika struktur tabel berubah.
 
@@ -74,7 +74,7 @@ erDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant UI as React UI (Products & SKUs)
+    participant UI as React UI (Products)
     participant AX as Axios apiClient
     participant RL as Echo Rate Limiter
     participant AU as IAM Authenticate
