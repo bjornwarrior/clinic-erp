@@ -16,6 +16,7 @@ import {
   TreatmentListPage,
   TreatmentWorkspace,
 } from './modules/catalog'
+import { EmployeeDirectoryPage, LeaveAndOvertimePage, MedicalCompliancePage, RosterAndAttendancePage } from './modules/hr'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
@@ -85,6 +86,48 @@ export function App() {
                   <ProtectedRoute permission="iam:user:read">
                     <DashboardLayout>
                       <UsersListPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* HR & Attendance (Sprint 2) */}
+              <Route
+                path="/hr/employees"
+                element={
+                  <ProtectedRoute permission="hr:employee:read">
+                    <DashboardLayout>
+                      <EmployeeDirectoryPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/hr/medical-compliance"
+                element={
+                  <ProtectedRoute permission="hr:medical:read">
+                    <DashboardLayout>
+                      <MedicalCompliancePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/hr/roster-attendance"
+                element={
+                  <ProtectedRoute permission="attendance:schedule:read">
+                    <DashboardLayout>
+                      <RosterAndAttendancePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/hr/leave-overtime"
+                element={
+                  <ProtectedRoute permission="attendance:clock:read">
+                    <DashboardLayout>
+                      <LeaveAndOvertimePage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

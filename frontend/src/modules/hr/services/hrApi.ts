@@ -1,0 +1,219 @@
+import { apiClient, type ApiEnvelope } from '../../../api/client'
+import type {
+  AllowanceType,
+  AttendanceCorrection,
+  CommissionEligibilityRule,
+  DailyAttendance,
+  DisciplinaryAction,
+  Employee,
+  EmployeeAddress,
+  EmployeeAllowance,
+  EmployeeAssignment,
+  EmployeeCertification,
+  EmployeeContract,
+  EmployeeEducation,
+  EmployeeFamily,
+  EmployeePersonalDetail,
+  EmployeeProfileBundle,
+  EmployeeSalary,
+  EmployeeTermination,
+  EmploymentType,
+  HolidayCalendar,
+  JobLevel,
+  JobPosition,
+  LeaveBalance,
+  LeaveRequest,
+  LeaveType,
+  MedicalPractitionerDetail,
+  MonthlyAttendanceSummary,
+  OfficialDuty,
+  OvertimeLog,
+  OvertimeRequest,
+  PerformanceAppraisal,
+  PractitionerEligibilityResult,
+  PractitionerScheduleConfig,
+  SalaryGrade,
+  Shift,
+  ShiftSwap,
+  TerminationReason,
+  WorkLocation,
+  WorkSchedule,
+} from '../types/hr'
+
+export const hrApi = {
+  listEmployees: async (params: { search?: string; outlet_id?: number; employment_status?: string; page?: number; limit?: number } = {}) => {
+    const res = await apiClient.get<ApiEnvelope<Employee[]>>('/hr/employees', { params })
+    return res.data
+  },
+  getEmployeeProfile: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<EmployeeProfileBundle>>(`/hr/employees/${id}`)
+    return res.data.data
+  },
+  createEmployee: async (payload: Partial<Employee>) => {
+    const res = await apiClient.post<ApiEnvelope<Employee>>('/hr/employees', payload)
+    return res.data.data
+  },
+  updateEmployee: async (id: string, payload: Partial<Employee>) => {
+    const res = await apiClient.put<ApiEnvelope<Employee>>(`/hr/employees/${id}`, payload)
+    return res.data.data
+  },
+  upsertPersonalDetail: async (id: string, payload: Partial<EmployeePersonalDetail>) => {
+    const res = await apiClient.put<ApiEnvelope<EmployeePersonalDetail>>(`/hr/employees/${id}/personal-details`, payload)
+    return res.data.data
+  },
+  createAddress: async (id: string, payload: Partial<EmployeeAddress>) => {
+    const res = await apiClient.post<ApiEnvelope<EmployeeAddress>>(`/hr/employees/${id}/addresses`, payload)
+    return res.data.data
+  },
+  deleteAddress: async (empId: string, addressId: string) => {
+    await apiClient.delete(`/hr/employees/${empId}/addresses/${addressId}`)
+  },
+  createFamily: async (id: string, payload: Partial<EmployeeFamily>) => {
+    const res = await apiClient.post<ApiEnvelope<EmployeeFamily>>(`/hr/employees/${id}/families`, payload)
+    return res.data.data
+  },
+  deleteFamily: async (empId: string, familyId: string) => {
+    await apiClient.delete(`/hr/employees/${empId}/families/${familyId}`)
+  },
+  createAssignment: async (id: string, payload: Partial<EmployeeAssignment>) => {
+    const res = await apiClient.post<ApiEnvelope<EmployeeAssignment>>(`/hr/employees/${id}/assignments`, payload)
+    return res.data.data
+  },
+  listContracts: async (params: { employee_id?: string; expiring_within_days?: number } = {}) => {
+    const res = await apiClient.get<ApiEnvelope<EmployeeContract[]>>('/hr/contracts', { params })
+    return res.data.data
+  },
+  createContract: async (id: string, payload: Record<string, unknown>) => {
+    const res = await apiClient.post<ApiEnvelope<EmployeeContract>>(`/hr/employees/${id}/contracts`, payload)
+    return res.data.data
+  },
+  createSalary: async (id: string, payload: Record<string, unknown>) => {
+    const res = await apiClient.post<ApiEnvelope<EmployeeSalary>>(`/hr/employees/${id}/salaries`, payload)
+    return res.data.data
+  },
+  createAllowance: async (id: string, payload: Record<string, unknown>) => {
+    const res = await apiClient.post<ApiEnvelope<EmployeeAllowance>>(`/hr/employees/${id}/allowances`, payload)
+    return res.data.data
+  },
+  createAppraisal: async (id: string, payload: Record<string, unknown>) => {
+    const res = await apiClient.post<ApiEnvelope<PerformanceAppraisal>>(`/hr/employees/${id}/appraisals`, payload)
+    return res.data.data
+  },
+  createDisciplinary: async (id: string, payload: Record<string, unknown>) => {
+    const res = await apiClient.post<ApiEnvelope<DisciplinaryAction>>(`/hr/employees/${id}/disciplinary-actions`, payload)
+    return res.data.data
+  },
+  upsertTermination: async (id: string, payload: Record<string, unknown>) => {
+    const res = await apiClient.put<ApiEnvelope<EmployeeTermination>>(`/hr/employees/${id}/termination`, payload)
+    return res.data.data
+  },
+
+  // Masters
+  listJobPositions: async () => (await apiClient.get<ApiEnvelope<JobPosition[]>>('/hr/job-positions')).data.data,
+  createJobPosition: async (payload: Partial<JobPosition>) => (await apiClient.post<ApiEnvelope<JobPosition>>('/hr/job-positions', payload)).data.data,
+  listJobLevels: async () => (await apiClient.get<ApiEnvelope<JobLevel[]>>('/hr/job-levels')).data.data,
+  createJobLevel: async (payload: Partial<JobLevel>) => (await apiClient.post<ApiEnvelope<JobLevel>>('/hr/job-levels', payload)).data.data,
+  listEmploymentTypes: async () => (await apiClient.get<ApiEnvelope<EmploymentType[]>>('/hr/employment-types')).data.data,
+  createEmploymentType: async (payload: Partial<EmploymentType>) => (await apiClient.post<ApiEnvelope<EmploymentType>>('/hr/employment-types', payload)).data.data,
+  listTerminationReasons: async () => (await apiClient.get<ApiEnvelope<TerminationReason[]>>('/hr/termination-reasons')).data.data,
+  createTerminationReason: async (payload: Partial<TerminationReason>) => (await apiClient.post<ApiEnvelope<TerminationReason>>('/hr/termination-reasons', payload)).data.data,
+  listSalaryGrades: async () => (await apiClient.get<ApiEnvelope<SalaryGrade[]>>('/hr/salary-grades')).data.data,
+  createSalaryGrade: async (payload: Record<string, unknown>) => (await apiClient.post<ApiEnvelope<SalaryGrade>>('/hr/salary-grades', payload)).data.data,
+  listAllowanceTypes: async () => (await apiClient.get<ApiEnvelope<AllowanceType[]>>('/hr/allowance-types')).data.data,
+  createAllowanceType: async (payload: Partial<AllowanceType>) => (await apiClient.post<ApiEnvelope<AllowanceType>>('/hr/allowance-types', payload)).data.data,
+  listCommissionRules: async () => (await apiClient.get<ApiEnvelope<CommissionEligibilityRule[]>>('/hr/commission-rules')).data.data,
+  createCommissionRule: async (payload: Record<string, unknown>) => (await apiClient.post<ApiEnvelope<CommissionEligibilityRule>>('/hr/commission-rules', payload)).data.data,
+
+  // Medical
+  listMedicalPractitioners: async () => (await apiClient.get<ApiEnvelope<MedicalPractitionerDetail[]>>('/hr/medical-practitioners')).data.data,
+  upsertMedicalDetail: async (id: string, payload: Partial<MedicalPractitionerDetail>) => (await apiClient.put<ApiEnvelope<MedicalPractitionerDetail>>(`/hr/employees/${id}/medical-details`, payload)).data.data,
+  checkPractitionerEligibility: async (id: string, targetDate: string, outletId?: number) => {
+    const res = await apiClient.get<ApiEnvelope<PractitionerEligibilityResult>>(`/hr/medical-practitioners/${id}/eligibility`, {
+      params: { target_date: targetDate, ...(outletId ? { outlet_id: outletId } : {}) },
+    })
+    return res.data.data
+  },
+  listScheduleConfigs: async (params: { employee_id?: string; outlet_id?: number } = {}) =>
+    (await apiClient.get<ApiEnvelope<PractitionerScheduleConfig[]>>('/hr/practitioner-schedule-configs', { params })).data.data,
+  createScheduleConfig: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<PractitionerScheduleConfig>>('/hr/practitioner-schedule-configs', payload)).data.data,
+  deleteScheduleConfig: async (configId: string) => {
+    await apiClient.delete(`/hr/practitioner-schedule-configs/${configId}`)
+  },
+  createCertification: async (id: string, payload: Partial<EmployeeCertification>) =>
+    (await apiClient.post<ApiEnvelope<EmployeeCertification>>(`/hr/employees/${id}/certifications`, payload)).data.data,
+  createEducation: async (id: string, payload: Partial<EmployeeEducation>) =>
+    (await apiClient.post<ApiEnvelope<EmployeeEducation>>(`/hr/employees/${id}/educations`, payload)).data.data,
+}
+
+export const attendanceApi = {
+  listShifts: async () => (await apiClient.get<ApiEnvelope<Shift[]>>('/attendance/shifts')).data.data,
+  createShift: async (payload: Partial<Shift>) => (await apiClient.post<ApiEnvelope<Shift>>('/attendance/shifts', payload)).data.data,
+  listWorkLocations: async (outletId?: number) =>
+    (await apiClient.get<ApiEnvelope<WorkLocation[]>>('/attendance/work-locations', { params: outletId ? { outlet_id: outletId } : {} })).data.data,
+  createWorkLocation: async (payload: Partial<WorkLocation>) =>
+    (await apiClient.post<ApiEnvelope<WorkLocation>>('/attendance/work-locations', payload)).data.data,
+  listHolidays: async (year?: number) =>
+    (await apiClient.get<ApiEnvelope<HolidayCalendar[]>>('/attendance/holidays', { params: year ? { year } : {} })).data.data,
+  createHoliday: async (payload: Partial<HolidayCalendar>) =>
+    (await apiClient.post<ApiEnvelope<HolidayCalendar>>('/attendance/holidays', payload)).data.data,
+  listSchedules: async (params: { outlet_id?: number; employee_id?: string; start_date?: string; end_date?: string } = {}) =>
+    (await apiClient.get<ApiEnvelope<WorkSchedule[]>>('/attendance/schedules', { params })).data.data,
+  createSchedule: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<WorkSchedule>>('/attendance/schedules', payload)).data.data,
+  updateScheduleStatus: async (id: string, payload: { status: string; is_floating?: boolean }) =>
+    (await apiClient.patch<ApiEnvelope<null>>(`/attendance/schedules/${id}/status`, payload)).data,
+  listShiftSwaps: async () => (await apiClient.get<ApiEnvelope<ShiftSwap[]>>('/attendance/shift-swaps')).data.data,
+  createShiftSwap: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<ShiftSwap>>('/attendance/shift-swaps', payload)).data.data,
+  decideShiftSwap: async (id: string, payload: { decision: 'APPROVED' | 'REJECTED'; approved_by_employee_id?: string }) =>
+    (await apiClient.post<ApiEnvelope<null>>(`/attendance/shift-swaps/${id}/decide`, payload)).data,
+
+  clock: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<{ log: unknown; daily: DailyAttendance }>>('/attendance/clock', payload)).data.data,
+  listDaily: async (params: { employee_id?: string; start_date?: string; end_date?: string } = {}) =>
+    (await apiClient.get<ApiEnvelope<DailyAttendance[]>>('/attendance/daily', { params })).data.data,
+  listCorrections: async () => (await apiClient.get<ApiEnvelope<AttendanceCorrection[]>>('/attendance/corrections')).data.data,
+  createCorrection: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<AttendanceCorrection>>('/attendance/corrections', payload)).data.data,
+  decideCorrection: async (id: string, payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<null>>(`/attendance/corrections/${id}/decide`, payload)).data,
+
+  listLeaveTypes: async () => (await apiClient.get<ApiEnvelope<LeaveType[]>>('/attendance/leave-types')).data.data,
+  createLeaveType: async (payload: Partial<LeaveType>) =>
+    (await apiClient.post<ApiEnvelope<LeaveType>>('/attendance/leave-types', payload)).data.data,
+  listLeaveBalances: async (params: { employee_id?: string; year?: number } = {}) =>
+    (await apiClient.get<ApiEnvelope<LeaveBalance[]>>('/attendance/leave-balances', { params })).data.data,
+  upsertLeaveBalance: async (payload: Record<string, unknown>) =>
+    (await apiClient.put<ApiEnvelope<LeaveBalance>>('/attendance/leave-balances', payload)).data.data,
+  listLeaveRequests: async (params: { employee_id?: string; status?: string } = {}) =>
+    (await apiClient.get<ApiEnvelope<LeaveRequest[]>>('/attendance/leave-requests', { params })).data.data,
+  createLeaveRequest: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<LeaveRequest>>('/attendance/leave-requests', payload)).data.data,
+  decideLeaveRequest: async (id: string, payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<null>>(`/attendance/leave-requests/${id}/decide`, payload)).data,
+
+  listOvertimeRequests: async () => (await apiClient.get<ApiEnvelope<OvertimeRequest[]>>('/attendance/overtime-requests')).data.data,
+  createOvertimeRequest: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<OvertimeRequest>>('/attendance/overtime-requests', payload)).data.data,
+  decideOvertimeRequest: async (id: string, payload: { decision: 'APPROVED' | 'REJECTED'; approved_by_employee_id?: string }) =>
+    (await apiClient.post<ApiEnvelope<null>>(`/attendance/overtime-requests/${id}/decide`, payload)).data,
+  listOvertimeLogs: async () => (await apiClient.get<ApiEnvelope<OvertimeLog[]>>('/attendance/overtime-logs')).data.data,
+  logOvertime: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<OvertimeLog>>('/attendance/overtime-logs', payload)).data.data,
+  verifyOvertimeLog: async (id: string, verifiedByEmployeeId?: string) =>
+    (await apiClient.post<ApiEnvelope<null>>(`/attendance/overtime-logs/${id}/verify`, { verified_by_employee_id: verifiedByEmployeeId })).data,
+
+  listOfficialDuties: async () => (await apiClient.get<ApiEnvelope<OfficialDuty[]>>('/attendance/official-duties')).data.data,
+  createOfficialDuty: async (payload: Record<string, unknown>) =>
+    (await apiClient.post<ApiEnvelope<OfficialDuty>>('/attendance/official-duties', payload)).data.data,
+  decideOfficialDuty: async (id: string, payload: { decision: string; approved_by_employee_id?: string }) =>
+    (await apiClient.post<ApiEnvelope<null>>(`/attendance/official-duties/${id}/decide`, payload)).data,
+
+  listMonthlySummaries: async (params: { period?: string; outlet_id?: number } = {}) =>
+    (await apiClient.get<ApiEnvelope<MonthlyAttendanceSummary[]>>('/attendance/monthly-summaries', { params })).data.data,
+  generateMonthlySummaries: async (payload: { period: string; outlet_id?: number | null }) =>
+    (await apiClient.post<ApiEnvelope<MonthlyAttendanceSummary[]>>('/attendance/monthly-summaries/generate', payload)).data.data,
+  lockMonthlySummaries: async (payload: { period: string; outlet_id?: number | null; lock: boolean }) =>
+    (await apiClient.post<ApiEnvelope<{ affected_rows: number }>>('/attendance/monthly-summaries/lock', payload)).data.data,
+}

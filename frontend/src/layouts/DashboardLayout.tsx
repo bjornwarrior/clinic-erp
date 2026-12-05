@@ -1,8 +1,10 @@
 import {
   Building2,
+  CalendarRange,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock3,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -10,6 +12,7 @@ import {
   Moon,
   Shield,
   Sparkles,
+  Stethoscope,
   Sun,
   UserCheck,
   Users,
@@ -129,6 +132,17 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
       items: [
         { to: '/iam/roles', label: 'Roles & Permissions', icon: KeyRound, permission: 'iam:role:read' },
         { to: '/iam/users', label: 'Users', icon: Users, permission: 'iam:user:read' },
+      ],
+    },
+    {
+      id: 'hr',
+      label: 'HR & Attendance',
+      anyOf: ['hr:employee:read', 'hr:medical:read', 'attendance:schedule:read', 'attendance:clock:read'],
+      items: [
+        { to: '/hr/employees', label: 'Employee Directory', icon: Users, permission: 'hr:employee:read' },
+        { to: '/hr/medical-compliance', label: 'Medical Compliance (STR/SIP)', icon: Stethoscope, permission: 'hr:medical:read' },
+        { to: '/hr/roster-attendance', label: 'Roster & Kehadiran', icon: CalendarRange, permission: 'attendance:schedule:read' },
+        { to: '/hr/leave-overtime', label: 'Cuti & Lembur', icon: Clock3, permission: 'attendance:clock:read' },
       ],
     },
     ...(masterSubGroups.length > 0
