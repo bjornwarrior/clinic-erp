@@ -136,6 +136,7 @@ func (s *MedicalService) CreateScheduleConfig(ctx context.Context, req domain.Up
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := s.repo.CreateScheduleConfig(ctx, tx, req)
 	if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "PRACTITIONER_SCHEDULE_CONFIG", res.ID, &res.EmployeeID, "CREATED", nil, res); err != nil { return nil, err }
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
