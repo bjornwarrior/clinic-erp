@@ -53,8 +53,10 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 
 	hrG.PUT("/employees/:id/personal-details", empH.UpsertPersonalDetail, mw.RequirePermission("hr:pii:update"))
 	hrG.POST("/employees/:id/addresses", empH.CreateAddress, mw.RequirePermission("hr:employee:update"))
+	hrG.PUT("/employees/:id/addresses/:addressId", empH.UpdateAddress, mw.RequirePermission("hr:employee:update"))
 	hrG.DELETE("/employees/:id/addresses/:addressId", empH.DeleteAddress, mw.RequirePermission("hr:employee:update"))
 	hrG.POST("/employees/:id/families", empH.CreateFamily, mw.RequirePermission("hr:employee:update"))
+	hrG.PUT("/employees/:id/families/:familyId", empH.UpdateFamily, mw.RequirePermission("hr:employee:update"))
 	hrG.DELETE("/employees/:id/families/:familyId", empH.DeleteFamily, mw.RequirePermission("hr:employee:update"))
 	hrG.POST("/employees/:id/assignments", empH.CreateAssignment, mw.RequirePermission("hr:employee:update"))
 	hrG.POST("/employees/:id/contracts", empH.CreateContract, mw.RequirePermission("hr:employee:update"))

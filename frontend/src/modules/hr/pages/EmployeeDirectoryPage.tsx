@@ -43,7 +43,7 @@ export function EmployeeDirectoryPage() {
   const invalidate = () => { void qc.invalidateQueries({ queryKey: ['hr-employee-profile', selectedId] }); void qc.invalidateQueries({ queryKey: ['hr-employees'] }) }
 
   const addAssignment = useMutation({
-    mutationFn: () => hrApi.createAssignment(selectedId!, { ...assign, outlet_id: Number(assign.outlet_id), job_level_id: assign.job_level_id || null }),
+    mutationFn: () => hrApi.createAssignment(selectedId!, { ...assign, outlet_id: Number(assign.outlet_id), position_id: Number(assign.position_id), job_level_id: assign.job_level_id ? Number(assign.job_level_id) : null }),
     onSuccess: () => { setBanner('Penempatan cabang berhasil ditambahkan.'); invalidate() },
     onError: (e) => setErr(extractErrorMessage(e, 'Gagal menambah penempatan')),
   })

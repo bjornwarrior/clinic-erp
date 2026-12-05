@@ -136,6 +136,18 @@ func (h *EmployeeHandler) CreateAddress(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "Alamat karyawan berhasil ditambahkan", addr)
 }
 
+
+func (h *EmployeeHandler) UpdateAddress(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	addressID, err := parseUUIDParam(c, "addressId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID alamat harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertAddressRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON alamat tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateAddress(service.WithActor(c.Request().Context(), actorFrom(c)), id, addressID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Alamat karyawan berhasil diperbarui", res)
+}
 func (h *EmployeeHandler) DeleteAddress(c echo.Context) error {
 	empID, err := parseUUIDParam(c, "id")
 	if err != nil {
@@ -167,6 +179,18 @@ func (h *EmployeeHandler) CreateFamily(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "Anggota keluarga berhasil ditambahkan", fam)
 }
 
+
+func (h *EmployeeHandler) UpdateFamily(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	familyID, err := parseUUIDParam(c, "familyId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID keluarga harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertFamilyRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON keluarga tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateFamily(service.WithActor(c.Request().Context(), actorFrom(c)), id, familyID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Data keluarga karyawan berhasil diperbarui", res)
+}
 func (h *EmployeeHandler) DeleteFamily(c echo.Context) error {
 	empID, err := parseUUIDParam(c, "id")
 	if err != nil {
