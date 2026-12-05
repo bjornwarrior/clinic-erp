@@ -517,10 +517,11 @@ export interface EmployeeWorkExperience {
   id: string
   employee_id: string
   company_name: string
-  position: string
+  position_title: string
   start_date: string
   end_date: string | null
-  description: string | null
+  is_current?: boolean
+  notes?: string | null
 }
 
 export interface EmployeeScheduleConfig {
