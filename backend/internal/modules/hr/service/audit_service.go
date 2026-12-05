@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -85,9 +86,19 @@ func diffMaps(oldM, newM map[string]any) []string {
 	return changed
 }
 
-func (s *AuditService) Log(ctx context.Context, entityType, entityID string, employeeID *string, action string, actor AuditActor, oldVal, newVal any, reason *string) error {
-	if s == nil || s.db == nil {
-		return nil
+type DBTX interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+func (s *AuditService) Log(ctx context.Context, tx DBTX, entityType, entityID string, employeeID *string, action string, actor AuditActor, oldVal, newVal any, reason *string) error {
+	if s == nil {
+		return fmt.Errorf("audit service is not configured")
+	}
+	if tx == nil {
+		tx = s.db
+	}
+	if tx == nil {
+		return fmt.Errorf("audit log db executor is not configured")
 	}
 	oldMap := toMap(oldVal)
 	newMap := toMap(newVal)
@@ -111,13 +122,16 @@ func (s *AuditService) Log(ctx context.Context, entityType, entityID string, emp
 		newJSON, err = json.Marshal(newMap)
 		if err != nil { return err }
 	}
-	_, err = s.db.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO logs.hr_audit_logs (
 			entity_type, entity_id, employee_id, action,
 			actor_user_id, actor_employee_id, changed_fields, old_values, new_values, reason
 		) VALUES ($1,$2,$3::uuid,$4,$5::uuid,$6::uuid,$7,$8::jsonb,$9::jsonb,$10)
 	`, entityType, entityID, nilIfEmpty(employeeID), action, nilIfEmpty(actor.UserID), nilIfEmpty(actor.EmployeeID), changed, nullableJSON(oldJSON), nullableJSON(newJSON), nilIfEmpty(reason))
-	return err
+	if err != nil {
+		return fmt.Errorf("write hr audit log (%s %s): %w", entityType, action, err)
+	}
+	return nil
 }
 
 func nilIfEmpty(s *string) *string {

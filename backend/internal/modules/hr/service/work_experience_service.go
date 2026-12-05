@@ -26,7 +26,7 @@ func (s *WorkExperienceService) Create(ctx context.Context, employeeID string, r
 	}
 	res, err := s.repo.Create(ctx, employeeID, req)
 	if err != nil { return nil, err }
-	_ = s.audit.Log(ctx, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "CREATED", actor, nil, res, nil)
+	if err := s.audit.Log(ctx, nil, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "CREATED", actor, nil, res, nil); err != nil { return nil, err }
 	return res, nil
 }
 func (s *WorkExperienceService) Update(ctx context.Context, employeeID, id string, req domain.UpsertWorkExperienceRequest, actor AuditActor) (*domain.EmployeeWorkExperience, error) {
@@ -39,7 +39,7 @@ func (s *WorkExperienceService) Update(ctx context.Context, employeeID, id strin
 	for i := range list { if list[i].ID == id { old = &list[i]; break } }
 	res, err := s.repo.Update(ctx, employeeID, id, req)
 	if err != nil { return nil, err }
-	_ = s.audit.Log(ctx, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "UPDATED", actor, old, res, nil)
+	if err := s.audit.Log(ctx, nil, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "UPDATED", actor, old, res, nil); err != nil { return nil, err }
 	return res, nil
 }
 func (s *WorkExperienceService) Delete(ctx context.Context, employeeID, id string, actor AuditActor) error {
@@ -47,6 +47,6 @@ func (s *WorkExperienceService) Delete(ctx context.Context, employeeID, id strin
 	var old *domain.EmployeeWorkExperience
 	for i := range list { if list[i].ID == id { old = &list[i]; break } }
 	if err := s.repo.Delete(ctx, employeeID, id); err != nil { return err }
-	_ = s.audit.Log(ctx, "EMPLOYEE_WORK_EXPERIENCE", id, &employeeID, "DELETED", actor, old, nil, nil)
+	if err := s.audit.Log(ctx, nil, "EMPLOYEE_WORK_EXPERIENCE", id, &employeeID, "DELETED", actor, old, nil, nil); err != nil { return err }
 	return nil
 }

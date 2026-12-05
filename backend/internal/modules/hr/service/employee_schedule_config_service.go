@@ -44,7 +44,7 @@ func (s *EmployeeScheduleConfigService) Create(ctx context.Context, req domain.U
 	if err := validateEmpSched(req); err != nil { return nil, err }
 	res, err := s.repo.Create(ctx, req)
 	if err != nil { return nil, err }
-	_ = s.audit.Log(ctx, "EMPLOYEE_SCHEDULE_CONFIG", res.ID, &res.EmployeeID, "CREATED", actor, nil, res, nil)
+	if err := s.audit.Log(ctx, nil, "EMPLOYEE_SCHEDULE_CONFIG", res.ID, &res.EmployeeID, "CREATED", actor, nil, res, nil); err != nil { return nil, err }
 	return res, nil
 }
 func (s *EmployeeScheduleConfigService) Update(ctx context.Context, id string, req domain.UpsertEmployeeScheduleConfigRequest, actor AuditActor) (*domain.EmployeeScheduleConfig, error) {
@@ -54,7 +54,7 @@ func (s *EmployeeScheduleConfigService) Update(ctx context.Context, id string, r
 	for i := range oldList { if oldList[i].ID == id { old = &oldList[i]; break } }
 	res, err := s.repo.Update(ctx, id, req)
 	if err != nil { return nil, err }
-	_ = s.audit.Log(ctx, "EMPLOYEE_SCHEDULE_CONFIG", res.ID, &res.EmployeeID, "UPDATED", actor, old, res, nil)
+	if err := s.audit.Log(ctx, nil, "EMPLOYEE_SCHEDULE_CONFIG", res.ID, &res.EmployeeID, "UPDATED", actor, old, res, nil); err != nil { return nil, err }
 	return res, nil
 }
 func (s *EmployeeScheduleConfigService) Delete(ctx context.Context, id string, actor AuditActor) error {
@@ -65,6 +65,6 @@ func (s *EmployeeScheduleConfigService) Delete(ctx context.Context, id string, a
 	if err := s.repo.Delete(ctx, id); err != nil { return err }
 	var empID *string
 	if old != nil { empID = &old.EmployeeID }
-	_ = s.audit.Log(ctx, "EMPLOYEE_SCHEDULE_CONFIG", id, empID, "DELETED", actor, old, nil, nil)
+	if err := s.audit.Log(ctx, nil, "EMPLOYEE_SCHEDULE_CONFIG", id, empID, "DELETED", actor, old, nil, nil); err != nil { return err }
 	return nil
 }
