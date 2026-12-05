@@ -108,6 +108,22 @@ export const hrApi = {
     return res.data.data
   },
 
+  // Work experiences
+  listWorkExperiences: async (employeeId: string) => (await apiClient.get<ApiEnvelope<import('../types/hr').EmployeeWorkExperience[]>>(`/hr/employees/${employeeId}/work-experiences`)).data.data,
+  createWorkExperience: async (employeeId: string, payload: Record<string, unknown>) => (await apiClient.post<ApiEnvelope<import('../types/hr').EmployeeWorkExperience>>(`/hr/employees/${employeeId}/work-experiences`, payload)).data.data,
+  updateWorkExperience: async (employeeId: string, id: string, payload: Record<string, unknown>) => (await apiClient.put<ApiEnvelope<import('../types/hr').EmployeeWorkExperience>>(`/hr/employees/${employeeId}/work-experiences/${id}`, payload)).data.data,
+  deleteWorkExperience: async (employeeId: string, id: string) => { await apiClient.delete(`/hr/employees/${employeeId}/work-experiences/${id}`) },
+
+  // Employee schedule configs (general weekly)
+  listEmployeeScheduleConfigs: async (params: { employee_id?: string; outlet_id?: number } = {}) => (await apiClient.get<ApiEnvelope<import('../types/hr').EmployeeScheduleConfig[]>>('/hr/employee-schedule-configs', { params })).data.data,
+  createEmployeeScheduleConfig: async (payload: Record<string, unknown>) => (await apiClient.post<ApiEnvelope<import('../types/hr').EmployeeScheduleConfig>>('/hr/employee-schedule-configs', payload)).data.data,
+  updateEmployeeScheduleConfig: async (id: string, payload: Record<string, unknown>) => (await apiClient.put<ApiEnvelope<import('../types/hr').EmployeeScheduleConfig>>(`/hr/employee-schedule-configs/${id}`, payload)).data.data,
+  deleteEmployeeScheduleConfig: async (id: string) => { await apiClient.delete(`/hr/employee-schedule-configs/${id}`) },
+
+  // Audit logs
+  listAuditLogs: async (params: Record<string, unknown> = {}) => (await apiClient.get<ApiEnvelope<import('../types/hr').HRAuditLog[]>>('/hr/audit-logs', { params })).data,
+  listEmployeeAuditLogs: async (employeeId: string, params: Record<string, unknown> = {}) => (await apiClient.get<ApiEnvelope<import('../types/hr').HRAuditLog[]>>(`/hr/employees/${employeeId}/audit-logs`, { params })).data,
+
   // Masters
   listJobPositions: async () => (await apiClient.get<ApiEnvelope<JobPosition[]>>('/hr/job-positions')).data.data,
   createJobPosition: async (payload: Partial<JobPosition>) => (await apiClient.post<ApiEnvelope<JobPosition>>('/hr/job-positions', payload)).data.data,

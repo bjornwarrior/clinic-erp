@@ -15,6 +15,9 @@ export interface Employee {
   gender: 'MALE' | 'FEMALE' | 'OTHER' | null
   marital_status: 'SINGLE' | 'MARRIED' | 'DIVORCED' | 'WIDOWED' | null
   photo_url: string | null
+  image_url_person: string | null
+  email: string | null
+  phone_number: string | null
   employment_status: 'ACTIVE' | 'PROBATION' | 'RESIGNED' | 'TERMINATED' | 'RETIRED' | 'ON_LEAVE'
   joined_at: string | null
   resigned_at: string | null
@@ -60,7 +63,7 @@ export interface EmployeeFamily {
 }
 
 export interface JobPosition {
-  id: string
+  id: number
   code: string
   name: string
   department_id: number | null
@@ -70,7 +73,7 @@ export interface JobPosition {
 }
 
 export interface JobLevel {
-  id: string
+  id: number
   code: string
   name: string
   level_order: number
@@ -78,7 +81,7 @@ export interface JobLevel {
 }
 
 export interface EmploymentType {
-  id: string
+  id: number
   code: string
   name: string
   is_contract_based: boolean
@@ -91,9 +94,9 @@ export interface EmployeeAssignment {
   outlet_id: number
   outlet_code?: string | null
   outlet_name?: string | null
-  position_id: string
+  position_id: number
   position_name?: string | null
-  job_level_id: string | null
+  job_level_id: number | null
   job_level_name?: string | null
   is_primary: boolean
   effective_from: string
@@ -105,7 +108,7 @@ export interface EmployeeContract {
   id: string
   employee_id: string
   employee_name?: string | null
-  employment_type_id: string
+  employment_type_id: number
   employment_type_name?: string | null
   contract_number: string | null
   start_date: string
@@ -169,11 +172,11 @@ export interface EmployeeEducation {
 }
 
 export interface SalaryGrade {
-  id: string
+  id: number
   code: string
-  position_id: string | null
+  position_id: number | null
   position_name?: string | null
-  job_level_id: string | null
+  job_level_id: number | null
   job_level_name?: string | null
   min_salary: string
   max_salary: string
@@ -184,7 +187,7 @@ export interface SalaryGrade {
 export interface EmployeeSalary {
   id: string
   employee_id: string
-  salary_grade_id: string | null
+  salary_grade_id: number | null
   basic_salary: string
   currency_id: number | null
   effective_from: string
@@ -194,7 +197,7 @@ export interface EmployeeSalary {
 }
 
 export interface AllowanceType {
-  id: string
+  id: number
   code: string
   name: string
   allowance_category: 'FIXED' | 'VARIABLE' | 'REIMBURSEMENT'
@@ -205,7 +208,7 @@ export interface AllowanceType {
 export interface EmployeeAllowance {
   id: string
   employee_id: string
-  allowance_type_id: string
+  allowance_type_id: number
   allowance_type_code?: string | null
   allowance_type_name?: string | null
   is_taxable: boolean
@@ -216,11 +219,11 @@ export interface EmployeeAllowance {
 }
 
 export interface CommissionEligibilityRule {
-  id: string
+  id: number
   code: string
   name: string
   role_type: string
-  position_id: string | null
+  position_id: number | null
   position_name?: string | null
   min_tenure_months: number
   min_target_amount: string
@@ -251,7 +254,7 @@ export interface DisciplinaryAction {
 }
 
 export interface TerminationReason {
-  id: string
+  id: number
   code: string
   name: string
   reason_category: string
@@ -261,7 +264,7 @@ export interface TerminationReason {
 export interface EmployeeTermination {
   id: string
   employee_id: string
-  termination_reason_id: string
+  termination_reason_id: number
   reason_name?: string | null
   reason_category?: string | null
   termination_date: string
@@ -282,6 +285,9 @@ export interface EmployeeProfileBundle {
   medical_detail: MedicalPractitionerDetail | null
   certifications: EmployeeCertification[]
   educations: EmployeeEducation[]
+  work_experiences: EmployeeWorkExperience[]
+  employee_schedule_configs: EmployeeScheduleConfig[]
+  practitioner_schedule_configs: PractitionerScheduleConfig[]
   active_salary: EmployeeSalary | null
   salaries: EmployeeSalary[]
   allowances: EmployeeAllowance[]
@@ -504,4 +510,49 @@ export interface PractitionerEligibilityResult {
   on_leave: boolean
   scheduled_shifts: WorkSchedule[]
   capacity_configs: PractitionerScheduleConfig[]
+}
+
+
+export interface EmployeeWorkExperience {
+  id: string
+  employee_id: string
+  company_name: string
+  position: string
+  start_date: string
+  end_date: string | null
+  description: string | null
+}
+
+export interface EmployeeScheduleConfig {
+  id: string
+  employee_id: string
+  employee_name?: string | null
+  outlet_id: number
+  outlet_name?: string | null
+  work_days_per_week: number
+  work_days: number[]
+  max_weekly_hours: string | null
+  default_start_time: string | null
+  default_end_time: string | null
+  is_flexible_shift: boolean
+  effective_from: string
+  effective_to: string | null
+  is_active: boolean
+  notes: string | null
+}
+
+export interface HRAuditLog {
+  id: number
+  entity_type: string
+  entity_id: string
+  employee_id: string | null
+  action: string
+  actor_user_id: string | null
+  actor_employee_id: string | null
+  actor_name?: string | null
+  changed_fields: string[]
+  old_values: Record<string, unknown> | null
+  new_values: Record<string, unknown> | null
+  reason: string | null
+  created_at: string
 }

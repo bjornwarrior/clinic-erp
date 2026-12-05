@@ -20,6 +20,10 @@ const emptyEmp = {
   full_name: '',
   legal_name: '',
   nickname: '',
+  email: '',
+  phone_number: '',
+  photo_url: '',
+  image_url_person: '',
   birth_date: '',
   gender: '',
   marital_status: 'SINGLE',
@@ -53,6 +57,10 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
         full_name: selected.full_name || '',
         legal_name: selected.legal_name || '',
         nickname: selected.nickname || '',
+        email: selected.email || '',
+        phone_number: selected.phone_number || '',
+        photo_url: selected.photo_url || '',
+        image_url_person: selected.image_url_person || '',
         birth_date: selected.birth_date || '',
         gender: selected.gender || '',
         marital_status: selected.marital_status || 'SINGLE',
@@ -89,6 +97,10 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
         full_name: emp.full_name.trim(),
         legal_name: emp.legal_name || null,
         nickname: emp.nickname || null,
+        email: emp.email || null,
+        phone_number: emp.phone_number || null,
+        photo_url: emp.photo_url || null,
+        image_url_person: emp.image_url_person || null,
         birth_date: emp.birth_date || null,
         gender: (emp.gender || null) as Employee['gender'],
         marital_status: (emp.marital_status || null) as Employee['marital_status'],
@@ -137,6 +149,10 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
           <Field label="Nama Lengkap" required><TextInput value={emp.full_name} onChange={(e) => setEmp({ ...emp, full_name: e.target.value })} /></Field>
           <Field label="Nama Legal"><TextInput value={emp.legal_name} onChange={(e) => setEmp({ ...emp, legal_name: e.target.value })} /></Field>
           <Field label="Nama Panggilan"><TextInput value={emp.nickname} onChange={(e) => setEmp({ ...emp, nickname: e.target.value })} /></Field>
+          <Field label="Email"><TextInput value={emp.email} onChange={(e) => setEmp({ ...emp, email: e.target.value })} placeholder="nama@clinic.com" /></Field>
+          <Field label="No. HP"><TextInput value={emp.phone_number} onChange={(e) => setEmp({ ...emp, phone_number: e.target.value })} placeholder="08xxxxxxxxxx" /></Field>
+          <Field label="Foto Avatar (URL)"><TextInput value={emp.photo_url} onChange={(e) => setEmp({ ...emp, photo_url: e.target.value })} placeholder="https://.../avatar.jpg" /></Field>
+          <Field label="Foto Identitas (URL)"><TextInput value={emp.image_url_person} onChange={(e) => setEmp({ ...emp, image_url_person: e.target.value })} placeholder="https://.../foto-resmi.jpg" /></Field>
           <Field label="Perusahaan" required>
             <SelectInput value={emp.company_id} onChange={(e) => setEmp({ ...emp, company_id: e.target.value })}>
               <option value="">Pilih perusahaan</option>
