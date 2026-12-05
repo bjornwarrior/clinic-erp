@@ -47,3 +47,13 @@ func decimalZeroIfNil(v *decimal.Decimal) decimal.Decimal {
 	}
 	return *v
 }
+
+func nullableInt(v *int) *int {
+	if v == nil { return nil }
+	return v
+}
+
+func nullableInt16(v *int16) *int16 {
+	if v == nil { return nil }
+	return v
+}

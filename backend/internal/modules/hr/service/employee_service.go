@@ -15,10 +15,23 @@ import (
 type EmployeeService struct {
 	repo    *repository.EmployeeRepository
 	medRepo *repository.MedicalRepository
+	audit   *AuditService
+	workRepo *repository.WorkExperienceRepository
+	empSchedRepo *repository.EmployeeScheduleConfigRepository
 }
 
-func NewEmployeeService(repo *repository.EmployeeRepository, medRepo *repository.MedicalRepository) *EmployeeService {
-	return &EmployeeService{repo: repo, medRepo: medRepo}
+func NewEmployeeService(repo *repository.EmployeeRepository, medRepo *repository.MedicalRepository, audit *AuditService) *EmployeeService {
+	return &EmployeeService{repo: repo, medRepo: medRepo, audit: audit}
+}
+func (s *EmployeeService) WithExtras(workRepo *repository.WorkExperienceRepository, empSchedRepo *repository.EmployeeScheduleConfigRepository) *EmployeeService {
+	s.workRepo = workRepo; s.empSchedRepo = empSchedRepo; return s
+}
+
+func _unused(){} //
+func (s *EmployeeService) log(ctx context.Context, entityType, entityID string, employeeID *string, action string, oldVal, newVal any) {
+	if s.audit == nil { return }
+	actor := ActorFromContext(ctx)
+	_ = s.audit.Log(ctx, entityType, entityID, employeeID, action, actor, oldVal, newVal, nil)
 }
 
 func (s *EmployeeService) ListEmployees(ctx context.Context, f domain.ListEmployeeFilter) ([]domain.Employee, response.PaginationMeta, error) {
@@ -38,6 +51,12 @@ func (s *EmployeeService) GetEmployeeProfileBundle(ctx context.Context, id strin
 	medical, _ := s.medRepo.GetMedicalDetailByEmployee(ctx, id)
 	certs, _ := s.medRepo.ListCertifications(ctx, id)
 	edus, _ := s.medRepo.ListEducations(ctx, id)
+	var workExps []domain.EmployeeWorkExperience
+	var empScheds []domain.EmployeeScheduleConfig
+	var pracScheds []domain.PractitionerScheduleConfig
+	if s.workRepo != nil { workExps, _ = s.workRepo.ListByEmployee(ctx, id) }
+	if s.empSchedRepo != nil { empScheds, _ = s.empSchedRepo.List(ctx, &id, nil) }
+	pracScheds, _ = s.medRepo.ListScheduleConfigs(ctx, &id, nil)
 	salaries, _ := s.repo.ListEmployeeSalaries(ctx, id)
 	allowances, _ := s.repo.ListEmployeeAllowances(ctx, id)
 	appraisals, _ := s.repo.ListAppraisals(ctx, id)
@@ -69,6 +88,9 @@ func (s *EmployeeService) GetEmployeeProfileBundle(ctx context.Context, id strin
 		Medical:         medical,
 		Certifications:  certs,
 		Educations:      edus,
+		WorkExperiences: workExps,
+		EmployeeScheduleConfigs: empScheds,
+		PractitionerScheduleConfigs: pracScheds,
 		ActiveSalary:    activeSalary,
 		Salaries:        salaries,
 		Allowances:      allowances,
@@ -106,21 +128,37 @@ func (s *EmployeeService) CreateEmployee(ctx context.Context, req domain.UpsertE
 	if strings.TrimSpace(req.EmploymentStatus) == "" {
 		req.EmploymentStatus = "ACTIVE"
 	}
-	return s.repo.CreateEmployee(ctx, req)
+	res, err := s.repo.CreateEmployee(ctx, req)
+	if err != nil { return nil, err }
+	eid := res.ID
+	s.log(ctx, "EMPLOYEE", res.ID, &eid, "CREATED", nil, res)
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateEmployee(ctx context.Context, id string, req domain.UpsertEmployeeRequest) (*domain.Employee, error) {
 	if strings.TrimSpace(req.EmployeeNumber) == "" || strings.TrimSpace(req.FullName) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_INPUT", "Nomor induk karyawan dan nama lengkap wajib diisi")
 	}
-	return s.repo.UpdateEmployee(ctx, id, req)
+	old, _ := s.repo.GetEmployeeByID(ctx, id)
+	res, err := s.repo.UpdateEmployee(ctx, id, req)
+	if err != nil { return nil, err }
+	eid := id
+	s.log(ctx, "EMPLOYEE", id, &eid, "UPDATED", old, res)
+	return res, nil
 }
 
 func (s *EmployeeService) UpsertPersonalDetail(ctx context.Context, employeeID string, req domain.UpsertPersonalDetailRequest) (*domain.EmployeePersonalDetail, error) {
 	if _, err := s.repo.GetEmployeeByID(ctx, employeeID); err != nil {
 		return nil, err
 	}
-	return s.repo.UpsertPersonalDetail(ctx, employeeID, req)
+	old, _ := s.repo.GetPersonalDetail(ctx, employeeID)
+	res, err := s.repo.UpsertPersonalDetail(ctx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	action := "UPDATED"
+	if old == nil { action = "CREATED" }
+	s.log(ctx, "EMPLOYEE_PERSONAL_DETAIL", employeeID, &eid, action, old, res)
+	return res, nil
 }
 
 func (s *EmployeeService) CreateAddress(ctx context.Context, employeeID string, req domain.UpsertAddressRequest) (*domain.EmployeeAddress, error) {
@@ -130,22 +168,59 @@ func (s *EmployeeService) CreateAddress(ctx context.Context, employeeID string, 
 	if req.AddressType == "" {
 		req.AddressType = "DOMICILE"
 	}
-	return s.repo.CreateAddress(ctx, employeeID, req)
+	res, err := s.repo.CreateAddress(ctx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_ADDRESS", res.ID, &eid, "CREATED", nil, res)
+	return res, nil
+}
+
+func (s *EmployeeService) UpdateAddress(ctx context.Context, employeeID, addressID string, req domain.UpsertAddressRequest) (*domain.EmployeeAddress, error) {
+	if strings.TrimSpace(req.Address) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ADDRESS", "Alamat wajib diisi") }
+	if req.AddressType == "" { req.AddressType = "DOMICILE" }
+	res, err := s.repo.UpdateAddress(ctx, employeeID, addressID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_ADDRESS", addressID, &eid, "UPDATED", nil, res)
+	return res, nil
 }
 
 func (s *EmployeeService) DeleteAddress(ctx context.Context, employeeID, addressID string) error {
-	return s.repo.DeleteAddress(ctx, employeeID, addressID)
+	err := s.repo.DeleteAddress(ctx, employeeID, addressID)
+	if err != nil { return err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_ADDRESS", addressID, &eid, "DELETED", nil, nil)
+	return nil
 }
 
 func (s *EmployeeService) CreateFamily(ctx context.Context, employeeID string, req domain.UpsertFamilyRequest) (*domain.EmployeeFamily, error) {
 	if strings.TrimSpace(req.FullName) == "" || strings.TrimSpace(req.Relation) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_FAMILY", "Nama dan hubungan keluarga wajib diisi")
 	}
-	return s.repo.CreateFamily(ctx, employeeID, req)
+	res, err := s.repo.CreateFamily(ctx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_FAMILY", res.ID, &eid, "CREATED", nil, res)
+	return res, nil
+}
+
+func (s *EmployeeService) UpdateFamily(ctx context.Context, employeeID, familyID string, req domain.UpsertFamilyRequest) (*domain.EmployeeFamily, error) {
+	if strings.TrimSpace(req.FullName) == "" || strings.TrimSpace(req.Relation) == "" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_FAMILY", "Nama dan hubungan keluarga wajib diisi")
+	}
+	res, err := s.repo.UpdateFamily(ctx, employeeID, familyID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_FAMILY", familyID, &eid, "UPDATED", nil, res)
+	return res, nil
 }
 
 func (s *EmployeeService) DeleteFamily(ctx context.Context, employeeID, familyID string) error {
-	return s.repo.DeleteFamily(ctx, employeeID, familyID)
+	err := s.repo.DeleteFamily(ctx, employeeID, familyID)
+	if err != nil { return err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_FAMILY", familyID, &eid, "DELETED", nil, nil)
+	return nil
 }
 
 func (s *EmployeeService) ListJobPositions(ctx context.Context) ([]domain.JobPosition, error) {
@@ -162,6 +237,12 @@ func (s *EmployeeService) CreateJobPosition(ctx context.Context, req domain.Upse
 	return s.repo.CreateJobPosition(ctx, req)
 }
 
+func (s *EmployeeService) UpdateJobPosition(ctx context.Context, id int, req domain.UpsertJobPositionRequest) (*domain.JobPosition, error) {
+	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_POSITION", "Kode dan nama posisi wajib diisi") }
+	res, err := s.repo.UpdateJobPosition(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "JOB_POSITION", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
+}
+
 func (s *EmployeeService) ListJobLevels(ctx context.Context) ([]domain.JobLevel, error) {
 	return s.repo.ListJobLevels(ctx)
 }
@@ -171,6 +252,12 @@ func (s *EmployeeService) CreateJobLevel(ctx context.Context, req domain.UpsertJ
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_LEVEL", "Kode, nama, dan level_order (> 0) wajib diisi")
 	}
 	return s.repo.CreateJobLevel(ctx, req)
+}
+
+func (s *EmployeeService) UpdateJobLevel(ctx context.Context, id int, req domain.UpsertJobLevelRequest) (*domain.JobLevel, error) {
+	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" || req.LevelOrder <= 0 { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_LEVEL", "Kode, nama, dan level_order (> 0) wajib diisi") }
+	res, err := s.repo.UpdateJobLevel(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "JOB_LEVEL", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
 }
 
 func (s *EmployeeService) ListEmploymentTypes(ctx context.Context) ([]domain.EmploymentType, error) {
@@ -184,8 +271,14 @@ func (s *EmployeeService) CreateEmploymentType(ctx context.Context, req domain.U
 	return s.repo.CreateEmploymentType(ctx, req)
 }
 
+func (s *EmployeeService) UpdateEmploymentType(ctx context.Context, id int, req domain.UpsertEmploymentTypeRequest) (*domain.EmploymentType, error) {
+	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMP_TYPE", "Kode dan nama ikatan kerja wajib diisi") }
+	res, err := s.repo.UpdateEmploymentType(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "EMPLOYMENT_TYPE", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
+}
+
 func (s *EmployeeService) CreateAssignment(ctx context.Context, employeeID string, req domain.UpsertAssignmentRequest) (*domain.EmployeeAssignment, error) {
-	if req.OutletID <= 0 || strings.TrimSpace(req.PositionID) == "" || strings.TrimSpace(req.EffectiveFrom) == "" {
+	if req.OutletID <= 0 || req.PositionID <= 0 || strings.TrimSpace(req.EffectiveFrom) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ASSIGNMENT", "Outlet, posisi, dan tanggal mulai efektif wajib diisi")
 	}
 	if req.EffectiveTo != nil && *req.EffectiveTo != "" && *req.EffectiveTo < req.EffectiveFrom {
@@ -199,13 +292,17 @@ func (s *EmployeeService) ListContracts(ctx context.Context, employeeID *string,
 }
 
 func (s *EmployeeService) CreateContract(ctx context.Context, employeeID string, req domain.UpsertContractRequest) (*domain.EmployeeContract, error) {
-	if strings.TrimSpace(req.EmploymentTypeID) == "" || strings.TrimSpace(req.StartDate) == "" {
+	if req.EmploymentTypeID <= 0 || strings.TrimSpace(req.StartDate) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CONTRACT", "Jenis ikatan kerja dan start_date wajib diisi")
 	}
 	if req.EndDate != nil && *req.EndDate != "" && *req.EndDate < req.StartDate {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CONTRACT_DATES", "end_date kontrak tidak boleh lebih awal dari start_date")
 	}
-	return s.repo.CreateContract(ctx, employeeID, req)
+	res, err := s.repo.CreateContract(ctx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	s.log(ctx, "EMPLOYEE_CONTRACT", res.ID, &eid, "CREATED", nil, res)
+	return res, nil
 }
 
 func (s *EmployeeService) ListSalaryGrades(ctx context.Context) ([]domain.SalaryGrade, error) {
@@ -219,13 +316,19 @@ func (s *EmployeeService) CreateSalaryGrade(ctx context.Context, req domain.Upse
 	return s.repo.CreateSalaryGrade(ctx, req)
 }
 
+func (s *EmployeeService) UpdateSalaryGrade(ctx context.Context, id int, req domain.UpsertSalaryGradeRequest) (*domain.SalaryGrade, error) {
+	if strings.TrimSpace(req.Code) == "" || req.MinSalary.LessThan(decimal.Zero) || req.MaxSalary.LessThan(req.MinSalary) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SALARY_GRADE", "Kode grade dan rentang min/max gaji tidak valid") }
+	res, err := s.repo.UpdateSalaryGrade(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "SALARY_GRADE", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
+}
+
 func (s *EmployeeService) CreateEmployeeSalary(ctx context.Context, employeeID string, req domain.UpsertEmployeeSalaryRequest) (*domain.EmployeeSalary, error) {
 	if req.BasicSalary.LessThan(decimal.Zero) || strings.TrimSpace(req.EffectiveFrom) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SALARY", "Nominal gaji pokok dan tanggal efektif wajib diisi")
 	}
 
 	var softWarning *string
-	if req.SalaryGradeID != nil && *req.SalaryGradeID != "" {
+	if req.SalaryGradeID != nil && *req.SalaryGradeID > 0 {
 		if grade, err := s.repo.GetSalaryGradeByID(ctx, *req.SalaryGradeID); err == nil && grade != nil {
 			if req.BasicSalary.LessThan(grade.MinSalary) || req.BasicSalary.GreaterThan(grade.MaxSalary) {
 				msg := fmt.Sprintf("Peringatan: gaji pokok (%s) berada di luar rentang grade %s (%s - %s)",
@@ -257,8 +360,15 @@ func (s *EmployeeService) CreateAllowanceType(ctx context.Context, req domain.Up
 	return s.repo.CreateAllowanceType(ctx, req)
 }
 
+func (s *EmployeeService) UpdateAllowanceType(ctx context.Context, id int, req domain.UpsertAllowanceTypeRequest) (*domain.AllowanceType, error) {
+	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ALLOWANCE_TYPE", "Kode dan nama tipe tunjangan wajib diisi") }
+	if req.AllowanceCategory == "" { req.AllowanceCategory = "OTHER" }
+	res, err := s.repo.UpdateAllowanceType(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "ALLOWANCE_TYPE", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
+}
+
 func (s *EmployeeService) CreateEmployeeAllowance(ctx context.Context, employeeID string, req domain.UpsertEmployeeAllowanceRequest) (*domain.EmployeeAllowance, error) {
-	if strings.TrimSpace(req.AllowanceTypeID) == "" || req.Amount.LessThan(decimal.Zero) || strings.TrimSpace(req.EffectiveFrom) == "" {
+	if req.AllowanceTypeID <= 0 || req.Amount.LessThan(decimal.Zero) || strings.TrimSpace(req.EffectiveFrom) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ALLOWANCE", "Jenis tunjangan, nominal, dan tanggal efektif wajib diisi")
 	}
 	return s.repo.CreateEmployeeAllowance(ctx, employeeID, req)
@@ -273,6 +383,12 @@ func (s *EmployeeService) CreateCommissionRule(ctx context.Context, req domain.U
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "Kode, nama, dan role_type wajib diisi")
 	}
 	return s.repo.CreateCommissionRule(ctx, req)
+}
+
+func (s *EmployeeService) UpdateCommissionRule(ctx context.Context, id int, req domain.UpsertCommissionRuleRequest) (*domain.CommissionEligibilityRule, error) {
+	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "Kode dan nama aturan komisi wajib diisi") }
+	res, err := s.repo.UpdateCommissionRule(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "COMMISSION_ELIGIBILITY_RULE", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
 }
 
 func (s *EmployeeService) CreateAppraisal(ctx context.Context, employeeID string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
@@ -298,6 +414,12 @@ func (s *EmployeeService) CreateTerminationReason(ctx context.Context, req domai
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERM_REASON", "Kode, nama, dan kategori alasan wajib diisi")
 	}
 	return s.repo.CreateTerminationReason(ctx, req)
+}
+
+func (s *EmployeeService) UpdateTerminationReason(ctx context.Context, id int, req domain.UpsertTerminationReasonRequest) (*domain.TerminationReason, error) {
+	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERM_REASON", "Kode dan nama alasan terminasi wajib diisi") }
+	res, err := s.repo.UpdateTerminationReason(ctx, id, req); if err != nil { return nil, err }
+	s.log(ctx, "TERMINATION_REASON", fmt.Sprint(id), nil, "UPDATED", nil, res); return res, nil
 }
 
 func (s *EmployeeService) UpsertTermination(ctx context.Context, employeeID string, req domain.UpsertTerminationRequest) (*domain.EmployeeTermination, error) {

@@ -16,19 +16,29 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	attRepo := repository.NewAttendanceRepository(db)
 	leaveRepo := repository.NewLeaveRepository(db)
 	otRepo := repository.NewOvertimeRepository(db)
+	auditRepo := repository.NewAuditRepository(db)
+	workExpRepo := repository.NewWorkExperienceRepository(db)
+	empSchedRepo := repository.NewEmployeeScheduleConfigRepository(db)
 
-	empSvc := service.NewEmployeeService(empRepo, medRepo)
+	auditWriter := service.NewAuditService(db)
+	empSvc := service.NewEmployeeService(empRepo, medRepo, auditWriter).WithExtras(workExpRepo, empSchedRepo)
 	medSvc := service.NewMedicalService(medRepo, empRepo, schedRepo)
 	schedSvc := service.NewScheduleService(schedRepo)
 	attSvc := service.NewAttendanceService(attRepo)
 	leaveSvc := service.NewLeaveService(leaveRepo)
 	otSvc := service.NewOvertimeService(otRepo)
+	auditSvc := service.NewAuditQueryService(auditRepo)
+	workExpSvc := service.NewWorkExperienceService(workExpRepo, auditWriter)
+	empSchedSvc := service.NewEmployeeScheduleConfigService(empSchedRepo, auditWriter)
 
 	empH := NewEmployeeHandler(empSvc)
 	medH := NewMedicalHandler(medSvc)
 	schedH := NewScheduleHandler(schedSvc)
 	attH := NewAttendanceHandler(attSvc)
 	loH := NewLeaveOvertimeHandler(leaveSvc, otSvc)
+	auditH := NewAuditHandler(auditSvc)
+	workExpH := NewWorkExperienceHandler(workExpSvc)
+	empSchedH := NewEmployeeScheduleConfigHandler(empSchedSvc)
 
 	// -------------------------------------------------------------------------
 	// HR MODULE (/api/v1/hr)
@@ -59,19 +69,26 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	// Organization Structure & Compensation Masters
 	hrG.GET("/job-positions", empH.ListJobPositions, mw.RequirePermission("hr:organization:read"))
 	hrG.POST("/job-positions", empH.CreateJobPosition, mw.RequirePermission("hr:organization:manage"))
+	hrG.PUT("/job-positions/:id", empH.UpdateJobPosition, mw.RequirePermission("hr:organization:manage"))
 	hrG.GET("/job-levels", empH.ListJobLevels, mw.RequirePermission("hr:organization:read"))
 	hrG.POST("/job-levels", empH.CreateJobLevel, mw.RequirePermission("hr:organization:manage"))
+	hrG.PUT("/job-levels/:id", empH.UpdateJobLevel, mw.RequirePermission("hr:organization:manage"))
 	hrG.GET("/employment-types", empH.ListEmploymentTypes, mw.RequirePermission("hr:organization:read"))
 	hrG.POST("/employment-types", empH.CreateEmploymentType, mw.RequirePermission("hr:organization:manage"))
+	hrG.PUT("/employment-types/:id", empH.UpdateEmploymentType, mw.RequirePermission("hr:organization:manage"))
 	hrG.GET("/termination-reasons", empH.ListTerminationReasons, mw.RequirePermission("hr:organization:read"))
 	hrG.POST("/termination-reasons", empH.CreateTerminationReason, mw.RequirePermission("hr:organization:manage"))
+	hrG.PUT("/termination-reasons/:id", empH.UpdateTerminationReason, mw.RequirePermission("hr:organization:manage"))
 
 	hrG.GET("/salary-grades", empH.ListSalaryGrades, mw.RequirePermission("hr:compensation:read"))
 	hrG.POST("/salary-grades", empH.CreateSalaryGrade, mw.RequirePermission("hr:compensation:update"))
+	hrG.PUT("/salary-grades/:id", empH.UpdateSalaryGrade, mw.RequirePermission("hr:compensation:update"))
 	hrG.GET("/allowance-types", empH.ListAllowanceTypes, mw.RequirePermission("hr:compensation:read"))
 	hrG.POST("/allowance-types", empH.CreateAllowanceType, mw.RequirePermission("hr:compensation:update"))
+	hrG.PUT("/allowance-types/:id", empH.UpdateAllowanceType, mw.RequirePermission("hr:compensation:update"))
 	hrG.GET("/commission-rules", empH.ListCommissionRules, mw.RequirePermission("hr:compensation:read"))
 	hrG.POST("/commission-rules", empH.CreateCommissionRule, mw.RequirePermission("hr:compensation:update"))
+	hrG.PUT("/commission-rules/:id", empH.UpdateCommissionRule, mw.RequirePermission("hr:compensation:update"))
 
 	// Medical Compliance (STR/SIP, Schedule Capacity, Certifications, Educations, Booking Eligibility)
 	hrG.GET("/medical-practitioners", medH.ListMedicalDetails, mw.RequirePermission("hr:medical:read"))
@@ -82,6 +99,22 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	hrG.DELETE("/practitioner-schedule-configs/:configId", medH.DeleteScheduleConfig, mw.RequirePermission("hr:medical:update"))
 	hrG.POST("/employees/:id/certifications", medH.CreateCertification, mw.RequirePermission("hr:medical:update"))
 	hrG.POST("/employees/:id/educations", medH.CreateEducation, mw.RequirePermission("hr:employee:update"))
+
+	// Work experiences
+	hrG.GET("/employees/:id/work-experiences", workExpH.List, mw.RequirePermission("hr:employee:read"))
+	hrG.POST("/employees/:id/work-experiences", workExpH.Create, mw.RequirePermission("hr:employee:update"))
+	hrG.PUT("/employees/:id/work-experiences/:workExperienceId", workExpH.Update, mw.RequirePermission("hr:employee:update"))
+	hrG.DELETE("/employees/:id/work-experiences/:workExperienceId", workExpH.Delete, mw.RequirePermission("hr:employee:update"))
+
+	// Employee weekly/general schedule configs
+	hrG.GET("/employee-schedule-configs", empSchedH.List, mw.RequirePermission("hr:employee:read"))
+	hrG.POST("/employee-schedule-configs", empSchedH.Create, mw.RequirePermission("hr:employee:update"))
+	hrG.PUT("/employee-schedule-configs/:configId", empSchedH.Update, mw.RequirePermission("hr:employee:update"))
+	hrG.DELETE("/employee-schedule-configs/:configId", empSchedH.Delete, mw.RequirePermission("hr:employee:update"))
+
+	// Audit logs
+	hrG.GET("/audit-logs", auditH.List, mw.RequirePermission("hr:employee:read"))
+	hrG.GET("/employees/:id/audit-logs", auditH.ListByEmployee, mw.RequirePermission("hr:employee:read"))
 
 	// -------------------------------------------------------------------------
 	// ATTENDANCE MODULE (/api/v1/attendance)

@@ -449,3 +449,46 @@ func (h *EmployeeHandler) UpsertTermination(c echo.Context) error {
 	}
 	return response.JSON(c, http.StatusOK, "Data offboarding karyawan berhasil diproses", item)
 }
+
+func (h *EmployeeHandler) UpdateJobPosition(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID posisi tidak valid", "INVALID_ID") }
+	var req domain.UpsertJobPositionRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON posisi tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateJobPosition(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Posisi berhasil diperbarui", res)
+}
+func (h *EmployeeHandler) UpdateJobLevel(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID level tidak valid", "INVALID_ID") }
+	var req domain.UpsertJobLevelRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON level tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateJobLevel(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Level jabatan berhasil diperbarui", res)
+}
+func (h *EmployeeHandler) UpdateEmploymentType(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID ikatan kerja tidak valid", "INVALID_ID") }
+	var req domain.UpsertEmploymentTypeRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON ikatan kerja tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateEmploymentType(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Ikatan kerja berhasil diperbarui", res)
+}
+func (h *EmployeeHandler) UpdateTerminationReason(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID alasan terminasi tidak valid", "INVALID_ID") }
+	var req domain.UpsertTerminationReasonRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON alasan terminasi tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateTerminationReason(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Alasan terminasi berhasil diperbarui", res)
+}
+func (h *EmployeeHandler) UpdateSalaryGrade(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID grade gaji tidak valid", "INVALID_ID") }
+	var req domain.UpsertSalaryGradeRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON grade gaji tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateSalaryGrade(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Grade gaji berhasil diperbarui", res)
+}
+func (h *EmployeeHandler) UpdateAllowanceType(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID tipe tunjangan tidak valid", "INVALID_ID") }
+	var req domain.UpsertAllowanceTypeRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON tipe tunjangan tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateAllowanceType(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Tipe tunjangan berhasil diperbarui", res)
+}
+func (h *EmployeeHandler) UpdateCommissionRule(c echo.Context) error {
+	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID aturan komisi tidak valid", "INVALID_ID") }
+	var req domain.UpsertCommissionRuleRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON aturan komisi tidak valid", "INVALID_JSON") }
+	res, err := h.svc.UpdateCommissionRule(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Aturan komisi berhasil diperbarui", res)
+}

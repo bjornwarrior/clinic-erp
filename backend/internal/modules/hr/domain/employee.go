@@ -24,6 +24,9 @@ type Employee struct {
 	Gender           *string    `json:"gender"`
 	MaritalStatus    *string    `json:"marital_status"`
 	PhotoURL         *string    `json:"photo_url"`
+	ImageURLPerson   *string    `json:"image_url_person"`
+	Email            *string    `json:"email"`
+	PhoneNumber      *string    `json:"phone_number"`
 	EmploymentStatus string     `json:"employment_status"`
 	JoinedAt         *string    `json:"joined_at"`
 	ResignedAt       *string    `json:"resigned_at"`
@@ -75,7 +78,7 @@ type EmployeeFamily struct {
 }
 
 type JobPosition struct {
-	ID             string    `json:"id"`
+	ID             int       `json:"id"`
 	Code           string    `json:"code"`
 	Name           string    `json:"name"`
 	DepartmentID   *int      `json:"department_id"`
@@ -87,7 +90,7 @@ type JobPosition struct {
 }
 
 type JobLevel struct {
-	ID         string    `json:"id"`
+	ID         int       `json:"id"`
 	Code       string    `json:"code"`
 	Name       string    `json:"name"`
 	LevelOrder int16     `json:"level_order"`
@@ -97,7 +100,7 @@ type JobLevel struct {
 }
 
 type EmploymentType struct {
-	ID              string    `json:"id"`
+	ID              int       `json:"id"`
 	Code            string    `json:"code"`
 	Name            string    `json:"name"`
 	IsContractBased bool      `json:"is_contract_based"`
@@ -111,9 +114,9 @@ type EmployeeAssignment struct {
 	OutletID     int       `json:"outlet_id"`
 	OutletCode   *string   `json:"outlet_code,omitempty"`
 	OutletName   *string   `json:"outlet_name,omitempty"`
-	PositionID   string    `json:"position_id"`
+	PositionID   int       `json:"position_id"`
 	PositionName *string   `json:"position_name,omitempty"`
-	JobLevelID   *string   `json:"job_level_id"`
+	JobLevelID   *int      `json:"job_level_id"`
 	JobLevelName *string   `json:"job_level_name,omitempty"`
 	IsPrimary    bool      `json:"is_primary"`
 	EffectiveFrom string   `json:"effective_from"`
@@ -127,7 +130,7 @@ type EmployeeContract struct {
 	ID                 string    `json:"id"`
 	EmployeeID         string    `json:"employee_id"`
 	EmployeeName       *string   `json:"employee_name,omitempty"`
-	EmploymentTypeID   string    `json:"employment_type_id"`
+	EmploymentTypeID   int       `json:"employment_type_id"`
 	EmploymentTypeName *string   `json:"employment_type_name,omitempty"`
 	ContractNumber     *string   `json:"contract_number"`
 	StartDate          string    `json:"start_date"`
@@ -200,6 +203,39 @@ type EmployeeEducation struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+type EmployeeWorkExperience struct {
+	ID          string    `json:"id"`
+	EmployeeID  string    `json:"employee_id"`
+	CompanyName string    `json:"company_name"`
+	Position    string    `json:"position"`
+	StartDate   string    `json:"start_date"`
+	EndDate     *string   `json:"end_date"`
+	Description *string   `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type EmployeeScheduleConfig struct {
+	ID               string           `json:"id"`
+	EmployeeID       string           `json:"employee_id"`
+	EmployeeName     *string          `json:"employee_name,omitempty"`
+	OutletID         int              `json:"outlet_id"`
+	OutletName       *string          `json:"outlet_name,omitempty"`
+	WorkDaysPerWeek  int16            `json:"work_days_per_week"`
+	WorkDays         []int16          `json:"work_days"`
+	MaxWeeklyHours   *decimal.Decimal `json:"max_weekly_hours"`
+	DefaultStartTime *string          `json:"default_start_time"`
+	DefaultEndTime   *string          `json:"default_end_time"`
+	IsFlexibleShift  bool             `json:"is_flexible_shift"`
+	EffectiveFrom    string           `json:"effective_from"`
+	EffectiveTo      *string          `json:"effective_to"`
+	IsActive         bool             `json:"is_active"`
+	Notes            *string          `json:"notes"`
+	CreatedAt        time.Time        `json:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at"`
+}
+
+
 type PractitionerEligibilityResult struct {
 	Eligible         bool                        `json:"eligible"`
 	Reason           string                      `json:"reason"`
@@ -214,11 +250,11 @@ type PractitionerEligibilityResult struct {
 
 // Compensation, Performance & Offboarding
 type SalaryGrade struct {
-	ID           string          `json:"id"`
+	ID           int             `json:"id"`
 	Code         string          `json:"code"`
-	PositionID   *string         `json:"position_id"`
+	PositionID   *int            `json:"position_id"`
 	PositionName *string         `json:"position_name,omitempty"`
-	JobLevelID   *string         `json:"job_level_id"`
+	JobLevelID   *int            `json:"job_level_id"`
 	JobLevelName *string         `json:"job_level_name,omitempty"`
 	MinSalary    decimal.Decimal `json:"min_salary"`
 	MaxSalary    decimal.Decimal `json:"max_salary"`
@@ -231,7 +267,7 @@ type SalaryGrade struct {
 type EmployeeSalary struct {
 	ID            string          `json:"id"`
 	EmployeeID    string          `json:"employee_id"`
-	SalaryGradeID *string         `json:"salary_grade_id"`
+	SalaryGradeID *int            `json:"salary_grade_id"`
 	BasicSalary   decimal.Decimal `json:"basic_salary"`
 	CurrencyID    *int            `json:"currency_id"`
 	EffectiveFrom string          `json:"effective_from"`
@@ -243,7 +279,7 @@ type EmployeeSalary struct {
 }
 
 type AllowanceType struct {
-	ID                string    `json:"id"`
+	ID                int       `json:"id"`
 	Code              string    `json:"code"`
 	Name              string    `json:"name"`
 	AllowanceCategory string    `json:"allowance_category"`
@@ -256,7 +292,7 @@ type AllowanceType struct {
 type EmployeeAllowance struct {
 	ID                string          `json:"id"`
 	EmployeeID        string          `json:"employee_id"`
-	AllowanceTypeID   string          `json:"allowance_type_id"`
+	AllowanceTypeID   int             `json:"allowance_type_id"`
 	AllowanceTypeCode *string         `json:"allowance_type_code,omitempty"`
 	AllowanceTypeName *string         `json:"allowance_type_name,omitempty"`
 	IsTaxable         bool            `json:"is_taxable"`
@@ -270,11 +306,11 @@ type EmployeeAllowance struct {
 }
 
 type CommissionEligibilityRule struct {
-	ID              string          `json:"id"`
+	ID              int             `json:"id"`
 	Code            string          `json:"code"`
 	Name            string          `json:"name"`
 	RoleType        string          `json:"role_type"`
-	PositionID      *string         `json:"position_id"`
+	PositionID      *int            `json:"position_id"`
 	PositionName    *string         `json:"position_name,omitempty"`
 	MinTenureMonths int             `json:"min_tenure_months"`
 	MinTargetAmount decimal.Decimal `json:"min_target_amount"`
@@ -309,7 +345,7 @@ type DisciplinaryAction struct {
 }
 
 type TerminationReason struct {
-	ID             string    `json:"id"`
+	ID             int       `json:"id"`
 	Code           string    `json:"code"`
 	Name           string    `json:"name"`
 	ReasonCategory string    `json:"reason_category"`
@@ -321,7 +357,7 @@ type EmployeeTermination struct {
 	ID                  string          `json:"id"`
 	EmployeeID          string          `json:"employee_id"`
 	EmployeeName        *string         `json:"employee_name,omitempty"`
-	TerminationReasonID string          `json:"termination_reason_id"`
+	TerminationReasonID int             `json:"termination_reason_id"`
 	ReasonName          *string         `json:"reason_name,omitempty"`
 	ReasonCategory      *string         `json:"reason_category,omitempty"`
 	TerminationDate     string          `json:"termination_date"`
@@ -345,6 +381,9 @@ type EmployeeProfileBundle struct {
 	Medical       *MedicalPractitionerDetail `json:"medical_detail"`
 	Certifications []EmployeeCertification   `json:"certifications"`
 	Educations    []EmployeeEducation        `json:"educations"`
+	WorkExperiences []EmployeeWorkExperience `json:"work_experiences"`
+	EmployeeScheduleConfigs []EmployeeScheduleConfig `json:"employee_schedule_configs"`
+	PractitionerScheduleConfigs []PractitionerScheduleConfig `json:"practitioner_schedule_configs"`
 	ActiveSalary  *EmployeeSalary            `json:"active_salary"`
 	Salaries      []EmployeeSalary           `json:"salaries"`
 	Allowances    []EmployeeAllowance        `json:"allowances"`
@@ -373,10 +412,13 @@ type UpsertEmployeeRequest struct {
 	FullName         string  `json:"full_name"`
 	LegalName        *string `json:"legal_name"`
 	Nickname         *string `json:"nickname"`
+	Email            *string `json:"email"`
+	PhoneNumber      *string `json:"phone_number"`
 	BirthDate        *string `json:"birth_date"`
 	Gender           *string `json:"gender"`
 	MaritalStatus    *string `json:"marital_status"`
 	PhotoURL         *string `json:"photo_url"`
+	ImageURLPerson   *string `json:"image_url_person"`
 	EmploymentStatus string  `json:"employment_status"`
 	JoinedAt         *string `json:"joined_at"`
 	IsActive         *bool   `json:"is_active"`
@@ -434,8 +476,8 @@ type UpsertEmploymentTypeRequest struct {
 
 type UpsertAssignmentRequest struct {
 	OutletID      int     `json:"outlet_id"`
-	PositionID    string  `json:"position_id"`
-	JobLevelID    *string `json:"job_level_id"`
+	PositionID    int     `json:"position_id"`
+	JobLevelID    *int    `json:"job_level_id"`
 	IsPrimary     bool    `json:"is_primary"`
 	EffectiveFrom string  `json:"effective_from"`
 	EffectiveTo   *string `json:"effective_to"`
@@ -443,7 +485,7 @@ type UpsertAssignmentRequest struct {
 }
 
 type UpsertContractRequest struct {
-	EmploymentTypeID string  `json:"employment_type_id"`
+	EmploymentTypeID int     `json:"employment_type_id"`
 	ContractNumber   *string `json:"contract_number"`
 	StartDate        string  `json:"start_date"`
 	EndDate          *string `json:"end_date"`
@@ -491,10 +533,33 @@ type UpsertEducationRequest struct {
 	IsGraduated     *bool   `json:"is_graduated"`
 }
 
+type UpsertWorkExperienceRequest struct {
+	CompanyName string  `json:"company_name"`
+	Position    string  `json:"position"`
+	StartDate   string  `json:"start_date"`
+	EndDate     *string `json:"end_date"`
+	Description *string `json:"description"`
+}
+
+type UpsertEmployeeScheduleConfigRequest struct {
+	EmployeeID       string           `json:"employee_id"`
+	OutletID         int              `json:"outlet_id"`
+	WorkDaysPerWeek  int16            `json:"work_days_per_week"`
+	WorkDays         []int16          `json:"work_days"`
+	MaxWeeklyHours   *decimal.Decimal `json:"max_weekly_hours"`
+	DefaultStartTime *string          `json:"default_start_time"`
+	DefaultEndTime   *string          `json:"default_end_time"`
+	IsFlexibleShift  bool             `json:"is_flexible_shift"`
+	EffectiveFrom    string           `json:"effective_from"`
+	EffectiveTo      *string          `json:"effective_to"`
+	IsActive         *bool            `json:"is_active"`
+	Notes            *string          `json:"notes"`
+}
+
 type UpsertSalaryGradeRequest struct {
 	Code       string          `json:"code"`
-	PositionID *string         `json:"position_id"`
-	JobLevelID *string         `json:"job_level_id"`
+	PositionID *int            `json:"position_id"`
+	JobLevelID *int            `json:"job_level_id"`
 	MinSalary  decimal.Decimal `json:"min_salary"`
 	MaxSalary  decimal.Decimal `json:"max_salary"`
 	CurrencyID *int            `json:"currency_id"`
@@ -502,7 +567,7 @@ type UpsertSalaryGradeRequest struct {
 }
 
 type UpsertEmployeeSalaryRequest struct {
-	SalaryGradeID *string         `json:"salary_grade_id"`
+	SalaryGradeID *int            `json:"salary_grade_id"`
 	BasicSalary   decimal.Decimal `json:"basic_salary"`
 	CurrencyID    *int            `json:"currency_id"`
 	EffectiveFrom string          `json:"effective_from"`
@@ -519,7 +584,7 @@ type UpsertAllowanceTypeRequest struct {
 }
 
 type UpsertEmployeeAllowanceRequest struct {
-	AllowanceTypeID string          `json:"allowance_type_id"`
+	AllowanceTypeID int             `json:"allowance_type_id"`
 	Amount          decimal.Decimal `json:"amount"`
 	CurrencyID      *int            `json:"currency_id"`
 	EffectiveFrom   string          `json:"effective_from"`
@@ -531,7 +596,7 @@ type UpsertCommissionRuleRequest struct {
 	Code            string          `json:"code"`
 	Name            string          `json:"name"`
 	RoleType        string          `json:"role_type"`
-	PositionID      *string         `json:"position_id"`
+	PositionID      *int            `json:"position_id"`
 	MinTenureMonths int             `json:"min_tenure_months"`
 	MinTargetAmount decimal.Decimal `json:"min_target_amount"`
 	IsActive        *bool           `json:"is_active"`
@@ -561,7 +626,7 @@ type UpsertTerminationReasonRequest struct {
 }
 
 type UpsertTerminationRequest struct {
-	TerminationReasonID string          `json:"termination_reason_id"`
+	TerminationReasonID int             `json:"termination_reason_id"`
 	TerminationDate     string          `json:"termination_date"`
 	LastWorkingDate     string          `json:"last_working_date"`
 	SeveranceAmount     decimal.Decimal `json:"severance_amount"`
