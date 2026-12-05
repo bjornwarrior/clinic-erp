@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/hr/domain"
@@ -130,10 +129,14 @@ func (s *EmployeeService) CreateEmployee(ctx context.Context, req domain.UpsertE
 	if strings.TrimSpace(req.EmploymentStatus) == "" {
 		req.EmploymentStatus = "ACTIVE"
 	}
-	res, err := s.repo.CreateEmployee(ctx, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateEmployee(ctx, tx, req)
 	if err != nil { return nil, err }
 	eid := res.ID
-	if err := s.log(ctx, nil, "EMPLOYEE", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
@@ -142,10 +145,14 @@ func (s *EmployeeService) UpdateEmployee(ctx context.Context, id string, req dom
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_INPUT", "Nomor induk karyawan dan nama lengkap wajib diisi")
 	}
 	old, _ := s.repo.GetEmployeeByID(ctx, id)
-	res, err := s.repo.UpdateEmployee(ctx, id, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateEmployee(ctx, tx, id, req)
 	if err != nil { return nil, err }
 	eid := id
-	if err := s.log(ctx, nil, "EMPLOYEE", id, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE", id, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
@@ -154,12 +161,16 @@ func (s *EmployeeService) UpsertPersonalDetail(ctx context.Context, employeeID s
 		return nil, err
 	}
 	old, _ := s.repo.GetPersonalDetail(ctx, employeeID)
-	res, err := s.repo.UpsertPersonalDetail(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpsertPersonalDetail(ctx, tx, employeeID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
 	action := "UPDATED"
 	if old == nil { action = "CREATED" }
-	if err := s.log(ctx, nil, "EMPLOYEE_PERSONAL_DETAIL", employeeID, &eid, action, old, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE_PERSONAL_DETAIL", employeeID, &eid, action, old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
@@ -170,39 +181,53 @@ func (s *EmployeeService) CreateAddress(ctx context.Context, employeeID string, 
 	if req.AddressType == "" {
 		req.AddressType = "DOMICILE"
 	}
-	res, err := s.repo.CreateAddress(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateAddress(ctx, tx, employeeID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_ADDRESS", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE_ADDRESS", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
 func (s *EmployeeService) UpdateAddress(ctx context.Context, employeeID, addressID string, req domain.UpsertAddressRequest) (*domain.EmployeeAddress, error) {
 	if strings.TrimSpace(req.Address) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ADDRESS", "Alamat wajib diisi") }
 	if req.AddressType == "" { req.AddressType = "DOMICILE" }
-	res, err := s.repo.UpdateAddress(ctx, employeeID, addressID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateAddress(ctx, tx, employeeID, addressID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_ADDRESS", addressID, &eid, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE_ADDRESS", addressID, &eid, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
 func (s *EmployeeService) DeleteAddress(ctx context.Context, employeeID, addressID string) error {
-	err := s.repo.DeleteAddress(ctx, employeeID, addressID)
+	tx, err := s.repo.Begin(ctx)
 	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteAddress(ctx, tx, employeeID, addressID); err != nil { return err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_ADDRESS", addressID, &eid, "DELETED", nil, nil); err != nil { return err }
-	return nil
+	if err := s.log(ctx, tx, "EMPLOYEE_ADDRESS", addressID, &eid, "DELETED", nil, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) CreateFamily(ctx context.Context, employeeID string, req domain.UpsertFamilyRequest) (*domain.EmployeeFamily, error) {
 	if strings.TrimSpace(req.FullName) == "" || strings.TrimSpace(req.Relation) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_FAMILY", "Nama dan hubungan keluarga wajib diisi")
 	}
-	res, err := s.repo.CreateFamily(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateFamily(ctx, tx, employeeID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_FAMILY", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE_FAMILY", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
@@ -210,19 +235,25 @@ func (s *EmployeeService) UpdateFamily(ctx context.Context, employeeID, familyID
 	if strings.TrimSpace(req.FullName) == "" || strings.TrimSpace(req.Relation) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_FAMILY", "Nama dan hubungan keluarga wajib diisi")
 	}
-	res, err := s.repo.UpdateFamily(ctx, employeeID, familyID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateFamily(ctx, tx, employeeID, familyID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_FAMILY", familyID, &eid, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE_FAMILY", familyID, &eid, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
 }
 
 func (s *EmployeeService) DeleteFamily(ctx context.Context, employeeID, familyID string) error {
-	err := s.repo.DeleteFamily(ctx, employeeID, familyID)
+	tx, err := s.repo.Begin(ctx)
 	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteFamily(ctx, tx, employeeID, familyID); err != nil { return err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_FAMILY", familyID, &eid, "DELETED", nil, nil); err != nil { return err }
-	return nil
+	if err := s.log(ctx, tx, "EMPLOYEE_FAMILY", familyID, &eid, "DELETED", nil, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) ListJobPositions(ctx context.Context) ([]domain.JobPosition, error) {
@@ -236,15 +267,68 @@ func (s *EmployeeService) CreateJobPosition(ctx context.Context, req domain.Upse
 	if req.JobCategory == "" {
 		req.JobCategory = "OPERATIONAL"
 	}
-	return s.repo.CreateJobPosition(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateJobPosition(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "JOB_POSITION", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateJobPosition(ctx context.Context, id int, req domain.UpsertJobPositionRequest) (*domain.JobPosition, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_POSITION", "Kode dan nama posisi wajib diisi") }
-	res, err := s.repo.UpdateJobPosition(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "JOB_POSITION", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateJobPosition(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "JOB_POSITION", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
+
+func (s *EmployeeService) DeactivateJobPosition(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateJobPosition(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "JOB_POSITION", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
+func (s *EmployeeService) DeactivateJobLevel(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateJobLevel(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "JOB_LEVEL", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
+func (s *EmployeeService) DeactivateEmploymentType(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateEmploymentType(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "EMPLOYMENT_TYPE", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
+func (s *EmployeeService) DeactivateSalaryGrade(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateSalaryGrade(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "SALARY_GRADE", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
+func (s *EmployeeService) DeactivateAllowanceType(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateAllowanceType(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "ALLOWANCE_TYPE", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
+func (s *EmployeeService) DeactivateCommissionRule(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateCommissionRule(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "COMMISSION_ELIGIBILITY_RULE", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
+func (s *EmployeeService) DeactivateTerminationReason(ctx context.Context, id int) error {
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }; defer func(){ _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeactivateTerminationReason(ctx, tx, id); err != nil { return err }
+	if err := s.log(ctx, tx, "TERMINATION_REASON", fmt.Sprint(id), nil, "DEACTIVATED", nil, map[string]any{"id":id,"is_active":false}); err != nil { return err }
+	return tx.Commit(ctx)
+}
 func (s *EmployeeService) ListJobLevels(ctx context.Context) ([]domain.JobLevel, error) {
 	return s.repo.ListJobLevels(ctx)
 }
@@ -253,13 +337,23 @@ func (s *EmployeeService) CreateJobLevel(ctx context.Context, req domain.UpsertJ
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" || req.LevelOrder <= 0 {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_LEVEL", "Kode, nama, dan level_order (> 0) wajib diisi")
 	}
-	return s.repo.CreateJobLevel(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateJobLevel(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "JOB_LEVEL", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateJobLevel(ctx context.Context, id int, req domain.UpsertJobLevelRequest) (*domain.JobLevel, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" || req.LevelOrder <= 0 { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_LEVEL", "Kode, nama, dan level_order (> 0) wajib diisi") }
-	res, err := s.repo.UpdateJobLevel(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "JOB_LEVEL", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateJobLevel(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "JOB_LEVEL", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) ListEmploymentTypes(ctx context.Context) ([]domain.EmploymentType, error) {
@@ -270,13 +364,23 @@ func (s *EmployeeService) CreateEmploymentType(ctx context.Context, req domain.U
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMP_TYPE", "Kode dan nama ikatan kerja wajib diisi")
 	}
-	return s.repo.CreateEmploymentType(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateEmploymentType(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYMENT_TYPE", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateEmploymentType(ctx context.Context, id int, req domain.UpsertEmploymentTypeRequest) (*domain.EmploymentType, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMP_TYPE", "Kode dan nama ikatan kerja wajib diisi") }
-	res, err := s.repo.UpdateEmploymentType(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "EMPLOYMENT_TYPE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateEmploymentType(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYMENT_TYPE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) CreateAssignment(ctx context.Context, employeeID string, req domain.UpsertAssignmentRequest) (*domain.EmployeeAssignment, error) {
@@ -286,7 +390,45 @@ func (s *EmployeeService) CreateAssignment(ctx context.Context, employeeID strin
 	if req.EffectiveTo != nil && *req.EffectiveTo != "" && *req.EffectiveTo < req.EffectiveFrom {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_DATE_RANGE", "effective_to tidak boleh lebih awal dari effective_from")
 	}
-	return s.repo.CreateAssignment(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateAssignment(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_ASSIGNMENT", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) UpdateAssignment(ctx context.Context, employeeID, assignmentID string, req domain.UpsertAssignmentRequest) (*domain.EmployeeAssignment, error) {
+	if req.OutletID <= 0 || req.PositionID <= 0 || strings.TrimSpace(req.EffectiveFrom) == "" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ASSIGNMENT", "Outlet, posisi, dan tanggal mulai efektif wajib diisi")
+	}
+	if req.EffectiveTo != nil && *req.EffectiveTo != "" && *req.EffectiveTo < req.EffectiveFrom {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_DATE_RANGE", "effective_to tidak boleh lebih awal dari effective_from")
+	}
+	old, _ := s.repo.GetAssignmentByID(ctx, employeeID, assignmentID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateAssignment(ctx, tx, employeeID, assignmentID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_ASSIGNMENT", assignmentID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) DeleteAssignment(ctx context.Context, employeeID, assignmentID string) error {
+	old, _ := s.repo.GetAssignmentByID(ctx, employeeID, assignmentID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteAssignment(ctx, tx, employeeID, assignmentID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_ASSIGNMENT", assignmentID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) ListContracts(ctx context.Context, employeeID *string, expiringWithinDays *int) ([]domain.EmployeeContract, error) {
@@ -300,11 +442,45 @@ func (s *EmployeeService) CreateContract(ctx context.Context, employeeID string,
 	if req.EndDate != nil && *req.EndDate != "" && *req.EndDate < req.StartDate {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CONTRACT_DATES", "end_date kontrak tidak boleh lebih awal dari start_date")
 	}
-	res, err := s.repo.CreateContract(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateContract(ctx, tx, employeeID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
-	if err := s.log(ctx, nil, "EMPLOYEE_CONTRACT", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := s.log(ctx, tx, "EMPLOYEE_CONTRACT", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil
+}
+
+func (s *EmployeeService) UpdateContract(ctx context.Context, employeeID, contractID string, req domain.UpsertContractRequest) (*domain.EmployeeContract, error) {
+	if req.EmploymentTypeID <= 0 || strings.TrimSpace(req.StartDate) == "" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CONTRACT", "Jenis ikatan kerja dan start_date wajib diisi")
+	}
+	if req.EndDate != nil && *req.EndDate != "" && *req.EndDate < req.StartDate {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CONTRACT_DATES", "end_date kontrak tidak boleh lebih awal dari start_date")
+	}
+	old, _ := s.repo.GetContractByID(ctx, employeeID, contractID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateContract(ctx, tx, employeeID, contractID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_CONTRACT", contractID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) DeleteContract(ctx context.Context, employeeID, contractID string) error {
+	old, _ := s.repo.GetContractByID(ctx, employeeID, contractID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteContract(ctx, tx, employeeID, contractID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_CONTRACT", contractID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) ListSalaryGrades(ctx context.Context) ([]domain.SalaryGrade, error) {
@@ -315,13 +491,23 @@ func (s *EmployeeService) CreateSalaryGrade(ctx context.Context, req domain.Upse
 	if strings.TrimSpace(req.Code) == "" || req.MinSalary.LessThan(decimal.Zero) || req.MaxSalary.LessThan(req.MinSalary) {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SALARY_GRADE", "Kode grade dan rentang min/max gaji tidak valid")
 	}
-	return s.repo.CreateSalaryGrade(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateSalaryGrade(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "SALARY_GRADE", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateSalaryGrade(ctx context.Context, id int, req domain.UpsertSalaryGradeRequest) (*domain.SalaryGrade, error) {
 	if strings.TrimSpace(req.Code) == "" || req.MinSalary.LessThan(decimal.Zero) || req.MaxSalary.LessThan(req.MinSalary) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SALARY_GRADE", "Kode grade dan rentang min/max gaji tidak valid") }
-	res, err := s.repo.UpdateSalaryGrade(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "SALARY_GRADE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateSalaryGrade(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "SALARY_GRADE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) CreateEmployeeSalary(ctx context.Context, employeeID string, req domain.UpsertEmployeeSalaryRequest) (*domain.EmployeeSalary, error) {
@@ -340,12 +526,43 @@ func (s *EmployeeService) CreateEmployeeSalary(ctx context.Context, employeeID s
 		}
 	}
 
-	res, err := s.repo.CreateEmployeeSalary(ctx, employeeID, req)
-	if err != nil {
-		return nil, err
-	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateEmployeeSalary(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_SALARY", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
 	res.SoftWarning = softWarning
 	return res, nil
+}
+
+func (s *EmployeeService) UpdateEmployeeSalary(ctx context.Context, employeeID, salaryID string, req domain.UpsertEmployeeSalaryRequest) (*domain.EmployeeSalary, error) {
+	if req.BasicSalary.LessThan(decimal.Zero) || strings.TrimSpace(req.EffectiveFrom) == "" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SALARY", "Nominal gaji pokok dan tanggal efektif wajib diisi")
+	}
+	old, _ := s.repo.GetEmployeeSalaryByID(ctx, employeeID, salaryID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateEmployeeSalary(ctx, tx, employeeID, salaryID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_SALARY", salaryID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) DeleteEmployeeSalary(ctx context.Context, employeeID, salaryID string) error {
+	old, _ := s.repo.GetEmployeeSalaryByID(ctx, employeeID, salaryID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteEmployeeSalary(ctx, tx, employeeID, salaryID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_SALARY", salaryID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) ListAllowanceTypes(ctx context.Context) ([]domain.AllowanceType, error) {
@@ -359,21 +576,78 @@ func (s *EmployeeService) CreateAllowanceType(ctx context.Context, req domain.Up
 	if req.AllowanceCategory == "" {
 		req.AllowanceCategory = "FIXED"
 	}
-	return s.repo.CreateAllowanceType(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateAllowanceType(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "ALLOWANCE_TYPE", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateAllowanceType(ctx context.Context, id int, req domain.UpsertAllowanceTypeRequest) (*domain.AllowanceType, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ALLOWANCE_TYPE", "Kode dan nama tipe tunjangan wajib diisi") }
 	if req.AllowanceCategory == "" { req.AllowanceCategory = "OTHER" }
-	res, err := s.repo.UpdateAllowanceType(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "ALLOWANCE_TYPE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateAllowanceType(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "ALLOWANCE_TYPE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) CreateEmployeeAllowance(ctx context.Context, employeeID string, req domain.UpsertEmployeeAllowanceRequest) (*domain.EmployeeAllowance, error) {
 	if req.AllowanceTypeID <= 0 || req.Amount.LessThan(decimal.Zero) || strings.TrimSpace(req.EffectiveFrom) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ALLOWANCE", "Jenis tunjangan, nominal, dan tanggal efektif wajib diisi")
 	}
-	return s.repo.CreateEmployeeAllowance(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateEmployeeAllowance(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_ALLOWANCE", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) UpdateEmployeeAllowance(ctx context.Context, employeeID, allowanceID string, req domain.UpsertEmployeeAllowanceRequest) (*domain.EmployeeAllowance, error) {
+	if req.AllowanceTypeID <= 0 || req.Amount.LessThan(decimal.Zero) || strings.TrimSpace(req.EffectiveFrom) == "" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_ALLOWANCE", "Jenis tunjangan, nominal, dan tanggal efektif wajib diisi")
+	}
+	old, _ := s.repo.GetEmployeeAllowanceByID(ctx, employeeID, allowanceID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateEmployeeAllowance(ctx, tx, employeeID, allowanceID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_ALLOWANCE", allowanceID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) DeleteEmployeeAllowance(ctx context.Context, employeeID, allowanceID string) error {
+	old, _ := s.repo.GetEmployeeAllowanceByID(ctx, employeeID, allowanceID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteEmployeeAllowance(ctx, tx, employeeID, allowanceID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_ALLOWANCE", allowanceID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
+}
+
+func (s *EmployeeService) DeleteTermination(ctx context.Context, employeeID string) error {
+	old, _ := s.repo.GetTerminationByEmployee(ctx, employeeID)
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteTermination(ctx, tx, employeeID); err != nil { return err }
+	eid := employeeID
+	entityID := employeeID
+	if old != nil { entityID = old.ID }
+	if err := s.log(ctx, tx, "EMPLOYEE_TERMINATION", entityID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) ListCommissionRules(ctx context.Context) ([]domain.CommissionEligibilityRule, error) {
@@ -384,27 +658,99 @@ func (s *EmployeeService) CreateCommissionRule(ctx context.Context, req domain.U
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.RoleType) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "Kode, nama, dan role_type wajib diisi")
 	}
-	return s.repo.CreateCommissionRule(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateCommissionRule(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "COMMISSION_ELIGIBILITY_RULE", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateCommissionRule(ctx context.Context, id int, req domain.UpsertCommissionRuleRequest) (*domain.CommissionEligibilityRule, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "Kode dan nama aturan komisi wajib diisi") }
-	res, err := s.repo.UpdateCommissionRule(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "COMMISSION_ELIGIBILITY_RULE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateCommissionRule(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "COMMISSION_ELIGIBILITY_RULE", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) CreateAppraisal(ctx context.Context, employeeID string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
-	if strings.TrimSpace(req.AppraisalPeriod) == "" {
-		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_APPRAISAL", "Periode evaluasi KPI wajib diisi")
+	if strings.TrimSpace(req.AppraisalPeriod) == "" || req.Score == nil || req.Score.LessThan(decimal.Zero) || req.Score.GreaterThan(decimal.NewFromInt(100)) {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_APPRAISAL", "Periode appraisal dan skor 0-100 wajib diisi")
 	}
-	return s.repo.CreateAppraisal(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateAppraisal(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "PERFORMANCE_APPRAISAL", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) UpdateAppraisal(ctx context.Context, employeeID, appraisalID string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
+	if strings.TrimSpace(req.AppraisalPeriod) == "" || req.Score == nil || req.Score.LessThan(decimal.Zero) || req.Score.GreaterThan(decimal.NewFromInt(100)) {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_APPRAISAL", "Periode appraisal dan skor 0-100 wajib diisi")
+	}
+	old, _ := s.repo.GetAppraisalByID(ctx, employeeID, appraisalID)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateAppraisal(ctx, tx, employeeID, appraisalID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "PERFORMANCE_APPRAISAL", appraisalID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+func (s *EmployeeService) DeleteAppraisal(ctx context.Context, employeeID, appraisalID string) error {
+	old, _ := s.repo.GetAppraisalByID(ctx, employeeID, appraisalID)
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteAppraisal(ctx, tx, employeeID, appraisalID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "PERFORMANCE_APPRAISAL", appraisalID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) CreateDisciplinaryAction(ctx context.Context, employeeID string, req domain.CreateDisciplinaryRequest) (*domain.DisciplinaryAction, error) {
 	if strings.TrimSpace(req.ActionType) == "" || strings.TrimSpace(req.Reason) == "" || strings.TrimSpace(req.ActionDate) == "" {
-		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_DISCIPLINARY", "Jenis sanksi, alasan, dan tanggal tindakan wajib diisi")
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_DISCIPLINARY", "Jenis, alasan, dan tanggal tindakan wajib diisi")
 	}
-	return s.repo.CreateDisciplinaryAction(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateDisciplinaryAction(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "DISCIPLINARY_ACTION", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *EmployeeService) UpdateDisciplinaryAction(ctx context.Context, employeeID, actionID string, req domain.CreateDisciplinaryRequest) (*domain.DisciplinaryAction, error) {
+	if strings.TrimSpace(req.ActionType) == "" || strings.TrimSpace(req.Reason) == "" || strings.TrimSpace(req.ActionDate) == "" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_DISCIPLINARY", "Jenis, alasan, dan tanggal tindakan wajib diisi")
+	}
+	old, _ := s.repo.GetDisciplinaryActionByID(ctx, employeeID, actionID)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateDisciplinaryAction(ctx, tx, employeeID, actionID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "DISCIPLINARY_ACTION", actionID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+func (s *EmployeeService) DeleteDisciplinaryAction(ctx context.Context, employeeID, actionID string) error {
+	old, _ := s.repo.GetDisciplinaryActionByID(ctx, employeeID, actionID)
+	tx, err := s.repo.Begin(ctx); if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteDisciplinaryAction(ctx, tx, employeeID, actionID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "DISCIPLINARY_ACTION", actionID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *EmployeeService) ListTerminationReasons(ctx context.Context) ([]domain.TerminationReason, error) {
@@ -415,26 +761,38 @@ func (s *EmployeeService) CreateTerminationReason(ctx context.Context, req domai
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.ReasonCategory) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERM_REASON", "Kode, nama, dan kategori alasan wajib diisi")
 	}
-	return s.repo.CreateTerminationReason(ctx, req)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateTerminationReason(ctx, tx, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "TERMINATION_REASON", fmt.Sprint(res.ID), nil, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpdateTerminationReason(ctx context.Context, id int, req domain.UpsertTerminationReasonRequest) (*domain.TerminationReason, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERM_REASON", "Kode dan nama alasan terminasi wajib diisi") }
-	res, err := s.repo.UpdateTerminationReason(ctx, id, req); if err != nil { return nil, err }
-	if err := s.log(ctx, nil, "TERMINATION_REASON", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }; return res, nil
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateTerminationReason(ctx, tx, id, req); if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "TERMINATION_REASON", fmt.Sprint(id), nil, "UPDATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *EmployeeService) UpsertTermination(ctx context.Context, employeeID string, req domain.UpsertTerminationRequest) (*domain.EmployeeTermination, error) {
-	tDate, err1 := time.Parse("2006-01-02", req.TerminationDate)
-	lDate, err2 := time.Parse("2006-01-02", req.LastWorkingDate)
-	if err1 != nil || err2 != nil {
-		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERMINATION_DATES", "Format tanggal termination_date dan last_working_date harus YYYY-MM-DD")
+	if strings.TrimSpace(req.TerminationDate) == "" || strings.TrimSpace(req.LastWorkingDate) == "" || req.TerminationReasonID <= 0 {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERMINATION", "Alasan, tanggal terminasi, dan last working date wajib diisi")
 	}
-	if lDate.Before(tDate) {
-		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERMINATION_DATES", "last_working_date tidak boleh lebih awal dari termination_date")
-	}
-	if req.SeveranceAmount.LessThan(decimal.Zero) {
-		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SEVERANCE", "Nominal pesangon tidak boleh negatif")
-	}
-	return s.repo.UpsertTermination(ctx, employeeID, req)
+	old, _ := s.repo.GetTerminationByEmployee(ctx, employeeID)
+	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpsertTermination(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	action := "CREATED"
+	if old != nil { action = "UPDATED" }
+	if err := s.log(ctx, tx, "EMPLOYEE_TERMINATION", res.ID, &eid, action, old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,6 +21,12 @@ func NewEmployeeHandler(svc *service.EmployeeService) *EmployeeHandler {
 	return &EmployeeHandler{svc: svc}
 }
 
+
+func parsePositiveIntParam(c echo.Context, name string) (int, error) {
+	v, err := strconv.Atoi(strings.TrimSpace(c.Param(name)))
+	if err != nil || v <= 0 { return 0, fmt.Errorf("invalid int") }
+	return v, nil
+}
 func (h *EmployeeHandler) ListEmployees(c echo.Context) error {
 	page, _ := strconv.Atoi(c.QueryParam("page"))
 	limit, _ := strconv.Atoi(c.QueryParam("limit"))
@@ -282,6 +289,63 @@ func (h *EmployeeHandler) CreateAssignment(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "Penugasan cabang karyawan berhasil disimpan", item)
 }
 
+func (h *EmployeeHandler) UpdateAssignment(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	assignmentID, err := parseUUIDParam(c, "assignmentId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID assignment harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertAssignmentRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON penugasan tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateAssignment(service.WithActor(c.Request().Context(), actorFrom(c)), id, assignmentID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Penugasan cabang karyawan berhasil diperbarui", item)
+}
+
+func (h *EmployeeHandler) DeleteAssignment(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	assignmentID, err := parseUUIDParam(c, "assignmentId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID assignment harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteAssignment(service.WithActor(c.Request().Context(), actorFrom(c)), id, assignmentID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Penugasan cabang karyawan berhasil dihapus", nil)
+}
+
+
+func (h *EmployeeHandler) DeactivateJobPosition(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID posisi harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateJobPosition(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Posisi berhasil dinonaktifkan", nil)
+}
+func (h *EmployeeHandler) DeactivateJobLevel(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID level harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateJobLevel(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Level jabatan berhasil dinonaktifkan", nil)
+}
+func (h *EmployeeHandler) DeactivateEmploymentType(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID jenis ikatan kerja harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateEmploymentType(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Jenis ikatan kerja berhasil dinonaktifkan", nil)
+}
+func (h *EmployeeHandler) DeactivateSalaryGrade(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID grade gaji harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateSalaryGrade(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Grade gaji berhasil dinonaktifkan", nil)
+}
+func (h *EmployeeHandler) DeactivateAllowanceType(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID tipe tunjangan harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateAllowanceType(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Tipe tunjangan berhasil dinonaktifkan", nil)
+}
+func (h *EmployeeHandler) DeactivateCommissionRule(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID aturan komisi harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateCommissionRule(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Aturan komisi berhasil dinonaktifkan", nil)
+}
+func (h *EmployeeHandler) DeactivateTerminationReason(c echo.Context) error {
+	id, err := parsePositiveIntParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID alasan terminasi harus bilangan bulat positif", "INVALID_ID") }
+	if err := h.svc.DeactivateTerminationReason(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Alasan terminasi berhasil dinonaktifkan", nil)
+}
 func (h *EmployeeHandler) ListContracts(c echo.Context) error {
 	empID, err := parseOptionalUUIDQuery(c, "employee_id")
 	if err != nil {
@@ -312,6 +376,27 @@ func (h *EmployeeHandler) CreateContract(c echo.Context) error {
 		return handleError(c, err)
 	}
 	return response.JSON(c, http.StatusCreated, "Kontrak kerja berhasil disimpan", item)
+}
+
+func (h *EmployeeHandler) UpdateContract(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	contractID, err := parseUUIDParam(c, "contractId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID kontrak harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertContractRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON kontrak tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateContract(service.WithActor(c.Request().Context(), actorFrom(c)), id, contractID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Kontrak kerja berhasil diperbarui", item)
+}
+
+func (h *EmployeeHandler) DeleteContract(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	contractID, err := parseUUIDParam(c, "contractId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID kontrak harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteContract(service.WithActor(c.Request().Context(), actorFrom(c)), id, contractID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Kontrak kerja berhasil dihapus", nil)
 }
 
 func (h *EmployeeHandler) ListSalaryGrades(c echo.Context) error {
@@ -350,6 +435,27 @@ func (h *EmployeeHandler) CreateEmployeeSalary(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "Gaji pokok karyawan berhasil ditetapkan", item)
 }
 
+func (h *EmployeeHandler) UpdateEmployeeSalary(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	salaryID, err := parseUUIDParam(c, "salaryId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID gaji harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertEmployeeSalaryRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON gaji pokok tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateEmployeeSalary(service.WithActor(c.Request().Context(), actorFrom(c)), id, salaryID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Gaji pokok karyawan berhasil diperbarui", item)
+}
+
+func (h *EmployeeHandler) DeleteEmployeeSalary(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	salaryID, err := parseUUIDParam(c, "salaryId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID gaji harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteEmployeeSalary(service.WithActor(c.Request().Context(), actorFrom(c)), id, salaryID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Gaji pokok karyawan berhasil dihapus", nil)
+}
+
 func (h *EmployeeHandler) ListAllowanceTypes(c echo.Context) error {
 	items, err := h.svc.ListAllowanceTypes(c.Request().Context())
 	if err != nil {
@@ -386,6 +492,27 @@ func (h *EmployeeHandler) CreateEmployeeAllowance(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "Tunjangan karyawan berhasil ditambahkan", item)
 }
 
+func (h *EmployeeHandler) UpdateEmployeeAllowance(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	allowanceID, err := parseUUIDParam(c, "allowanceId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID tunjangan harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertEmployeeAllowanceRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON tunjangan karyawan tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateEmployeeAllowance(service.WithActor(c.Request().Context(), actorFrom(c)), id, allowanceID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Tunjangan karyawan berhasil diperbarui", item)
+}
+
+func (h *EmployeeHandler) DeleteEmployeeAllowance(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	allowanceID, err := parseUUIDParam(c, "allowanceId")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID tunjangan harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteEmployeeAllowance(service.WithActor(c.Request().Context(), actorFrom(c)), id, allowanceID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Tunjangan karyawan berhasil dihapus", nil)
+}
+
 func (h *EmployeeHandler) ListCommissionRules(c echo.Context) error {
 	items, err := h.svc.ListCommissionRules(c.Request().Context())
 	if err != nil {
@@ -415,13 +542,29 @@ func (h *EmployeeHandler) CreateAppraisal(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON evaluasi KPI tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateAppraisal(c.Request().Context(), id, req)
+	item, err := h.svc.CreateAppraisal(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
 	return response.JSON(c, http.StatusCreated, "Evaluasi kinerja KPI berhasil disimpan", item)
 }
 
+
+func (h *EmployeeHandler) UpdateAppraisal(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	appraisalID, err := parseUUIDParam(c, "appraisalId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID appraisal harus UUID valid", "INVALID_UUID") }
+	var req domain.CreateAppraisalRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON appraisal tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateAppraisal(service.WithActor(c.Request().Context(), actorFrom(c)), id, appraisalID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Data appraisal berhasil diperbarui", item)
+}
+func (h *EmployeeHandler) DeleteAppraisal(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	appraisalID, err := parseUUIDParam(c, "appraisalId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID appraisal harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteAppraisal(service.WithActor(c.Request().Context(), actorFrom(c)), id, appraisalID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Data appraisal berhasil dihapus", nil)
+}
 func (h *EmployeeHandler) CreateDisciplinaryAction(c echo.Context) error {
 	id, err := parseUUIDParam(c, "id")
 	if err != nil {
@@ -431,7 +574,7 @@ func (h *EmployeeHandler) CreateDisciplinaryAction(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON sanksi disiplin tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateDisciplinaryAction(c.Request().Context(), id, req)
+	item, err := h.svc.CreateDisciplinaryAction(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -446,6 +589,22 @@ func (h *EmployeeHandler) ListTerminationReasons(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "Daftar alasan berhenti berhasil dimuat", items)
 }
 
+
+func (h *EmployeeHandler) UpdateDisciplinaryAction(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	actionID, err := parseUUIDParam(c, "actionId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID tindakan disipliner harus UUID valid", "INVALID_UUID") }
+	var req domain.CreateDisciplinaryRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON tindakan disipliner tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateDisciplinaryAction(service.WithActor(c.Request().Context(), actorFrom(c)), id, actionID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Tindakan disipliner berhasil diperbarui", item)
+}
+func (h *EmployeeHandler) DeleteDisciplinaryAction(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	actionID, err := parseUUIDParam(c, "actionId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID tindakan disipliner harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteDisciplinaryAction(service.WithActor(c.Request().Context(), actorFrom(c)), id, actionID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Tindakan disipliner berhasil dihapus", nil)
+}
 func (h *EmployeeHandler) CreateTerminationReason(c echo.Context) error {
 	var req domain.UpsertTerminationReasonRequest
 	if err := c.Bind(&req); err != nil {
@@ -467,7 +626,7 @@ func (h *EmployeeHandler) UpsertTermination(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON offboarding tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.UpsertTermination(c.Request().Context(), id, req)
+	item, err := h.svc.UpsertTermination(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -491,6 +650,12 @@ func (h *EmployeeHandler) UpdateEmploymentType(c echo.Context) error {
 	var req domain.UpsertEmploymentTypeRequest; if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON ikatan kerja tidak valid", "INVALID_JSON") }
 	res, err := h.svc.UpdateEmploymentType(service.WithActor(c.Request().Context(), actorFrom(c)), id, req); if err != nil { return handleError(c, err) }
 	return response.JSON(c, http.StatusOK, "Ikatan kerja berhasil diperbarui", res)
+}
+
+func (h *EmployeeHandler) DeleteTermination(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteTermination(service.WithActor(c.Request().Context(), actorFrom(c)), id); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Data terminasi berhasil dihapus", nil)
 }
 func (h *EmployeeHandler) UpdateTerminationReason(c echo.Context) error {
 	id, err := strconv.Atoi(c.Param("id")); if err != nil || id <= 0 { return response.Error(c, http.StatusBadRequest, "ID alasan terminasi tidak valid", "INVALID_ID") }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"context"
 	"strings"
 	"time"
@@ -13,10 +14,18 @@ type MedicalService struct {
 	repo      *repository.MedicalRepository
 	empRepo   *repository.EmployeeRepository
 	schedRepo *repository.ScheduleRepository
+	audit     *AuditService
 }
 
 func NewMedicalService(repo *repository.MedicalRepository, empRepo *repository.EmployeeRepository, schedRepo *repository.ScheduleRepository) *MedicalService {
 	return &MedicalService{repo: repo, empRepo: empRepo, schedRepo: schedRepo}
+}
+
+func (s *MedicalService) WithAudit(a *AuditService) *MedicalService { s.audit = a; return s }
+
+func (s *MedicalService) log(ctx context.Context, tx DBTX, entityType, entityID string, employeeID *string, action string, oldVal, newVal any) error {
+	if s.audit == nil { return fmt.Errorf("audit service is not configured") }
+	return s.audit.Log(ctx, tx, entityType, entityID, employeeID, action, ActorFromContext(ctx), oldVal, newVal, nil)
 }
 
 // ValidateSTRSIP enforces UU Kesehatan No. 17/2023 rules:
@@ -87,7 +96,31 @@ func (s *MedicalService) UpsertMedicalDetail(ctx context.Context, employeeID str
 	if err := ValidateSTRSIP(req.STRExpiryDate, req.SIPExpiryDate); err != nil {
 		return nil, err
 	}
-	return s.repo.UpsertMedicalDetail(ctx, employeeID, req)
+	old, _ := s.repo.GetMedicalDetailByEmployee(ctx, employeeID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpsertMedicalDetail(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	action := "CREATED"
+	if old != nil { action = "UPDATED" }
+	if err := s.log(ctx, tx, "MEDICAL_PRACTITIONER_DETAIL", res.ID, &eid, action, old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *MedicalService) DeleteMedicalDetail(ctx context.Context, employeeID string) error {
+	old, _ := s.repo.GetMedicalDetailByEmployee(ctx, employeeID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteMedicalDetail(ctx, tx, employeeID); err != nil { return err }
+	eid := employeeID
+	entityID := employeeID
+	if old != nil { entityID = old.ID }
+	if err := s.log(ctx, tx, "MEDICAL_PRACTITIONER_DETAIL", entityID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *MedicalService) ListScheduleConfigs(ctx context.Context, employeeID *string, outletID *int) ([]domain.PractitionerScheduleConfig, error) {
@@ -98,25 +131,116 @@ func (s *MedicalService) CreateScheduleConfig(ctx context.Context, req domain.Up
 	if strings.TrimSpace(req.EmployeeID) == "" || req.OutletID <= 0 || req.MaxDailySlots <= 0 {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SCHEDULE_CFG", "employee_id, outlet_id, dan max_daily_slots (> 0) wajib diisi")
 	}
-	return s.repo.CreateScheduleConfig(ctx, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateScheduleConfig(ctx, tx, req)
+	if err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+
+func (s *MedicalService) UpdateScheduleConfig(ctx context.Context, id string, req domain.UpsertScheduleConfigRequest) (*domain.PractitionerScheduleConfig, error) {
+	if strings.TrimSpace(req.EmployeeID) == "" || req.OutletID <= 0 || req.MaxDailySlots <= 0 {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SCHEDULE_CFG", "employee_id, outlet_id, dan max_daily_slots (> 0) wajib diisi")
+	}
+	old, _ := s.repo.GetScheduleConfigByID(ctx, id)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateScheduleConfig(ctx, tx, id, req)
+	if err != nil { return nil, err }
+	if err := s.log(ctx, tx, "PRACTITIONER_SCHEDULE_CONFIG", id, &res.EmployeeID, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
 }
 
 func (s *MedicalService) DeleteScheduleConfig(ctx context.Context, id string) error {
-	return s.repo.DeleteScheduleConfig(ctx, id)
+	old, _ := s.repo.GetScheduleConfigByID(ctx, id)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteScheduleConfig(ctx, tx, id); err != nil { return err }
+	var empID *string
+	if old != nil { empID = &old.EmployeeID }
+	if err := s.log(ctx, tx, "PRACTITIONER_SCHEDULE_CONFIG", id, empID, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *MedicalService) CreateCertification(ctx context.Context, employeeID string, req domain.UpsertCertificationRequest) (*domain.EmployeeCertification, error) {
 	if strings.TrimSpace(req.CertificateName) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CERT", "Nama sertifikat wajib diisi")
 	}
-	return s.repo.CreateCertification(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateCertification(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_CERTIFICATION", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+func (s *MedicalService) UpdateCertification(ctx context.Context, employeeID, certID string, req domain.UpsertCertificationRequest) (*domain.EmployeeCertification, error) {
+	if strings.TrimSpace(req.CertificateName) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CERT", "Nama sertifikat wajib diisi") }
+	old, _ := s.repo.GetCertificationByID(ctx, employeeID, certID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateCertification(ctx, tx, employeeID, certID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_CERTIFICATION", certID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+func (s *MedicalService) DeleteCertification(ctx context.Context, employeeID, certID string) error {
+	old, _ := s.repo.GetCertificationByID(ctx, employeeID, certID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteCertification(ctx, tx, employeeID, certID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_CERTIFICATION", certID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *MedicalService) CreateEducation(ctx context.Context, employeeID string, req domain.UpsertEducationRequest) (*domain.EmployeeEducation, error) {
 	if strings.TrimSpace(req.InstitutionName) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EDU", "Nama institusi pendidikan wajib diisi")
 	}
-	return s.repo.CreateEducation(ctx, employeeID, req)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.CreateEducation(ctx, tx, employeeID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_EDUCATION", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+func (s *MedicalService) UpdateEducation(ctx context.Context, employeeID, eduID string, req domain.UpsertEducationRequest) (*domain.EmployeeEducation, error) {
+	if strings.TrimSpace(req.InstitutionName) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EDU", "Nama institusi pendidikan wajib diisi") }
+	old, _ := s.repo.GetEducationByID(ctx, employeeID, eduID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	res, err := s.repo.UpdateEducation(ctx, tx, employeeID, eduID, req)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_EDUCATION", eduID, &eid, "UPDATED", old, res); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return res, nil
+}
+func (s *MedicalService) DeleteEducation(ctx context.Context, employeeID, eduID string) error {
+	old, _ := s.repo.GetEducationByID(ctx, employeeID, eduID)
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.DeleteEducation(ctx, tx, employeeID, eduID); err != nil { return err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_EDUCATION", eduID, &eid, "DELETED", old, nil); err != nil { return err }
+	return tx.Commit(ctx)
 }
 
 func (s *MedicalService) CheckPractitionerEligibility(ctx context.Context, employeeID, targetDateStr string, outletID *int) (*domain.PractitionerEligibilityResult, error) {

@@ -92,6 +92,16 @@ func (h *MedicalHandler) CreateScheduleConfig(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "Aturan kuota praktik berhasil disimpan", item)
 }
 
+func (h *MedicalHandler) UpdateScheduleConfig(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID konfigurasi jadwal harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertScheduleConfigRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON konfigurasi jadwal tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateScheduleConfig(c.Request().Context(), id, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Konfigurasi kuota praktik berhasil diperbarui", item)
+}
+
 func (h *MedicalHandler) DeleteScheduleConfig(c echo.Context) error {
 	cfgID, err := parseUUIDParam(c, "configId")
 	if err != nil {
@@ -133,4 +143,42 @@ func (h *MedicalHandler) CreateEducation(c echo.Context) error {
 		return handleError(c, err)
 	}
 	return response.JSON(c, http.StatusCreated, "Riwayat pendidikan berhasil ditambahkan", item)
+}
+
+func (h *MedicalHandler) DeleteMedicalDetail(c echo.Context) error {
+	empID, err := parseUUIDParam(c, "id")
+	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteMedicalDetail(c.Request().Context(), empID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Data medis praktisi berhasil dihapus", nil)
+}
+
+func (h *MedicalHandler) UpdateCertification(c echo.Context) error {
+	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	certID, err := parseUUIDParam(c, "certId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID sertifikasi harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertCertificationRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON sertifikasi tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateCertification(c.Request().Context(), empID, certID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Sertifikasi berhasil diperbarui", item)
+}
+func (h *MedicalHandler) DeleteCertification(c echo.Context) error {
+	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	certID, err := parseUUIDParam(c, "certId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID sertifikasi harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteCertification(c.Request().Context(), empID, certID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Sertifikasi berhasil dihapus", nil)
+}
+func (h *MedicalHandler) UpdateEducation(c echo.Context) error {
+	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	eduID, err := parseUUIDParam(c, "eduId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID pendidikan harus UUID valid", "INVALID_UUID") }
+	var req domain.UpsertEducationRequest
+	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON pendidikan tidak valid", "INVALID_JSON") }
+	item, err := h.svc.UpdateEducation(c.Request().Context(), empID, eduID, req)
+	if err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Pendidikan berhasil diperbarui", item)
+}
+func (h *MedicalHandler) DeleteEducation(c echo.Context) error {
+	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
+	eduID, err := parseUUIDParam(c, "eduId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID pendidikan harus UUID valid", "INVALID_UUID") }
+	if err := h.svc.DeleteEducation(c.Request().Context(), empID, eduID); err != nil { return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Pendidikan berhasil dihapus", nil)
 }
