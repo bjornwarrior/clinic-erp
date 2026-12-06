@@ -34,6 +34,19 @@ var allowedEmployeeSort = map[string]string{
 	"created_at":        "e.created_at",
 }
 
+
+func (r *EmployeeRepository) UpdateEmployeePhoto(ctx context.Context, exec DBTX, employeeID string, photoType string, url string) (*domain.Employee, error) {
+	if exec == nil { exec = r.db }
+	col := "photo_url"
+	if photoType == "formal" { col = "image_url_person" }
+	q := fmt.Sprintf(`UPDATE hr.employees SET %s=$2, updated_at=NOW() WHERE id=$1::uuid RETURNING id::text`, col)
+	var id string
+	if err := exec.QueryRow(ctx, q, employeeID, url).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "EMPLOYEE_NOT_FOUND", "Karyawan tidak ditemukan") }
+		return nil, err
+	}
+	return r.GetEmployeeByID(ctx, employeeID)
+}
 func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmployeeFilter) ([]domain.Employee, response.PaginationMeta, error) {
 	page := f.Page
 	if page < 1 {
@@ -332,52 +345,31 @@ func (r *EmployeeRepository) ListAddresses(ctx context.Context, employeeID strin
 
 func (r *EmployeeRepository) CreateAddress(ctx context.Context, exec DBTX, employeeID string, req domain.UpsertAddressRequest) (*domain.EmployeeAddress, error) {
 	if exec == nil { exec = r.db }
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	if req.IsPrimary {
-		if _, err := tx.Exec(ctx, `UPDATE hr.employee_addresses SET is_primary = false, updated_at = NOW() WHERE employee_id = $1::uuid AND is_primary = true`, employeeID); err != nil {
+		if _, err := exec.Exec(ctx, `UPDATE hr.employee_addresses SET is_primary = false, updated_at = NOW() WHERE employee_id = $1::uuid AND is_primary = true`, employeeID); err != nil {
 			return nil, err
 		}
 	}
-
-	var id string
-	err = tx.QueryRow(ctx, `
+	var a domain.EmployeeAddress
+	err := exec.QueryRow(ctx, `
 		INSERT INTO hr.employee_addresses (employee_id, address_type, region_id, address, postal_code, is_primary)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6)
-		RETURNING id::text
-	`, employeeID, req.AddressType, req.RegionID, strings.TrimSpace(req.Address), nullableStr(req.PostalCode), req.IsPrimary).Scan(&id)
+		RETURNING id::text, employee_id::text, address_type, region_id, address, postal_code, is_primary, created_at, updated_at
+	`, employeeID, req.AddressType, req.RegionID, strings.TrimSpace(req.Address), nullableStr(req.PostalCode), req.IsPrimary).
+		Scan(&a.ID, &a.EmployeeID, &a.AddressType, &a.RegionID, &a.Address, &a.PostalCode, &a.IsPrimary, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("create address: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	list, err := r.ListAddresses(ctx, employeeID)
-	if err != nil {
-		return nil, err
-	}
-	for _, a := range list {
-		if a.ID == id {
-			return &a, nil
-		}
-	}
-	return nil, nil
+	return &a, nil
 }
 
 func (r *EmployeeRepository) UpdateAddress(ctx context.Context, exec DBTX, employeeID, addressID string, req domain.UpsertAddressRequest) (*domain.EmployeeAddress, error) {
 	if exec == nil { exec = r.db }
-	tx, err := r.db.Begin(ctx)
-	if err != nil { return nil, err }
-	defer func() { _ = tx.Rollback(ctx) }()
 	if req.IsPrimary {
-		if _, err := tx.Exec(ctx, `UPDATE hr.employee_addresses SET is_primary=false, updated_at=NOW() WHERE employee_id=$1::uuid AND is_primary=true AND id <> $2::uuid`, employeeID, addressID); err != nil { return nil, err }
+		if _, err := exec.Exec(ctx, `UPDATE hr.employee_addresses SET is_primary=false, updated_at=NOW() WHERE employee_id=$1::uuid AND is_primary=true AND id <> $2::uuid`, employeeID, addressID); err != nil { return nil, err }
 	}
 	var a domain.EmployeeAddress
-	err = tx.QueryRow(ctx, `
+	err := exec.QueryRow(ctx, `
 		UPDATE hr.employee_addresses
 		SET address_type=$3, region_id=$4, address=$5, postal_code=$6, is_primary=$7, updated_at=NOW()
 		WHERE id=$1::uuid AND employee_id=$2::uuid
@@ -388,7 +380,6 @@ func (r *EmployeeRepository) UpdateAddress(ctx context.Context, exec DBTX, emplo
 		if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "ADDRESS_NOT_FOUND", "Alamat tidak ditemukan") }
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return &a, nil
 }
 
@@ -407,7 +398,7 @@ func (r *EmployeeRepository) DeleteAddress(ctx context.Context, exec DBTX, emplo
 // Families (PTKP Dependents)
 func (r *EmployeeRepository) ListFamilies(ctx context.Context, employeeID string) ([]domain.EmployeeFamily, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT id::text, employee_id::text, relation, full_name, birth_date::text, nik, is_tax_dependent, created_at, updated_at
+		SELECT id::text, employee_id::text, relation, full_name, birth_date::text, nik, phone, is_tax_dependent, is_emergency_contact, created_at, updated_at
 		FROM hr.employee_families
 		WHERE employee_id = $1::uuid
 		ORDER BY created_at ASC
@@ -419,7 +410,7 @@ func (r *EmployeeRepository) ListFamilies(ctx context.Context, employeeID string
 	out := make([]domain.EmployeeFamily, 0)
 	for rows.Next() {
 		var f domain.EmployeeFamily
-		if err := rows.Scan(&f.ID, &f.EmployeeID, &f.Relation, &f.FullName, &f.BirthDate, &f.NIK, &f.IsTaxDependent, &f.CreatedAt, &f.UpdatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &f.EmployeeID, &f.Relation, &f.FullName, &f.BirthDate, &f.NIK, &f.Phone, &f.IsTaxDependent, &f.IsEmergencyContact, &f.CreatedAt, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -430,12 +421,12 @@ func (r *EmployeeRepository) ListFamilies(ctx context.Context, employeeID string
 func (r *EmployeeRepository) CreateFamily(ctx context.Context, exec DBTX, employeeID string, req domain.UpsertFamilyRequest) (*domain.EmployeeFamily, error) {
 	if exec == nil { exec = r.db }
 	var f domain.EmployeeFamily
-	err := r.db.QueryRow(ctx, `
-		INSERT INTO hr.employee_families (employee_id, relation, full_name, birth_date, nik, is_tax_dependent)
-		VALUES ($1::uuid, $2, $3, $4::date, $5, $6)
-		RETURNING id::text, employee_id::text, relation, full_name, birth_date::text, nik, is_tax_dependent, created_at, updated_at
-	`, employeeID, req.Relation, strings.TrimSpace(req.FullName), nullableStr(req.BirthDate), nullableStr(req.NIK), req.IsTaxDependent).Scan(
-		&f.ID, &f.EmployeeID, &f.Relation, &f.FullName, &f.BirthDate, &f.NIK, &f.IsTaxDependent, &f.CreatedAt, &f.UpdatedAt,
+	err := exec.QueryRow(ctx, `
+		INSERT INTO hr.employee_families (employee_id, relation, full_name, birth_date, nik, phone, is_tax_dependent, is_emergency_contact)
+		VALUES ($1::uuid, $2, $3, $4::date, $5, $6, $7, $8)
+		RETURNING id::text, employee_id::text, relation, full_name, birth_date::text, nik, phone, is_tax_dependent, is_emergency_contact, created_at, updated_at
+	`, employeeID, req.Relation, strings.TrimSpace(req.FullName), nullableStr(req.BirthDate), nullableStr(req.NIK), nullableStr(req.Phone), req.IsTaxDependent, req.IsEmergencyContact).Scan(
+		&f.ID, &f.EmployeeID, &f.Relation, &f.FullName, &f.BirthDate, &f.NIK, &f.Phone, &f.IsTaxDependent, &f.IsEmergencyContact, &f.CreatedAt, &f.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create family member: %w", err)
@@ -446,13 +437,13 @@ func (r *EmployeeRepository) CreateFamily(ctx context.Context, exec DBTX, employ
 func (r *EmployeeRepository) UpdateFamily(ctx context.Context, exec DBTX, employeeID, familyID string, req domain.UpsertFamilyRequest) (*domain.EmployeeFamily, error) {
 	if exec == nil { exec = r.db }
 	var f domain.EmployeeFamily
-	err := r.db.QueryRow(ctx, `
+	err := exec.QueryRow(ctx, `
 		UPDATE hr.employee_families
-		SET relation=$3, full_name=$4, birth_date=$5::date, nik=$6, is_tax_dependent=$7, updated_at=NOW()
+		SET relation=$3, full_name=$4, birth_date=$5::date, nik=$6, phone=$7, is_tax_dependent=$8, is_emergency_contact=$9, updated_at=NOW()
 		WHERE id=$1::uuid AND employee_id=$2::uuid
-		RETURNING id::text, employee_id::text, relation, full_name, birth_date::text, nik, is_tax_dependent, created_at, updated_at
-	`, familyID, employeeID, req.Relation, strings.TrimSpace(req.FullName), nullableStr(req.BirthDate), nullableStr(req.NIK), req.IsTaxDependent).
-		Scan(&f.ID,&f.EmployeeID,&f.Relation,&f.FullName,&f.BirthDate,&f.NIK,&f.IsTaxDependent,&f.CreatedAt,&f.UpdatedAt)
+		RETURNING id::text, employee_id::text, relation, full_name, birth_date::text, nik, phone, is_tax_dependent, is_emergency_contact, created_at, updated_at
+	`, familyID, employeeID, req.Relation, strings.TrimSpace(req.FullName), nullableStr(req.BirthDate), nullableStr(req.NIK), nullableStr(req.Phone), req.IsTaxDependent, req.IsEmergencyContact).
+		Scan(&f.ID,&f.EmployeeID,&f.Relation,&f.FullName,&f.BirthDate,&f.NIK,&f.Phone,&f.IsTaxDependent,&f.IsEmergencyContact,&f.CreatedAt,&f.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "FAMILY_NOT_FOUND", "Data keluarga tidak ditemukan") }
 		return nil, err
@@ -1125,7 +1116,7 @@ func (r *EmployeeRepository) CreateAllowanceType(ctx context.Context, exec DBTX,
 
 func (r *EmployeeRepository) ListEmployeeAllowances(ctx context.Context, employeeID string) ([]domain.EmployeeAllowance, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT ea.id::text, ea.employee_id::text, ea.allowance_type_id::text, at.code, at.name, at.is_taxable,
+		SELECT ea.id::text, ea.employee_id::text, ea.allowance_type_id, at.code, at.name, at.is_taxable,
 			   ea.amount, ea.currency_id, ea.effective_from::text, ea.effective_to::text, ea.is_active, ea.created_at, ea.updated_at
 		FROM hr.employee_allowances ea
 		JOIN hr.allowance_types at ON at.id = ea.allowance_type_id

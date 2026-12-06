@@ -118,6 +118,9 @@ func main() {
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 
+	// Static files for HR uploads (avatars, documents). Served read-only.
+	e.Static("/uploads", "uploads")
+
 	go func() {
 		if err := e.Start(":" + cfg.AppPort); err != nil && err != http.ErrServerClosed {
 			slog.Error("server berhenti mendadak", "error", err)

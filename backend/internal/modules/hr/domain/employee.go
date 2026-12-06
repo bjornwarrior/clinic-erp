@@ -66,15 +66,17 @@ type EmployeeAddress struct {
 }
 
 type EmployeeFamily struct {
-	ID             string    `json:"id"`
-	EmployeeID     string    `json:"employee_id"`
-	Relation       string    `json:"relation"`
-	FullName       string    `json:"full_name"`
-	BirthDate      *string   `json:"birth_date"`
-	NIK            *string   `json:"nik"`
-	IsTaxDependent bool      `json:"is_tax_dependent"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	EmployeeID         string    `json:"employee_id"`
+	Relation           string    `json:"relation"`
+	FullName           string    `json:"full_name"`
+	BirthDate          *string   `json:"birth_date"`
+	NIK                *string   `json:"nik"`
+	Phone              *string   `json:"phone"`
+	IsTaxDependent     bool      `json:"is_tax_dependent"`
+	IsEmergencyContact bool      `json:"is_emergency_contact"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type JobPosition struct {
@@ -207,10 +209,11 @@ type EmployeeWorkExperience struct {
 	ID          string    `json:"id"`
 	EmployeeID  string    `json:"employee_id"`
 	CompanyName string    `json:"company_name"`
-	Position    string    `json:"position"`
+	Position    string    `json:"position_title"`
 	StartDate   string    `json:"start_date"`
 	EndDate     *string   `json:"end_date"`
-	Description *string   `json:"description"`
+	Description *string   `json:"notes,omitempty"`
+	IsCurrent   bool      `json:"is_current"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -445,11 +448,13 @@ type UpsertAddressRequest struct {
 }
 
 type UpsertFamilyRequest struct {
-	Relation       string  `json:"relation"`
-	FullName       string  `json:"full_name"`
-	BirthDate      *string `json:"birth_date"`
-	NIK            *string `json:"nik"`
-	IsTaxDependent bool    `json:"is_tax_dependent"`
+	Relation           string  `json:"relation"`
+	FullName           string  `json:"full_name"`
+	BirthDate          *string `json:"birth_date"`
+	NIK                *string `json:"nik"`
+	Phone              *string `json:"phone"`
+	IsTaxDependent     bool    `json:"is_tax_dependent"`
+	IsEmergencyContact bool    `json:"is_emergency_contact"`
 }
 
 type UpsertJobPositionRequest struct {
@@ -535,10 +540,11 @@ type UpsertEducationRequest struct {
 
 type UpsertWorkExperienceRequest struct {
 	CompanyName string  `json:"company_name"`
-	Position    string  `json:"position"`
+	Position    string  `json:"position_title"`
 	StartDate   string  `json:"start_date"`
 	EndDate     *string `json:"end_date"`
-	Description *string `json:"description"`
+	Description *string `json:"notes"`
+	IsCurrent   bool    `json:"is_current"`
 }
 
 type UpsertEmployeeScheduleConfigRequest struct {

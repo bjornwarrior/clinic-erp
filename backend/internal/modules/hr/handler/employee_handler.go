@@ -2,9 +2,13 @@ package handler
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/hr/domain"
@@ -27,6 +31,63 @@ func parsePositiveIntParam(c echo.Context, name string) (int, error) {
 	if err != nil || v <= 0 { return 0, fmt.Errorf("invalid int") }
 	return v, nil
 }
+
+func (h *EmployeeHandler) UploadEmployeePhoto(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	photoType := strings.ToLower(strings.TrimSpace(c.FormValue("photo_type")))
+	if photoType == "" { photoType = "avatar" }
+	if photoType != "avatar" && photoType != "formal" {
+		return response.Error(c, http.StatusBadRequest, "photo_type harus avatar atau formal", "INVALID_PHOTO_TYPE")
+	}
+	file, err := c.FormFile("file")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "File foto wajib diunggah (field: file)", "INVALID_FILE")
+	}
+	if file.Size > 5*1024*1024 {
+		return response.Error(c, http.StatusBadRequest, "Ukuran foto maksimal 5MB", "FILE_TOO_LARGE")
+	}
+	src, err := file.Open()
+	if err != nil { return response.Error(c, http.StatusBadRequest, "Gagal membaca file foto", "INVALID_FILE") }
+	defer src.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(src, head)
+	head = head[:n]
+	contentType := http.DetectContentType(head)
+	ext := ""
+	switch contentType {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/png":
+		ext = ".png"
+	case "image/webp":
+		ext = ".webp"
+	default:
+		// allow by extension fallback for webp sometimes octet
+		lower := strings.ToLower(filepath.Ext(file.Filename))
+		if lower == ".webp" { ext = ".webp"; contentType = "image/webp" } else if lower == ".jpg" || lower == ".jpeg" { ext = ".jpg"; contentType = "image/jpeg" } else if lower == ".png" { ext = ".png"; contentType = "image/png" }
+	}
+	if ext == "" || (contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/webp") {
+		return response.Error(c, http.StatusBadRequest, "Format foto harus JPG, PNG, atau WEBP", "INVALID_FILE_TYPE")
+	}
+	// reset reader
+	if _, err := src.Seek(0, 0); err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal memproses file foto", "FILE_READ_ERROR") }
+	dir := filepath.Join("uploads", "hr", "employees")
+	if err := os.MkdirAll(dir, 0o755); err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal menyiapkan folder upload", "UPLOAD_DIR_ERROR") }
+	name := fmt.Sprintf("%s_%s_%d%s", id, photoType, time.Now().UnixNano(), ext)
+	dstPath := filepath.Join(dir, name)
+	dst, err := os.Create(dstPath)
+	if err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal menyimpan file foto", "UPLOAD_SAVE_ERROR") }
+	defer dst.Close()
+	if _, err := io.Copy(dst, src); err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal menyimpan file foto", "UPLOAD_SAVE_ERROR") }
+	url := "/uploads/hr/employees/" + name
+	updated, err := h.svc.UploadEmployeePhoto(service.WithActor(c.Request().Context(), actorFrom(c)), id, photoType, url)
+	if err != nil { _ = os.Remove(dstPath); return handleError(c, err) }
+	return response.JSON(c, http.StatusOK, "Foto karyawan berhasil diunggah", map[string]any{"photo_type": photoType, "url": url, "employee": updated})
+}
+
 func (h *EmployeeHandler) ListEmployees(c echo.Context) error {
 	page, _ := strconv.Atoi(c.QueryParam("page"))
 	limit, _ := strconv.Atoi(c.QueryParam("limit"))
@@ -88,7 +149,7 @@ func (h *EmployeeHandler) CreateEmployee(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON karyawan tidak valid", "INVALID_JSON")
 	}
-	emp, err := h.svc.CreateEmployee(c.Request().Context(), req)
+	emp, err := h.svc.CreateEmployee(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -104,7 +165,7 @@ func (h *EmployeeHandler) UpdateEmployee(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON update karyawan tidak valid", "INVALID_JSON")
 	}
-	emp, err := h.svc.UpdateEmployee(c.Request().Context(), id, req)
+	emp, err := h.svc.UpdateEmployee(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -120,7 +181,7 @@ func (h *EmployeeHandler) UpsertPersonalDetail(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON PII tidak valid", "INVALID_JSON")
 	}
-	detail, err := h.svc.UpsertPersonalDetail(c.Request().Context(), id, req)
+	detail, err := h.svc.UpsertPersonalDetail(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -136,7 +197,7 @@ func (h *EmployeeHandler) CreateAddress(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON alamat tidak valid", "INVALID_JSON")
 	}
-	addr, err := h.svc.CreateAddress(c.Request().Context(), id, req)
+	addr, err := h.svc.CreateAddress(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -164,7 +225,7 @@ func (h *EmployeeHandler) DeleteAddress(c echo.Context) error {
 	if err != nil {
 		return response.Error(c, http.StatusBadRequest, "ID alamat harus UUID valid", "INVALID_UUID")
 	}
-	if err := h.svc.DeleteAddress(c.Request().Context(), empID, addrID); err != nil {
+	if err := h.svc.DeleteAddress(service.WithActor(c.Request().Context(), actorFrom(c)), empID, addrID); err != nil {
 		return handleError(c, err)
 	}
 	return response.JSON(c, http.StatusOK, "Alamat karyawan berhasil dihapus", nil)
@@ -179,7 +240,7 @@ func (h *EmployeeHandler) CreateFamily(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON keluarga tidak valid", "INVALID_JSON")
 	}
-	fam, err := h.svc.CreateFamily(c.Request().Context(), id, req)
+	fam, err := h.svc.CreateFamily(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -207,7 +268,7 @@ func (h *EmployeeHandler) DeleteFamily(c echo.Context) error {
 	if err != nil {
 		return response.Error(c, http.StatusBadRequest, "ID anggota keluarga harus UUID valid", "INVALID_UUID")
 	}
-	if err := h.svc.DeleteFamily(c.Request().Context(), empID, famID); err != nil {
+	if err := h.svc.DeleteFamily(service.WithActor(c.Request().Context(), actorFrom(c)), empID, famID); err != nil {
 		return handleError(c, err)
 	}
 	return response.JSON(c, http.StatusOK, "Data keluarga berhasil dihapus", nil)
@@ -226,7 +287,7 @@ func (h *EmployeeHandler) CreateJobPosition(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON posisi tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateJobPosition(c.Request().Context(), req)
+	item, err := h.svc.CreateJobPosition(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -246,7 +307,7 @@ func (h *EmployeeHandler) CreateJobLevel(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON level tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateJobLevel(c.Request().Context(), req)
+	item, err := h.svc.CreateJobLevel(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -266,7 +327,7 @@ func (h *EmployeeHandler) CreateEmploymentType(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON ikatan kerja tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateEmploymentType(c.Request().Context(), req)
+	item, err := h.svc.CreateEmploymentType(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -282,7 +343,7 @@ func (h *EmployeeHandler) CreateAssignment(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON penugasan tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateAssignment(c.Request().Context(), id, req)
+	item, err := h.svc.CreateAssignment(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -371,7 +432,7 @@ func (h *EmployeeHandler) CreateContract(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON kontrak tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateContract(c.Request().Context(), id, req)
+	item, err := h.svc.CreateContract(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -412,7 +473,7 @@ func (h *EmployeeHandler) CreateSalaryGrade(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON grade gaji tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateSalaryGrade(c.Request().Context(), req)
+	item, err := h.svc.CreateSalaryGrade(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -428,7 +489,7 @@ func (h *EmployeeHandler) CreateEmployeeSalary(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON gaji pokok tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateEmployeeSalary(c.Request().Context(), id, req)
+	item, err := h.svc.CreateEmployeeSalary(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -469,7 +530,7 @@ func (h *EmployeeHandler) CreateAllowanceType(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON jenis tunjangan tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateAllowanceType(c.Request().Context(), req)
+	item, err := h.svc.CreateAllowanceType(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -485,7 +546,7 @@ func (h *EmployeeHandler) CreateEmployeeAllowance(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON tunjangan karyawan tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateEmployeeAllowance(c.Request().Context(), id, req)
+	item, err := h.svc.CreateEmployeeAllowance(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -526,7 +587,7 @@ func (h *EmployeeHandler) CreateCommissionRule(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON aturan komisi tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateCommissionRule(c.Request().Context(), req)
+	item, err := h.svc.CreateCommissionRule(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -610,7 +671,7 @@ func (h *EmployeeHandler) CreateTerminationReason(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.Error(c, http.StatusBadRequest, "Format JSON alasan berhenti tidak valid", "INVALID_JSON")
 	}
-	item, err := h.svc.CreateTerminationReason(c.Request().Context(), req)
+	item, err := h.svc.CreateTerminationReason(service.WithActor(c.Request().Context(), actorFrom(c)), req)
 	if err != nil {
 		return handleError(c, err)
 	}

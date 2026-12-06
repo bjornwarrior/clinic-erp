@@ -50,6 +50,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	hrG.POST("/employees", empH.CreateEmployee, mw.RequirePermission("hr:employee:create"))
 	hrG.GET("/employees/:id", empH.GetEmployeeProfile, mw.RequirePermission("hr:employee:read"))
 	hrG.PUT("/employees/:id", empH.UpdateEmployee, mw.RequirePermission("hr:employee:update"))
+	hrG.POST("/employees/:id/photo", empH.UploadEmployeePhoto, mw.RequirePermission("hr:employee:update"))
 
 	hrG.PUT("/employees/:id/personal-details", empH.UpsertPersonalDetail, mw.RequirePermission("hr:pii:update"))
 	hrG.POST("/employees/:id/addresses", empH.CreateAddress, mw.RequirePermission("hr:employee:update"))
@@ -124,8 +125,6 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	hrG.PUT("/employees/:id/certifications/:certId", medH.UpdateCertification, mw.RequirePermission("hr:medical:update"))
 	hrG.DELETE("/employees/:id/certifications/:certId", medH.DeleteCertification, mw.RequirePermission("hr:medical:update"))
 	hrG.POST("/employees/:id/educations", medH.CreateEducation, mw.RequirePermission("hr:employee:update"))
-	hrG.PUT("/employees/:id/educations/:eduId", medH.UpdateEducation, mw.RequirePermission("hr:employee:update"))
-	hrG.DELETE("/employees/:id/educations/:eduId", medH.DeleteEducation, mw.RequirePermission("hr:employee:update"))
 	hrG.PUT("/employees/:id/educations/:eduId", medH.UpdateEducation, mw.RequirePermission("hr:employee:update"))
 	hrG.DELETE("/employees/:id/educations/:eduId", medH.DeleteEducation, mw.RequirePermission("hr:employee:update"))
 

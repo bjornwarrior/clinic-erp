@@ -11,3 +11,10 @@ erp-api
 *.out
 coverage.txt
 tmp/
+
+# Local uploads (runtime files)
+uploads/*
+!uploads/.gitkeep
+!uploads/hr/
+!uploads/hr/employees/
+!uploads/hr/employees/.gitkeep

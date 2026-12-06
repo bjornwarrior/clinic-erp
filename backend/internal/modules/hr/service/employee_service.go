@@ -26,6 +26,7 @@ func (s *EmployeeService) WithExtras(workRepo *repository.WorkExperienceReposito
 	s.workRepo = workRepo; s.empSchedRepo = empSchedRepo; return s
 }
 
+func boolOrDefault(v *bool, def bool) bool { if v==nil { return def }; return *v }
 func _unused(){} //
 func (s *EmployeeService) log(ctx context.Context, tx DBTX, entityType, entityID string, employeeID *string, action string, oldVal, newVal any) error {
 	if s.audit == nil {
@@ -117,6 +118,24 @@ func ComputeRecommendedPTKP(maritalStatus string, families []domain.EmployeeFami
 		return fmt.Sprintf("K/%d", dependents)
 	}
 	return fmt.Sprintf("TK/%d", dependents)
+}
+
+
+func (s *EmployeeService) UploadEmployeePhoto(ctx context.Context, employeeID string, photoType string, url string) (*domain.Employee, error) {
+	if photoType != "avatar" && photoType != "formal" {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_PHOTO_TYPE", "photo_type harus avatar atau formal")
+	}
+	old, err := s.repo.GetEmployeeByID(ctx, employeeID)
+	if err != nil { return nil, err }
+	tx, err := s.repo.Begin(ctx)
+	if err != nil { return nil, err }
+	defer func() { _ = tx.Rollback(ctx) }()
+	updated, err := s.repo.UpdateEmployeePhoto(ctx, tx, employeeID, photoType, url)
+	if err != nil { return nil, err }
+	eid := employeeID
+	if err := s.log(ctx, tx, "EMPLOYEE_PHOTO", employeeID, &eid, "UPDATED", map[string]any{"photo_url": old.PhotoURL, "image_url_person": old.ImageURLPerson, "photo_type": photoType}, map[string]any{"photo_url": updated.PhotoURL, "image_url_person": updated.ImageURLPerson, "photo_type": photoType, "url": url}); err != nil { return nil, err }
+	if err := tx.Commit(ctx); err != nil { return nil, err }
+	return updated, nil
 }
 
 func (s *EmployeeService) CreateEmployee(ctx context.Context, req domain.UpsertEmployeeRequest) (*domain.Employee, error) {
@@ -526,12 +545,22 @@ func (s *EmployeeService) CreateEmployeeSalary(ctx context.Context, employeeID s
 		}
 	}
 
+	prevActive := []domain.EmployeeSalary{}
+	if boolOrDefault(req.IsActive, true) {
+		if rows, err := s.repo.ListEmployeeSalaries(ctx, employeeID); err == nil {
+			for _, r := range rows { if r.IsActive { prevActive = append(prevActive, r) } }
+		}
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := s.repo.CreateEmployeeSalary(ctx, tx, employeeID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
+	for _, old := range prevActive {
+		oldCopy := old
+		if err := s.log(ctx, tx, "EMPLOYEE_SALARY", oldCopy.ID, &eid, "DEACTIVATED", oldCopy, map[string]any{"id": oldCopy.ID, "is_active": false, "deactivated_by_new_salary": res.ID}); err != nil { return nil, err }
+	}
 	if err := s.log(ctx, tx, "EMPLOYEE_SALARY", res.ID, &eid, "CREATED", nil, res); err != nil { return nil, err }
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	res.SoftWarning = softWarning
@@ -543,12 +572,22 @@ func (s *EmployeeService) UpdateEmployeeSalary(ctx context.Context, employeeID, 
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SALARY", "Nominal gaji pokok dan tanggal efektif wajib diisi")
 	}
 	old, _ := s.repo.GetEmployeeSalaryByID(ctx, employeeID, salaryID)
+	prevActive := []domain.EmployeeSalary{}
+	if boolOrDefault(req.IsActive, true) {
+		if rows, err := s.repo.ListEmployeeSalaries(ctx, employeeID); err == nil {
+			for _, r := range rows { if r.IsActive && r.ID != salaryID { prevActive = append(prevActive, r) } }
+		}
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := s.repo.UpdateEmployeeSalary(ctx, tx, employeeID, salaryID, req)
 	if err != nil { return nil, err }
 	eid := employeeID
+	for _, oa := range prevActive {
+		oldCopy := oa
+		if err := s.log(ctx, tx, "EMPLOYEE_SALARY", oldCopy.ID, &eid, "DEACTIVATED", oldCopy, map[string]any{"id": oldCopy.ID, "is_active": false, "deactivated_by_new_salary": res.ID}); err != nil { return nil, err }
+	}
 	if err := s.log(ctx, tx, "EMPLOYEE_SALARY", salaryID, &eid, "UPDATED", old, res); err != nil { return nil, err }
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return res, nil

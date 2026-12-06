@@ -172,6 +172,9 @@ func (s *MedicalService) CreateCertification(ctx context.Context, employeeID str
 	if strings.TrimSpace(req.CertificateName) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CERT", "Nama sertifikat wajib diisi")
 	}
+	if req.IssuedAt != nil && req.ExpiryDate != nil && strings.TrimSpace(*req.IssuedAt) != "" && strings.TrimSpace(*req.ExpiryDate) != "" && strings.TrimSpace(*req.ExpiryDate) < strings.TrimSpace(*req.IssuedAt) {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CERT_DATE", "Tanggal kedaluwarsa tidak boleh sebelum tanggal terbit")
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -184,6 +187,9 @@ func (s *MedicalService) CreateCertification(ctx context.Context, employeeID str
 }
 func (s *MedicalService) UpdateCertification(ctx context.Context, employeeID, certID string, req domain.UpsertCertificationRequest) (*domain.EmployeeCertification, error) {
 	if strings.TrimSpace(req.CertificateName) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CERT", "Nama sertifikat wajib diisi") }
+	if req.IssuedAt != nil && req.ExpiryDate != nil && strings.TrimSpace(*req.IssuedAt) != "" && strings.TrimSpace(*req.ExpiryDate) != "" && strings.TrimSpace(*req.ExpiryDate) < strings.TrimSpace(*req.IssuedAt) {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_CERT_DATE", "Tanggal kedaluwarsa tidak boleh sebelum tanggal terbit")
+	}
 	old, _ := s.repo.GetCertificationByID(ctx, employeeID, certID)
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
@@ -210,6 +216,9 @@ func (s *MedicalService) CreateEducation(ctx context.Context, employeeID string,
 	if strings.TrimSpace(req.InstitutionName) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EDU", "Nama institusi pendidikan wajib diisi")
 	}
+	if req.StartYear != nil && req.EndYear != nil && *req.EndYear < *req.StartYear {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EDU_YEAR", "Tahun selesai tidak boleh sebelum tahun mulai")
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -222,6 +231,9 @@ func (s *MedicalService) CreateEducation(ctx context.Context, employeeID string,
 }
 func (s *MedicalService) UpdateEducation(ctx context.Context, employeeID, eduID string, req domain.UpsertEducationRequest) (*domain.EmployeeEducation, error) {
 	if strings.TrimSpace(req.InstitutionName) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EDU", "Nama institusi pendidikan wajib diisi") }
+	if req.StartYear != nil && req.EndYear != nil && *req.EndYear < *req.StartYear {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EDU_YEAR", "Tahun selesai tidak boleh sebelum tahun mulai")
+	}
 	old, _ := s.repo.GetEducationByID(ctx, employeeID, eduID)
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }

@@ -24,6 +24,9 @@ func (s *WorkExperienceService) Create(ctx context.Context, employeeID string, r
 	if strings.TrimSpace(req.CompanyName) == "" || strings.TrimSpace(req.Position) == "" || strings.TrimSpace(req.StartDate) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_WORK_EXPERIENCE", "Perusahaan, posisi, dan tanggal mulai wajib diisi")
 	}
+	if req.EndDate != nil && strings.TrimSpace(*req.EndDate) != "" && strings.TrimSpace(*req.EndDate) < strings.TrimSpace(req.StartDate) {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_WORK_EXPERIENCE_DATE", "Tanggal selesai tidak boleh sebelum tanggal mulai")
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -36,6 +39,9 @@ func (s *WorkExperienceService) Create(ctx context.Context, employeeID string, r
 func (s *WorkExperienceService) Update(ctx context.Context, employeeID, id string, req domain.UpsertWorkExperienceRequest, actor AuditActor) (*domain.EmployeeWorkExperience, error) {
 	if strings.TrimSpace(req.CompanyName) == "" || strings.TrimSpace(req.Position) == "" || strings.TrimSpace(req.StartDate) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_WORK_EXPERIENCE", "Perusahaan, posisi, dan tanggal mulai wajib diisi")
+	}
+	if req.EndDate != nil && strings.TrimSpace(*req.EndDate) != "" && strings.TrimSpace(*req.EndDate) < strings.TrimSpace(req.StartDate) {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_WORK_EXPERIENCE_DATE", "Tanggal selesai tidak boleh sebelum tanggal mulai")
 	}
 	old, _ := s.repo.GetByID(ctx, employeeID, id)
 	tx, err := s.repo.Begin(ctx)
