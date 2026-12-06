@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  Database,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -143,6 +144,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         { to: '/hr/medical-compliance', label: 'Medical Compliance (STR/SIP)', icon: Stethoscope, permission: 'hr:medical:read' },
         { to: '/hr/roster-attendance', label: 'Roster & Kehadiran', icon: CalendarRange, permission: 'attendance:schedule:read' },
         { to: '/hr/leave-overtime', label: 'Cuti & Lembur', icon: Clock3, permission: 'attendance:clock:read' },
+        { to: '/hr/master', label: 'Master Data HR', icon: Database, permission: 'hr:organization:read' },
       ],
     },
     ...(masterSubGroups.length > 0

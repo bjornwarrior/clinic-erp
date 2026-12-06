@@ -16,7 +16,7 @@ import {
   TreatmentListPage,
   TreatmentWorkspace,
 } from './modules/catalog'
-import { EmployeeDirectoryPage, LeaveAndOvertimePage, MedicalCompliancePage, RosterAndAttendancePage } from './modules/hr'
+import { EmployeeDirectoryPage, LeaveAndOvertimePage, MasterHRPage, MedicalCompliancePage, RosterAndAttendancePage } from './modules/hr'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
@@ -128,6 +128,17 @@ export function App() {
                   <ProtectedRoute permission="attendance:clock:read">
                     <DashboardLayout>
                       <LeaveAndOvertimePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/hr/master"
+                element={
+                  <ProtectedRoute permission="hr:organization:read">
+                    <DashboardLayout>
+                      <MasterHRPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

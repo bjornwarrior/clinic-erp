@@ -57,6 +57,13 @@ export const hrApi = {
     const res = await apiClient.put<ApiEnvelope<Employee>>(`/hr/employees/${id}`, payload)
     return res.data.data
   },
+  uploadPhoto: async (id: string, photoType: 'avatar' | 'formal', file: File) => {
+    const fd = new FormData()
+    fd.append('photo_type', photoType)
+    fd.append('file', file)
+    const res = await apiClient.post<ApiEnvelope<{ photo_type: string; url: string; employee: Employee }>>(`/hr/employees/${id}/photo`, fd)
+    return res.data.data
+  },
   upsertPersonalDetail: async (id: string, payload: Partial<EmployeePersonalDetail>) => {
     const res = await apiClient.put<ApiEnvelope<EmployeePersonalDetail>>(`/hr/employees/${id}/personal-details`, payload)
     return res.data.data
@@ -114,18 +121,32 @@ export const hrApi = {
   // Masters
   listJobPositions: async () => (await apiClient.get<ApiEnvelope<JobPosition[]>>('/hr/job-positions')).data.data,
   createJobPosition: async (payload: Partial<JobPosition>) => (await apiClient.post<ApiEnvelope<JobPosition>>('/hr/job-positions', payload)).data.data,
+  updateJobPosition: async (id: number, payload: Partial<JobPosition>) => (await apiClient.put<ApiEnvelope<JobPosition>>(`/hr/job-positions/${id}`, payload)).data.data,
+  deactivateJobPosition: async (id: number) => { await apiClient.delete(`/hr/job-positions/${id}`) },
   listJobLevels: async () => (await apiClient.get<ApiEnvelope<JobLevel[]>>('/hr/job-levels')).data.data,
   createJobLevel: async (payload: Partial<JobLevel>) => (await apiClient.post<ApiEnvelope<JobLevel>>('/hr/job-levels', payload)).data.data,
+  updateJobLevel: async (id: number, payload: Partial<JobLevel>) => (await apiClient.put<ApiEnvelope<JobLevel>>(`/hr/job-levels/${id}`, payload)).data.data,
+  deactivateJobLevel: async (id: number) => { await apiClient.delete(`/hr/job-levels/${id}`) },
   listEmploymentTypes: async () => (await apiClient.get<ApiEnvelope<EmploymentType[]>>('/hr/employment-types')).data.data,
   createEmploymentType: async (payload: Partial<EmploymentType>) => (await apiClient.post<ApiEnvelope<EmploymentType>>('/hr/employment-types', payload)).data.data,
+  updateEmploymentType: async (id: number, payload: Partial<EmploymentType>) => (await apiClient.put<ApiEnvelope<EmploymentType>>(`/hr/employment-types/${id}`, payload)).data.data,
+  deactivateEmploymentType: async (id: number) => { await apiClient.delete(`/hr/employment-types/${id}`) },
   listTerminationReasons: async () => (await apiClient.get<ApiEnvelope<TerminationReason[]>>('/hr/termination-reasons')).data.data,
   createTerminationReason: async (payload: Partial<TerminationReason>) => (await apiClient.post<ApiEnvelope<TerminationReason>>('/hr/termination-reasons', payload)).data.data,
+  updateTerminationReason: async (id: number, payload: Partial<TerminationReason>) => (await apiClient.put<ApiEnvelope<TerminationReason>>(`/hr/termination-reasons/${id}`, payload)).data.data,
+  deactivateTerminationReason: async (id: number) => { await apiClient.delete(`/hr/termination-reasons/${id}`) },
   listSalaryGrades: async () => (await apiClient.get<ApiEnvelope<SalaryGrade[]>>('/hr/salary-grades')).data.data,
   createSalaryGrade: async (payload: Record<string, unknown>) => (await apiClient.post<ApiEnvelope<SalaryGrade>>('/hr/salary-grades', payload)).data.data,
+  updateSalaryGrade: async (id: number, payload: Record<string, unknown>) => (await apiClient.put<ApiEnvelope<SalaryGrade>>(`/hr/salary-grades/${id}`, payload)).data.data,
+  deactivateSalaryGrade: async (id: number) => { await apiClient.delete(`/hr/salary-grades/${id}`) },
   listAllowanceTypes: async () => (await apiClient.get<ApiEnvelope<AllowanceType[]>>('/hr/allowance-types')).data.data,
   createAllowanceType: async (payload: Partial<AllowanceType>) => (await apiClient.post<ApiEnvelope<AllowanceType>>('/hr/allowance-types', payload)).data.data,
+  updateAllowanceType: async (id: number, payload: Partial<AllowanceType>) => (await apiClient.put<ApiEnvelope<AllowanceType>>(`/hr/allowance-types/${id}`, payload)).data.data,
+  deactivateAllowanceType: async (id: number) => { await apiClient.delete(`/hr/allowance-types/${id}`) },
   listCommissionRules: async () => (await apiClient.get<ApiEnvelope<CommissionEligibilityRule[]>>('/hr/commission-rules')).data.data,
   createCommissionRule: async (payload: Record<string, unknown>) => (await apiClient.post<ApiEnvelope<CommissionEligibilityRule>>('/hr/commission-rules', payload)).data.data,
+  updateCommissionRule: async (id: number, payload: Record<string, unknown>) => (await apiClient.put<ApiEnvelope<CommissionEligibilityRule>>(`/hr/commission-rules/${id}`, payload)).data.data,
+  deactivateCommissionRule: async (id: number) => { await apiClient.delete(`/hr/commission-rules/${id}`) },
 
   // Medical
   listMedicalPractitioners: async () => (await apiClient.get<ApiEnvelope<MedicalPractitionerDetail[]>>('/hr/medical-practitioners')).data.data,

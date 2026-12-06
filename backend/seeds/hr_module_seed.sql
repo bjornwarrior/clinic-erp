@@ -1,5 +1,5 @@
 -- HR module seed (idempotent). Safe to run multiple times.
--- Compatible with current HR schema (UUID master IDs, UUID core IDs). Upserts by natural keys/codes/fixed UUIDs.
+-- Compatible with HR schema (INT master/lookup IDs, UUID core/transaction IDs). Upserts by natural keys/codes/fixed UUIDs.
 BEGIN;
 
 -- Ensure baseline master lookups exist (idempotent by code)
@@ -66,12 +66,12 @@ DECLARE
   v_company_id INT;
   v_outlet1 INT;
   v_outlet2 INT;
-  v_pos_doc UUID; v_pos_nrs UUID; v_pos_thr UUID; v_pos_csh UUID; v_pos_bc UUID;
-  v_lvl_jr UUID; v_lvl_sr UUID; v_lvl_lead UUID;
-  v_emp_pkwtt UUID; v_emp_pkwt UUID; v_emp_prob UUID;
-  v_reason_resign UUID; v_reason_end UUID;
-  v_alw_makan UUID; v_alw_transport UUID;
-  v_grade_doc UUID; v_grade_nrs UUID;
+  v_pos_doc INT; v_pos_nrs INT; v_pos_thr INT; v_pos_csh INT; v_pos_bc INT;
+  v_lvl_jr INT; v_lvl_sr INT; v_lvl_lead INT;
+  v_emp_pkwtt INT; v_emp_pkwt INT; v_emp_prob INT;
+  v_reason_resign INT; v_reason_end INT;
+  v_alw_makan INT; v_alw_transport INT;
+  v_grade_doc INT; v_grade_nrs INT;
 BEGIN
   SELECT id INTO v_company_id FROM master.companies ORDER BY id LIMIT 1;
   IF v_company_id IS NULL THEN v_company_id := 1; END IF;
@@ -193,6 +193,11 @@ BEGIN
   VALUES ('a1b2c3d4-6666-4666-8666-666666666666','11111111-1111-1111-1111-111111111111','Universitas Indonesia','S.Ked','Kedokteran',2006,2012,true)
   ON CONFLICT (id) DO UPDATE SET institution_name=EXCLUDED.institution_name,degree=EXCLUDED.degree,major=EXCLUDED.major,start_year=EXCLUDED.start_year,end_year=EXCLUDED.end_year,is_graduated=EXCLUDED.is_graduated;
 
+  -- keep one active salary per employee (partial unique index uk_emp_salaries_active)
+  UPDATE hr.employee_salaries SET is_active=false, updated_at=NOW()
+  WHERE employee_id IN ('11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222','33333333-3333-3333-3333-333333333333')
+    AND id NOT IN ('a1b2c3d4-7777-4777-8777-777777777771','a1b2c3d4-7777-4777-8777-777777777772','a1b2c3d4-7777-4777-8777-777777777773')
+    AND is_active=true;
   INSERT INTO hr.employee_salaries (id, employee_id, salary_grade_id, basic_salary, currency_id, effective_from, effective_to, is_active)
   VALUES
     ('a1b2c3d4-7777-4777-8777-777777777771','11111111-1111-1111-1111-111111111111',v_grade_doc,20000000,NULL,'2024-01-01',NULL,true),

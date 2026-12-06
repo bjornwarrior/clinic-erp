@@ -69,9 +69,9 @@ func TestHRIntegration_RollbackSafeScenarios(t *testing.T) {
 	outlet1 := mustQueryVal[int](t, ctx, tx, `SELECT id FROM master.outlets ORDER BY id LIMIT 1`)
 	outlet2 := outlet1
 	_ = tx.QueryRow(ctx, `SELECT id FROM master.outlets ORDER BY id OFFSET 1 LIMIT 1`).Scan(&outlet2)
-	posID := mustQueryVal[string](t, ctx, tx, `SELECT id::text FROM hr.job_positions WHERE is_active=true ORDER BY code LIMIT 1`)
-	levelID := mustQueryVal[string](t, ctx, tx, `SELECT id::text FROM hr.job_levels WHERE is_active=true ORDER BY code LIMIT 1`)
-	empTypeID := mustQueryVal[string](t, ctx, tx, `SELECT id::text FROM hr.employment_types WHERE is_active=true ORDER BY code LIMIT 1`)
+	posID := mustQueryVal[int](t, ctx, tx, `SELECT id FROM hr.job_positions WHERE is_active=true ORDER BY code LIMIT 1`)
+	levelID := mustQueryVal[int](t, ctx, tx, `SELECT id FROM hr.job_levels WHERE is_active=true ORDER BY code LIMIT 1`)
+	empTypeID := mustQueryVal[int](t, ctx, tx, `SELECT id FROM hr.employment_types WHERE is_active=true ORDER BY code LIMIT 1`)
 
 	// 1) ID typing INT/UUID/BIGINT and employee create+edit
 	var empID string
@@ -93,14 +93,14 @@ func TestHRIntegration_RollbackSafeScenarios(t *testing.T) {
 	// 2) primary/secondary assignment + home_outlet sync + single active primary demotion
 	var a1 string
 	err = tx.QueryRow(ctx, `INSERT INTO hr.employee_assignments (employee_id,outlet_id,position_id,job_level_id,is_primary,effective_from,is_active)
-		VALUES ($1::uuid,$2,$3::uuid,$4::uuid,true,'2026-01-01',true) RETURNING id::text`, empID, outlet1, posID, levelID).Scan(&a1)
+		VALUES ($1::uuid,$2,$3,$4,true,'2026-01-01',true) RETURNING id::text`, empID, outlet1, posID, levelID).Scan(&a1)
 	if err != nil {
 		t.Fatalf("insert assignment1: %v", err)
 	}
 	mustExec(t, ctx, tx, `UPDATE hr.employees SET home_outlet_id=$1 WHERE id=$2::uuid`, outlet1, empID)
 	var a2 string
 	err = tx.QueryRow(ctx, `INSERT INTO hr.employee_assignments (employee_id,outlet_id,position_id,job_level_id,is_primary,effective_from,is_active)
-		VALUES ($1::uuid,$2,$3::uuid,$4::uuid,false,'2026-01-02',true) RETURNING id::text`, empID, outlet2, posID, levelID).Scan(&a2)
+		VALUES ($1::uuid,$2,$3,$4,false,'2026-01-02',true) RETURNING id::text`, empID, outlet2, posID, levelID).Scan(&a2)
 	if err != nil {
 		t.Fatalf("insert assignment2: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestHRIntegration_RollbackSafeScenarios(t *testing.T) {
 
 	// 5) contract/salary/allowance (smoke CRUD) - IDs are UUID
 	var contractID string
-	if err := tx.QueryRow(ctx, `INSERT INTO hr.employee_contracts (employee_id,employment_type_id,start_date,status) VALUES ($1::uuid,$2::uuid,'2026-01-01','ACTIVE') RETURNING id::text`, empID, empTypeID).Scan(&contractID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO hr.employee_contracts (employee_id,employment_type_id,start_date,status) VALUES ($1::uuid,$2,'2026-01-01','ACTIVE') RETURNING id::text`, empID, empTypeID).Scan(&contractID); err != nil {
 		t.Fatalf("insert contract: %v", err)
 	}
 	mustExec(t, ctx, tx, `UPDATE hr.employee_contracts SET status='ACTIVE', end_date='2026-12-31', updated_at=NOW() WHERE id=$1::uuid`, contractID)

@@ -52,6 +52,11 @@ export function EmployeeDirectoryPage() {
   const [wx, setWx] = useState({ company_name: '', position_title: '', start_date: '', end_date: '', is_current: false, notes: '' })
   const [edu, setEdu] = useState({ institution_name: '', degree: '', major: '', start_year: '', end_year: '', is_graduated: true })
   const [cert, setCert] = useState({ certificate_name: '', issuer: '', certificate_number: '', issued_at: '', expiry_date: '' })
+  const [editingWx, setEditingWx] = useState<string | null>(null)
+  const [editingEdu, setEditingEdu] = useState<string | null>(null)
+  const [editingCert, setEditingCert] = useState<string | null>(null)
+  const [auditAction, setAuditAction] = useState('')
+  const [auditCategory, setAuditCategory] = useState('')
   const [appraisal, setAppraisal] = useState({ appraisal_period: '', score: '', rating: '', notes: '' })
   const [editingAppraisal, setEditingAppraisal] = useState<string | null>(null)
   const [disc, setDisc] = useState({ action_type: 'SP1', reason: '', action_date: new Date().toISOString().slice(0,10), document_url: '' })
@@ -101,9 +106,31 @@ export function EmployeeDirectoryPage() {
   const deleteTermination = useMutation({ mutationFn: () => hrApi.deleteTermination(selectedId!), onSuccess: () => { setBanner('Data terminasi dihapus.'); invalidate() }, onError: (e) => setErr(extractErrorMessage(e,'Gagal hapus terminasi')) })
   const saveMedical = useMutation({ mutationFn: () => hrApi.upsertMedicalDetail(selectedId!, { ...med, str_expiry_date: med.str_expiry_date || null, sip_number: med.sip_number || null, sip_expiry_date: med.sip_expiry_date || null }), onSuccess: () => { setBanner('Data medis praktisi disimpan.'); invalidate() }, onError: (e) => setErr(extractErrorMessage(e,'Gagal simpan data medis')) })
   const saveEmpSched = useMutation({ mutationFn: () => hrApi.createEmployeeScheduleConfig({ employee_id: selectedId, outlet_id: Number(sched.outlet_id), work_days_per_week: Number(sched.work_days_per_week), work_days: sched.work_days, effective_from: sched.effective_from, is_active: sched.is_active, notes: sched.notes || null }), onSuccess: () => { setBanner('Jadwal kerja mingguan disimpan.'); invalidate() }, onError: (e) => setErr(extractErrorMessage(e,'Gagal simpan jadwal')) })
-  const saveWx = useMutation({ mutationFn: () => hrApi.createWorkExperience(selectedId!, { ...wx, end_date: wx.end_date || null }), onSuccess: () => { setBanner('Pengalaman kerja ditambahkan.'); setWx({company_name:'',position_title:'',start_date:'',end_date:'',is_current:false,notes:''}); invalidate() }, onError: (e) => setErr(extractErrorMessage(e,'Gagal simpan pengalaman kerja')) })
-  const saveEdu = useMutation({ mutationFn: () => hrApi.createEducation(selectedId!, { ...edu, start_year: edu.start_year?Number(edu.start_year):null, end_year: edu.end_year?Number(edu.end_year):null }), onSuccess: () => { setBanner('Pendidikan ditambahkan.'); invalidate() }, onError: (e) => setErr(extractErrorMessage(e,'Gagal simpan pendidikan')) })
-  const saveCert = useMutation({ mutationFn: () => hrApi.createCertification(selectedId!, { ...cert, issued_at: cert.issued_at||null, expiry_date: cert.expiry_date||null }), onSuccess: () => { setBanner('Sertifikasi ditambahkan.'); invalidate() }, onError: (e) => setErr(extractErrorMessage(e,'Gagal simpan sertifikasi')) })
+  const norm = (v?: string) => { const s = (v ?? '').trim(); return s === '' ? null : s }
+  const saveWx = useMutation({
+    mutationFn: () => {
+      const payload = { company_name: wx.company_name.trim(), position_title: wx.position_title.trim(), start_date: wx.start_date, end_date: norm(wx.end_date), is_current: !!wx.is_current, notes: norm(wx.notes) }
+      return editingWx ? hrApi.updateWorkExperience(selectedId!, editingWx, payload) : hrApi.createWorkExperience(selectedId!, payload)
+    },
+    onSuccess: () => { setBanner(editingWx ? 'Pengalaman kerja diperbarui.' : 'Pengalaman kerja ditambahkan.'); setEditingWx(null); setWx({ company_name:'', position_title:'', start_date:'', end_date:'', is_current:false, notes:'' }); invalidate() },
+    onError: (e)=>setErr(extractErrorMessage(e,'Gagal simpan pengalaman kerja')),
+  })
+  const saveEdu = useMutation({
+    mutationFn: () => {
+      const payload = { institution_name: edu.institution_name.trim(), degree: norm(edu.degree), major: norm(edu.major), start_year: edu.start_year ? Number(edu.start_year) : null, end_year: edu.end_year ? Number(edu.end_year) : null, is_graduated: !!edu.is_graduated }
+      return editingEdu ? hrApi.updateEducation(selectedId!, editingEdu, payload) : hrApi.createEducation(selectedId!, payload)
+    },
+    onSuccess: () => { setBanner(editingEdu ? 'Pendidikan diperbarui.' : 'Pendidikan ditambahkan.'); setEditingEdu(null); setEdu({ institution_name:'', degree:'', major:'', start_year:'', end_year:'', is_graduated:true }); invalidate() },
+    onError: (e)=>setErr(extractErrorMessage(e,'Gagal simpan pendidikan')),
+  })
+  const saveCert = useMutation({
+    mutationFn: () => {
+      const payload = { certificate_name: cert.certificate_name.trim(), issuer: norm(cert.issuer), certificate_number: norm(cert.certificate_number), issued_at: norm(cert.issued_at), expiry_date: norm(cert.expiry_date) }
+      return editingCert ? hrApi.updateCertification(selectedId!, editingCert, payload) : hrApi.createCertification(selectedId!, payload)
+    },
+    onSuccess: () => { setBanner(editingCert ? 'Sertifikasi diperbarui.' : 'Sertifikasi ditambahkan.'); setEditingCert(null); setCert({ certificate_name:'', issuer:'', certificate_number:'', issued_at:'', expiry_date:'' }); invalidate() },
+    onError: (e)=>setErr(extractErrorMessage(e,'Gagal simpan sertifikasi')),
+  })
   const deleteWx = useMutation({ mutationFn: (id:string)=>hrApi.deleteWorkExperience(selectedId!,id), onSuccess:()=>{setBanner('Pengalaman kerja dihapus.'); invalidate()}, onError:(e)=>setErr(extractErrorMessage(e,'Gagal hapus pengalaman kerja')) })
   const deleteEdu = useMutation({ mutationFn: (id:string)=>hrApi.deleteEducation(selectedId!,id), onSuccess:()=>{setBanner('Pendidikan dihapus.'); invalidate()}, onError:(e)=>setErr(extractErrorMessage(e,'Gagal hapus pendidikan')) })
   const deleteCert = useMutation({ mutationFn: (id:string)=>hrApi.deleteCertification(selectedId!,id), onSuccess:()=>{setBanner('Sertifikasi dihapus.'); invalidate()}, onError:(e)=>setErr(extractErrorMessage(e,'Gagal hapus sertifikasi')) })
@@ -267,9 +294,9 @@ export function EmployeeDirectoryPage() {
                       <div className="col-span-12 md:col-span-4"><Field label="Jabatan"><TextInput value={wx.position_title} onChange={(e)=>setWx({...wx,position_title:e.target.value})} /></Field></div>
                       <div className="col-span-12 md:col-span-2"><Field label="Mulai"><TextInput type="date" value={wx.start_date} onChange={(e)=>setWx({...wx,start_date:e.target.value})} /></Field></div>
                       <div className="col-span-12 md:col-span-2"><Field label="Selesai"><TextInput type="date" value={wx.end_date} onChange={(e)=>setWx({...wx,end_date:e.target.value})} /></Field></div>
-                      <div className="col-span-12"><Button variant="primary" disabled={saveWx.isPending} onClick={()=>{ if(!wx.company_name||!wx.position_title||!wx.start_date){setErr('Perusahaan, jabatan, dan tanggal mulai wajib diisi.'); return;} saveWx.mutate()}}>Tambah Pengalaman</Button></div>
+                      <div className="col-span-12 flex gap-2"><Button variant="primary" disabled={saveWx.isPending} onClick={()=>{ if(!wx.company_name||!wx.position_title||!wx.start_date){setErr('Perusahaan, jabatan, dan tanggal mulai wajib diisi.'); return;} if(wx.end_date && wx.end_date < wx.start_date){setErr('Tanggal selesai tidak boleh sebelum tanggal mulai.'); return;} saveWx.mutate()}}>{editingWx ? 'Update Pengalaman' : 'Tambah Pengalaman'}</Button>{editingWx && <Button variant="secondary" onClick={()=>{setEditingWx(null); setWx({company_name:'',position_title:'',start_date:'',end_date:'',is_current:false,notes:''})}}>Batal</Button>}</div>
                     </div>
-                    <div className="space-y-2">{(profile.data?.work_experiences ?? []).map((w)=> <div key={w.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm"><div><span className="font-semibold">{w.position_title}</span> — {w.company_name} <span className="text-[var(--text-secondary)]">({w.start_date} s/d {w.end_date || 'sekarang'})</span></div><Button variant="ghost" onClick={()=>{ if(confirm('Hapus pengalaman kerja ini?')) deleteWx.mutate(w.id)}}><Trash2 className="h-4 w-4"/></Button></div>)}{(profile.data?.work_experiences ?? []).length===0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada pengalaman kerja.</p>}</div>
+                    <div className="space-y-2">{(profile.data?.work_experiences ?? []).map((w:any)=> <div key={w.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm"><div><span className="font-semibold">{w.position_title}</span> — {w.company_name} <span className="text-[var(--text-secondary)]">({w.start_date} s/d {w.end_date || 'sekarang'})</span></div><div className="flex gap-2"><Button variant="ghost" onClick={()=>{setEditingWx(w.id); setWx({company_name:w.company_name||'', position_title:w.position_title||'', start_date:w.start_date||'', end_date:w.end_date||'', is_current:!!w.is_current, notes:w.notes||''})}}>Edit</Button><Button variant="ghost" onClick={()=>{ if(confirm('Hapus pengalaman kerja ini?')) deleteWx.mutate(w.id)}}><Trash2 className="h-4 w-4"/></Button></div></div>)}{(profile.data?.work_experiences ?? []).length===0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada pengalaman kerja.</p>}</div>
                   </div>
 
                   <div className="border-t border-[var(--border-card)] pt-4 grid grid-cols-12 gap-4">
@@ -279,9 +306,11 @@ export function EmployeeDirectoryPage() {
                         <div className="col-span-12 md:col-span-6"><Field label="Institusi"><TextInput value={edu.institution_name} onChange={(e)=>setEdu({...edu,institution_name:e.target.value})} /></Field></div>
                         <div className="col-span-6 md:col-span-3"><Field label="Gelar"><TextInput value={edu.degree} onChange={(e)=>setEdu({...edu,degree:e.target.value})} /></Field></div>
                         <div className="col-span-6 md:col-span-3"><Field label="Jurusan"><TextInput value={edu.major} onChange={(e)=>setEdu({...edu,major:e.target.value})} /></Field></div>
-                        <div className="col-span-12"><Button variant="secondary" disabled={saveEdu.isPending} onClick={()=>{ if(!edu.institution_name){setErr('Nama institusi wajib diisi.'); return;} saveEdu.mutate()}}>Tambah Pendidikan</Button></div>
+                        <div className="col-span-6 md:col-span-3"><Field label="Tahun Mulai"><TextInput type="number" value={edu.start_year} onChange={(e)=>setEdu({...edu,start_year:e.target.value})} /></Field></div>
+                        <div className="col-span-6 md:col-span-3"><Field label="Tahun Selesai"><TextInput type="number" value={edu.end_year} onChange={(e)=>setEdu({...edu,end_year:e.target.value})} /></Field></div>
+                        <div className="col-span-12 flex gap-2"><Button variant="secondary" disabled={saveEdu.isPending} onClick={()=>{ if(!edu.institution_name){setErr('Nama institusi wajib diisi.'); return;} if(edu.start_year&&edu.end_year&&Number(edu.end_year)<Number(edu.start_year)){setErr('Tahun selesai tidak boleh sebelum tahun mulai.'); return;} saveEdu.mutate()}}>{editingEdu?'Update Pendidikan':'Tambah Pendidikan'}</Button>{editingEdu && <Button variant="ghost" onClick={()=>{setEditingEdu(null); setEdu({institution_name:'',degree:'',major:'',start_year:'',end_year:'',is_graduated:true})}}>Batal</Button>}</div>
                       </div>
-                      <div className="space-y-2">{(profile.data?.educations ?? []).map((ed)=> <div key={ed.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm"><div><span className="font-semibold">{ed.institution_name}</span> — {ed.degree || '-'} {ed.major || ''}</div><Button variant="ghost" onClick={()=>{ if(confirm('Hapus pendidikan ini?')) deleteEdu.mutate(ed.id)}}><Trash2 className="h-4 w-4"/></Button></div>)}{(profile.data?.educations ?? []).length===0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada pendidikan.</p>}</div>
+                      <div className="space-y-2">{(profile.data?.educations ?? []).map((ed:any)=> <div key={ed.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm"><div><span className="font-semibold">{ed.institution_name}</span> — {ed.degree || '-'} {ed.major || ''} <span className="text-[var(--text-secondary)]">{ed.start_year||''}{ed.end_year?`-${ed.end_year}`:''}</span></div><div className="flex gap-2"><Button variant="ghost" onClick={()=>{setEditingEdu(ed.id); setEdu({institution_name:ed.institution_name||'', degree:ed.degree||'', major:ed.major||'', start_year:ed.start_year!=null?String(ed.start_year):'', end_year:ed.end_year!=null?String(ed.end_year):'', is_graduated:!!ed.is_graduated})}}>Edit</Button><Button variant="ghost" onClick={()=>{ if(confirm('Hapus pendidikan ini?')) deleteEdu.mutate(ed.id)}}><Trash2 className="h-4 w-4"/></Button></div></div>)}{(profile.data?.educations ?? []).length===0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada pendidikan.</p>}</div>
                     </div>
                     <div className="col-span-12 xl:col-span-6 space-y-3">
                       <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Sertifikasi</p>
@@ -289,9 +318,11 @@ export function EmployeeDirectoryPage() {
                         <div className="col-span-12 md:col-span-6"><Field label="Nama Sertifikat"><TextInput value={cert.certificate_name} onChange={(e)=>setCert({...cert,certificate_name:e.target.value})} /></Field></div>
                         <div className="col-span-6 md:col-span-3"><Field label="Penerbit"><TextInput value={cert.issuer} onChange={(e)=>setCert({...cert,issuer:e.target.value})} /></Field></div>
                         <div className="col-span-6 md:col-span-3"><Field label="Nomor"><TextInput value={cert.certificate_number} onChange={(e)=>setCert({...cert,certificate_number:e.target.value})} /></Field></div>
-                        <div className="col-span-12"><Button variant="secondary" disabled={saveCert.isPending} onClick={()=>{ if(!cert.certificate_name){setErr('Nama sertifikat wajib diisi.'); return;} saveCert.mutate()}}>Tambah Sertifikasi</Button></div>
+                        <div className="col-span-6 md:col-span-3"><Field label="Tanggal Terbit"><TextInput type="date" value={cert.issued_at} onChange={(e)=>setCert({...cert,issued_at:e.target.value})} /></Field></div>
+                        <div className="col-span-6 md:col-span-3"><Field label="Tanggal Kedaluwarsa"><TextInput type="date" value={cert.expiry_date} onChange={(e)=>setCert({...cert,expiry_date:e.target.value})} /></Field></div>
+                        <div className="col-span-12 flex gap-2"><Button variant="secondary" disabled={saveCert.isPending} onClick={()=>{ if(!cert.certificate_name){setErr('Nama sertifikat wajib diisi.'); return;} if(cert.issued_at&&cert.expiry_date&&cert.expiry_date<cert.issued_at){setErr('Tanggal kedaluwarsa tidak boleh sebelum tanggal terbit.'); return;} saveCert.mutate()}}>{editingCert?'Update Sertifikasi':'Tambah Sertifikasi'}</Button>{editingCert && <Button variant="ghost" onClick={()=>{setEditingCert(null); setCert({certificate_name:'',issuer:'',certificate_number:'',issued_at:'',expiry_date:''})}}>Batal</Button>}</div>
                       </div>
-                      <div className="space-y-2">{(profile.data?.certifications ?? []).map((c)=> <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm"><div><span className="font-semibold">{c.certificate_name}</span> — {c.issuer || '-'} <span className="text-[var(--text-secondary)]">({c.certificate_number || '-'})</span></div><Button variant="ghost" onClick={()=>{ if(confirm('Hapus sertifikasi ini?')) deleteCert.mutate(c.id)}}><Trash2 className="h-4 w-4"/></Button></div>)}{(profile.data?.certifications ?? []).length===0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada sertifikasi.</p>}</div>
+                      <div className="space-y-2">{(profile.data?.certifications ?? []).map((c:any)=> <div key={c.id} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm"><div><span className="font-semibold">{c.certificate_name}</span> — {c.issuer || '-'} <span className="text-[var(--text-secondary)]">({c.certificate_number || '-'}) {c.issued_at||''}{c.expiry_date?` s/d ${c.expiry_date}`:''}</span></div><div className="flex gap-2"><Button variant="ghost" onClick={()=>{setEditingCert(c.id); setCert({certificate_name:c.certificate_name||'', issuer:c.issuer||'', certificate_number:c.certificate_number||'', issued_at:c.issued_at||'', expiry_date:c.expiry_date||''})}}>Edit</Button><Button variant="ghost" onClick={()=>{ if(confirm('Hapus sertifikasi ini?')) deleteCert.mutate(c.id)}}><Trash2 className="h-4 w-4"/></Button></div></div>)}{(profile.data?.certifications ?? []).length===0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada sertifikasi.</p>}</div>
                     </div>
                   </div>
                 </div>
@@ -323,20 +354,86 @@ export function EmployeeDirectoryPage() {
           )}
 
           {tab === 'audit' && (
-            <SectionCard title="Riwayat Audit (logs.hr_audit_logs)" description="Perubahan data HR (old → new, changed_fields, actor, reason).">
-              {!selectedId ? <p className="text-sm text-[var(--text-secondary)]">Pilih karyawan terlebih dahulu.</p> : audit.isLoading ? <LoadingBlock label="Memuat audit log..." /> : (
-                <div className="space-y-2">
-                  {((audit.data as any)?.data ?? []).length === 0 && <EmptyState icon={History} title="Belum ada audit log" description="Perubahan data karyawan akan muncul di sini." />}
-                  {((audit.data as any)?.data ?? []).map((l: any) => (
-                    <div key={String(l.id)} className="rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm">
-                      <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><Badge tone={l.action==='DELETED'?'danger':l.action==='CREATED'?'success':'info'}>{l.action}</Badge><span className="font-semibold">{l.entity_type}</span><span className="font-mono text-[var(--text-secondary)]">#{l.entity_id}</span></div><span className="text-xs text-[var(--text-secondary)]">{l.created_at} • {l.actor_name || l.actor_user_id || 'system'}</span></div>
-                      {Array.isArray(l.changed_fields) && l.changed_fields.length > 0 && <p className="mt-1 text-xs text-[var(--text-secondary)]">Changed: {l.changed_fields.join(', ')}</p>}
-                      {(l.old_values || l.new_values) && <details className="mt-1"><summary className="cursor-pointer text-xs text-[var(--primary)]">Lihat diff old → new</summary><div className="mt-2 grid gap-2 md:grid-cols-2"><pre className="overflow-auto rounded-lg bg-[var(--bg-subtle)] p-2 text-[11px]">{JSON.stringify(l.old_values, null, 2)}</pre><pre className="overflow-auto rounded-lg bg-[var(--bg-subtle)] p-2 text-[11px]">{JSON.stringify(l.new_values, null, 2)}</pre></div></details>}
-                      {l.reason && <p className="mt-1 text-xs text-[var(--text-secondary)]">Reason: {l.reason}</p>}
+            <SectionCard title="Riwayat Perubahan Data" description="Catatan perubahan data karyawan yang mudah dibaca. Data sensitif (NIK/NPWP/rekening) disamarkan otomatis.">
+              {!selectedId ? <p className="text-sm text-[var(--text-secondary)]">Pilih karyawan terlebih dahulu.</p> : audit.isLoading ? <LoadingBlock label="Memuat riwayat perubahan..." /> : (() => {
+                const logs = (((audit.data as any)?.data ?? []) as any[])
+                const actionLabel: Record<string,string> = { CREATED:'Ditambahkan', UPDATED:'Diperbarui', DELETED:'Dihapus', ACTIVATED:'Diaktifkan', DEACTIVATED:'Dinonaktifkan', TERMINATED:'Terminasi', UPSERTED:'Disimpan' }
+                const actionTone = (a:string) => a==='DELETED' ? 'danger' : a==='CREATED' ? 'success' : a==='DEACTIVATED' ? 'warning' : a==='ACTIVATED' ? 'success' : a==='TERMINATED' ? 'danger' : 'info'
+                const entityLabel: Record<string,string> = { EMPLOYEE:'Data Karyawan', EMPLOYEE_PERSONAL_DETAIL:'Data Pribadi (PII)', EMPLOYEE_ADDRESS:'Alamat', EMPLOYEE_FAMILY:'Data Keluarga', EMPLOYEE_ASSIGNMENT:'Penempatan', EMPLOYEE_CONTRACT:'Kontrak', EMPLOYEE_SALARY:'Gaji Pokok', EMPLOYEE_ALLOWANCE:'Tunjangan', EMPLOYEE_MEDICAL_DETAIL:'Data Medis (STR/SIP)', EMPLOYEE_CERTIFICATION:'Sertifikasi', EMPLOYEE_EDUCATION:'Pendidikan', EMPLOYEE_WORK_EXPERIENCE:'Pengalaman Kerja', EMPLOYEE_SCHEDULE_CONFIG:'Jadwal Kerja', PRACTITIONER_SCHEDULE_CONFIG:'Jadwal Praktisi', PERFORMANCE_APPRAISAL:'Appraisal', DISCIPLINARY_ACTION:'Tindakan Disipliner', EMPLOYEE_TERMINATION:'Terminasi', EMPLOYEE_PHOTO:'Foto Karyawan', JOB_POSITION:'Posisi', JOB_LEVEL:'Level Jabatan', EMPLOYMENT_TYPE:'Tipe Kerja', SALARY_GRADE:'Grade Gaji', ALLOWANCE_TYPE:'Tipe Tunjangan', COMMISSION_RULE:'Aturan Komisi', TERMINATION_REASON:'Alasan Terminasi' }
+                const fieldLabel: Record<string,string> = { full_name:'Nama Lengkap', nickname:'Nama Panggilan', legal_name:'Nama Legal', email:'Email', phone_number:'No. HP', birth_date:'Tanggal Lahir', gender:'Jenis Kelamin', marital_status:'Status Pernikahan', employment_status:'Status Kerja', joined_at:'Tanggal Bergabung', resigned_at:'Tanggal Resign', employee_number:'NIK Karyawan', company_id:'Perusahaan', home_outlet_id:'Cabang Homebase', is_active:'Status Aktif', photo_url:'Foto Avatar', image_url_person:'Foto Identitas', nik:'NIK (KTP)', npwp:'NPWP', bpjs_kesehatan_no:'BPJS Kesehatan', bpjs_ketenagakerjaan_no:'BPJS Ketenagakerjaan', bank_id:'Bank', bank_account_number:'No. Rekening', bank_account_name:'Nama Pemilik Rekening', emergency_contact_name:'Kontak Darurat', emergency_contact_phone:'Telepon Darurat', relation:'Hubungan', birth_date_:'Tanggal Lahir', is_tax_dependent:'Tanggungan PTKP', is_emergency_contact:'Kontak Darurat', phone:'No. Telepon', address:'Alamat', address_type:'Tipe Alamat', postal_code:'Kode Pos', is_primary:'Utama', outlet_id:'Cabang', position_id:'Posisi', job_level_id:'Level', effective_from:'Berlaku Dari', effective_to:'Berlaku Sampai', employment_type_id:'Tipe Kerja', contract_number:'No. Kontrak', start_date:'Tanggal Mulai', end_date:'Tanggal Selesai', status:'Status', basic_salary:'Gaji Pokok', salary_grade_id:'Grade Gaji', allowance_type_id:'Jenis Tunjangan', amount:'Nominal', certificate_name:'Nama Sertifikat', issuer:'Penerbit', certificate_number:'Nomor Sertifikat', issued_at:'Tanggal Terbit', expiry_date:'Tanggal Kedaluwarsa', institution_name:'Institusi', degree:'Gelar', major:'Jurusan', start_year:'Tahun Mulai', end_year:'Tahun Selesai', company_name:'Perusahaan', position:'Jabatan', position_title:'Jabatan', description:'Catatan', notes:'Catatan', termination_reason_id:'Alasan Terminasi', termination_date:'Tanggal Terminasi', last_working_date:'Hari Kerja Terakhir', severance_amount:'Pesangon', exit_clearance_status:'Status Clearance', str_number:'Nomor STR', str_expiry_date:'Masa Berlaku STR', sip_number:'Nomor SIP', sip_expiry_date:'Masa Berlaku SIP', code:'Kode', name:'Nama', job_category:'Kategori', level_order:'Urutan', is_contract_based:'Berbasis Kontrak', allowance_category:'Kategori Tunjangan', is_taxable:'Kena Pajak', reason_category:'Kategori Alasan', work_days_per_week:'Hari Kerja/Minggu', work_days:'Hari Kerja' }
+                const hideKeys = new Set(['id','employee_id','created_at','updated_at','old_uuid'])
+                const fmtVal = (k:string, v:any) => {
+                  if (v === null || v === undefined || v === '') return '-'
+                  if (typeof v === 'boolean') return v ? 'Ya' : 'Tidak'
+                  if (Array.isArray(v)) return v.length ? v.join(', ') : '-'
+                  if (typeof v === 'object') return JSON.stringify(v)
+                  const key = k.toLowerCase()
+                  if (key.includes('salary') || key === 'amount' || key === 'severance_amount' || key === 'basic_salary' || key === 'min_salary' || key === 'max_salary') {
+                    const n = Number(v); if (!Number.isNaN(n) && String(v).trim() !== '') return 'Rp ' + n.toLocaleString('id-ID')
+                  }
+                  if ((key.includes('date') || key.endsWith('_at') || key === 'issued_at' || key === 'expiry_date') && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) {
+                    const d = new Date(v); if (!Number.isNaN(d.getTime())) return d.toLocaleString('id-ID', { day:'2-digit', month:'short', year:'numeric', hour: v.includes('T')?'2-digit':undefined, minute: v.includes('T')?'2-digit':undefined, timeZoneName: v.includes('T')?'short':undefined })
+                  }
+                  return String(v)
+                }
+                const relTime = (iso:string) => { const d=new Date(iso); const diff=Math.floor((Date.now()-d.getTime())/1000); if(diff<60) return 'baru saja'; if(diff<3600) return `${Math.floor(diff/60)} menit lalu`; if(diff<86400) return `${Math.floor(diff/3600)} jam lalu`; if(diff<604800) return `${Math.floor(diff/86400)} hari lalu`; return d.toLocaleDateString('id-ID', {day:'2-digit', month:'short', year:'numeric'}) }
+                const pickName = (obj:any) => obj?.full_name || obj?.name || obj?.certificate_name || obj?.institution_name || obj?.company_name || obj?.contract_number || obj?.code || obj?.employee_number || null
+                const summary = (l:any) => { const n = pickName(l.new_values) || pickName(l.old_values); const ent = entityLabel[l.entity_type] || l.entity_type; return n ? `${ent}: ${n}` : ent }
+                const rowsFor = (obj:any) => Object.entries(obj || {}).filter(([k]) => !hideKeys.has(k))
+                const filtered = logs.filter((l:any)=> (auditAction ? l.action===auditAction : true) && (auditCategory ? (l.entity_type||'').includes(auditCategory) : true))
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <SelectInput value={auditAction} onChange={(e)=>setAuditAction(e.target.value)} className="max-w-[180px]"><option value="">Semua aksi</option>{['CREATED','UPDATED','DELETED','ACTIVATED','DEACTIVATED','TERMINATED'].map(a=><option key={a} value={a}>{actionLabel[a]||a}</option>)}</SelectInput>
+                      <SelectInput value={auditCategory} onChange={(e)=>setAuditCategory(e.target.value)} className="max-w-[220px]"><option value="">Semua kategori</option><option value="EMPLOYEE">Karyawan</option><option value="FAMILY">Keluarga</option><option value="ADDRESS">Alamat</option><option value="SALARY">Gaji</option><option value="ALLOWANCE">Tunjangan</option><option value="CONTRACT">Kontrak</option><option value="CERTIFICATION">Sertifikasi</option><option value="EDUCATION">Pendidikan</option><option value="WORK_EXPERIENCE">Pengalaman Kerja</option><option value="MEDICAL">Medis</option></SelectInput>
                     </div>
-                  ))}
-                </div>
-              )}
+                    {filtered.length === 0 && <EmptyState icon={History} title="Belum ada riwayat" description="Perubahan data karyawan akan muncul di sini." />}
+                    {filtered.map((l:any) => {
+                      const changed = Array.isArray(l.changed_fields) ? l.changed_fields.filter((k:string)=>!hideKeys.has(k)) : []
+                      const oldV = l.old_values || {}
+                      const newV = l.new_values || {}
+                      return (
+                        <div key={String(l.id)} className={`rounded-xl border px-4 py-3 text-sm ${l.action==='DELETED' ? 'border-red-200 bg-red-50/30' : 'border-[var(--border-card)]'}`}>
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2"><Badge tone={actionTone(l.action) as any}>{actionLabel[l.action] || l.action}</Badge><span className="font-semibold text-[var(--text-primary)]">{summary(l)}</span></div>
+                              <p className="text-xs text-[var(--text-secondary)]">Oleh: {l.actor_name || (l.actor_user_id ? `Pengguna` : 'Sistem')}{l.actor_user_id ? <span className="ml-1 opacity-60" title={String(l.actor_user_id)}>• ID singkat: {String(l.actor_user_id).slice(0,8)}</span> : null}</p>
+                            </div>
+                            <div className="text-right text-xs text-[var(--text-secondary)]"><div>{new Date(l.created_at).toLocaleString('id-ID', { day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', timeZoneName:'short' })}</div><div>{relTime(l.created_at)}</div></div>
+                          </div>
+
+                          {l.action === 'UPDATED' && changed.length > 0 && (
+                            <div className="mt-3 overflow-x-auto">
+                              <table className="w-full text-xs"><thead><tr className="text-left text-[var(--text-secondary)]"><th className="py-1 pr-2">Field</th><th className="py-1 pr-2">Sebelum</th><th className="py-1">Sesudah</th></tr></thead><tbody>
+                                {changed.map((k:string)=>(<tr key={k} className="border-t border-[var(--border-card)] align-top"><td className="py-1.5 pr-2 font-medium text-[var(--text-primary)]">{fieldLabel[k]||k}</td><td className="py-1.5 pr-2 text-[var(--text-secondary)] break-words">{fmtVal(k, oldV?.[k])}</td><td className="py-1.5 text-[var(--text-primary)] break-words">{fmtVal(k, newV?.[k])}</td></tr>))}
+                              </tbody></table>
+                            </div>
+                          )}
+                          {l.action === 'UPDATED' && changed.length === 0 && <p className="mt-2 text-xs text-[var(--text-secondary)]">Tidak ada detail field yang berubah.</p>}
+
+                          {l.action === 'CREATED' && (
+                            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                              {rowsFor(newV).slice(0,12).map(([k,v])=> (<div key={k} className="rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 text-xs"><div className="text-[var(--text-secondary)]">{fieldLabel[k]||k}</div><div className="font-medium text-[var(--text-primary)] break-words">{fmtVal(k,v)}</div></div>))}
+                            </div>
+                          )}
+
+                          {l.action === 'DELETED' && (
+                            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                              {rowsFor(oldV).slice(0,10).map(([k,v])=> (<div key={k} className="rounded-lg bg-red-50 px-2 py-1.5 text-xs"><div className="text-[var(--text-secondary)]">{fieldLabel[k]||k}</div><div className="font-medium text-[var(--text-primary)] break-words">{fmtVal(k,v)}</div></div>))}
+                            </div>
+                          )}
+
+                          {!['CREATED','UPDATED','DELETED'].includes(l.action) && (l.new_values || l.old_values) && (
+                            <div className="mt-3 grid gap-2 sm:grid-cols-2">{rowsFor(l.new_values || l.old_values).slice(0,10).map(([k,v])=> (<div key={k} className="rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 text-xs"><div className="text-[var(--text-secondary)]">{fieldLabel[k]||k}</div><div className="font-medium text-[var(--text-primary)] break-words">{fmtVal(k,v)}</div></div>))}</div>
+                          )}
+
+                          {l.reason && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"><span className="font-semibold">Catatan:</span> {l.reason}</div>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })()}
             </SectionCard>
           )}
         </div>

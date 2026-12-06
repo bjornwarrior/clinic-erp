@@ -59,7 +59,9 @@ export interface EmployeeFamily {
   full_name: string
   birth_date: string | null
   nik: string | null
+  phone?: string | null
   is_tax_dependent: boolean
+  is_emergency_contact?: boolean
 }
 
 export interface JobPosition {

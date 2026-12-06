@@ -1,11 +1,21 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Save } from 'lucide-react'
-import { Alert, Button, Field, SectionCard, SelectInput, TextInput, Toggle } from '../../catalog/ui'
+import { Save, Trash2 } from 'lucide-react'
+import { Alert, Badge, Button, Field, SectionCard, SelectInput, TextInput, Toggle } from '../../catalog/ui'
 import { extractErrorMessage } from '../../../api/client'
 import { hrApi } from '../services/hrApi'
-import type { Employee, EmployeePersonalDetail, EmployeeProfileBundle } from '../types/hr'
+import type { Employee, EmployeeFamily, EmployeePersonalDetail, EmployeeProfileBundle } from '../types/hr'
 import { useBanks, useCompanies, useOutlets } from '../hooks/useHrQueries'
+
+function fileUrl(url?: string | null) {
+  if (!url) return ''
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) return url
+  const base = (import.meta as any).env?.VITE_API_URL || 'http://localhost:8080/api/v1'
+  // base may end with /api/v1; uploads served at origin root
+  const origin = base.replace(/\/?api\/v1\/?$/, '')
+  return `${origin}${url.startsWith('/') ? '' : '/'}${url}`
+}
+
 
 interface Props {
   selected: Employee | null
@@ -119,6 +129,9 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
     onError: (e) => { setOk(null); setErr(extractErrorMessage(e, 'Gagal menyimpan data karyawan')) },
   })
 
+  const [family, setFamily] = useState({ relation: 'CHILD', full_name: '', birth_date: '', nik: '', phone: '', is_tax_dependent: true, is_emergency_contact: false })
+  const [editingFamily, setEditingFamily] = useState<string | null>(null)
+
   const savePii = useMutation({
     mutationFn: async () => {
       if (!selected) throw new Error('Pilih karyawan terlebih dahulu')
@@ -138,6 +151,45 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
     onError: (e) => { setOk(null); setErr(extractErrorMessage(e, 'Gagal menyimpan PII')) },
   })
 
+  const saveFamily = useMutation({
+    mutationFn: async () => {
+      if (!selected) throw new Error('Pilih karyawan terlebih dahulu')
+      const payload: Partial<EmployeeFamily> = {
+        relation: family.relation as EmployeeFamily['relation'],
+        full_name: family.full_name.trim(),
+        birth_date: family.birth_date || null,
+        nik: family.nik || null,
+        phone: family.phone || null,
+        is_tax_dependent: family.is_tax_dependent,
+        is_emergency_contact: family.is_emergency_contact,
+      }
+      return editingFamily ? hrApi.updateFamily(selected.id, editingFamily, payload) : hrApi.createFamily(selected.id, payload)
+    },
+    onSuccess: () => {
+      setErr(null); setOk(editingFamily ? 'Data keluarga diperbarui.' : 'Anggota keluarga ditambahkan.')
+      setEditingFamily(null); setFamily({ relation:'CHILD', full_name:'', birth_date:'', nik:'', phone:'', is_tax_dependent:true, is_emergency_contact:false })
+      void qc.invalidateQueries({ queryKey: ['hr-employee-profile', selected?.id] })
+    },
+    onError: (e) => { setOk(null); setErr(extractErrorMessage(e, 'Gagal menyimpan data keluarga')) },
+  })
+  const deleteFamily = useMutation({
+    mutationFn: async (familyId: string) => { if (!selected) return; return hrApi.deleteFamily(selected.id, familyId) },
+    onSuccess: () => { setOk('Data keluarga dihapus.'); void qc.invalidateQueries({ queryKey: ['hr-employee-profile', selected?.id] }) },
+    onError: (e) => { setOk(null); setErr(extractErrorMessage(e, 'Gagal menghapus data keluarga')) },
+  })
+
+  const uploadPhoto = async (photoType: 'avatar' | 'formal', file: File | null) => {
+    if (!selected || !file) return
+    try {
+      const res = await hrApi.uploadPhoto(selected.id, photoType, file)
+      setOk(photoType === 'avatar' ? 'Foto avatar berhasil diunggah.' : 'Foto identitas berhasil diunggah.')
+      setErr(null)
+      await qc.invalidateQueries({ queryKey: ['hr-employee-profile', selected.id] })
+      await qc.invalidateQueries({ queryKey: ['hr-employees'] })
+      if (res?.employee) onSaved(res.employee.id)
+    } catch (e) { setOk(null); setErr(extractErrorMessage(e, 'Gagal upload foto')) }
+  }
+
   return (
     <div className="space-y-4">
       {err && <Alert tone="error" onClose={() => setErr(null)}>{err}</Alert>}
@@ -151,8 +203,10 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
           <Field label="Nama Panggilan"><TextInput value={emp.nickname} onChange={(e) => setEmp({ ...emp, nickname: e.target.value })} /></Field>
           <Field label="Email"><TextInput value={emp.email} onChange={(e) => setEmp({ ...emp, email: e.target.value })} placeholder="nama@clinic.com" /></Field>
           <Field label="No. HP"><TextInput value={emp.phone_number} onChange={(e) => setEmp({ ...emp, phone_number: e.target.value })} placeholder="08xxxxxxxxxx" /></Field>
-          <Field label="Foto Avatar (URL)"><TextInput value={emp.photo_url} onChange={(e) => setEmp({ ...emp, photo_url: e.target.value })} placeholder="https://.../avatar.jpg" /></Field>
-          <Field label="Foto Identitas (URL)"><TextInput value={emp.image_url_person} onChange={(e) => setEmp({ ...emp, image_url_person: e.target.value })} placeholder="https://.../foto-resmi.jpg" /></Field>
+          <Field label="Foto Avatar (URL)"><TextInput value={emp.photo_url} onChange={(e) => setEmp({ ...emp, photo_url: e.target.value })} placeholder="/uploads/... atau https://..." /></Field>
+          <Field label="Upload Foto Avatar">{selected ? <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('avatar', f); e.currentTarget.value=''; }} /> : <p className="text-xs text-[var(--text-secondary)]">Simpan profil dulu untuk upload.</p>}{emp.photo_url ? <img src={fileUrl(emp.photo_url)} alt="avatar" className="mt-2 h-16 w-16 rounded-lg object-cover border" /> : null}</Field>
+          <Field label="Foto Identitas (URL)"><TextInput value={emp.image_url_person} onChange={(e) => setEmp({ ...emp, image_url_person: e.target.value })} placeholder="/uploads/... atau https://..." /></Field>
+          <Field label="Upload Foto Identitas">{selected ? <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('formal', f); e.currentTarget.value=''; }} /> : <p className="text-xs text-[var(--text-secondary)]">Simpan profil dulu untuk upload.</p>}{emp.image_url_person ? <img src={fileUrl(emp.image_url_person)} alt="formal" className="mt-2 h-16 w-24 rounded-lg object-cover border" /> : null}</Field>
           <Field label="Perusahaan" required>
             <SelectInput value={emp.company_id} onChange={(e) => setEmp({ ...emp, company_id: e.target.value })}>
               <option value="">Pilih perusahaan</option>
@@ -216,6 +270,33 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
               </Button>
             </div>
           </>
+        )}
+      </SectionCard>
+
+      <SectionCard title="Data Keluarga & Tanggungan" description="Daftar anggota keluarga (untuk PTKP, kontak darurat, dan profil karyawan).">
+        {!selected ? <p className="text-sm text-[var(--text-secondary)]">Simpan profil karyawan terlebih dahulu untuk mengelola data keluarga.</p> : (
+          <div className="space-y-4">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+              <Field label="Nama Lengkap" required><TextInput value={family.full_name} onChange={(e)=>setFamily({...family, full_name:e.target.value})} /></Field>
+              <Field label="Hubungan"><SelectInput value={family.relation} onChange={(e)=>setFamily({...family, relation:e.target.value})}><option value="SPOUSE">Pasangan (Spouse)</option><option value="CHILD">Anak (Child)</option><option value="PARENT">Orang Tua (Parent)</option><option value="SIBLING">Saudara (Sibling)</option><option value="OTHER">Lainnya</option></SelectInput></Field>
+              <Field label="NIK"><TextInput value={family.nik} onChange={(e)=>setFamily({...family, nik:e.target.value})} /></Field>
+              <Field label="Tanggal Lahir"><TextInput type="date" value={family.birth_date} onChange={(e)=>setFamily({...family, birth_date:e.target.value})} /></Field>
+              <Field label="No. Telepon"><TextInput value={family.phone} onChange={(e)=>setFamily({...family, phone:e.target.value})} placeholder="08xxxxxxxxxx" /></Field>
+              <div className="flex items-end"><Toggle checked={family.is_tax_dependent} onChange={(v)=>setFamily({...family, is_tax_dependent:v})} label="Tanggungan PTKP" description="Masuk hitungan PTKP (maks 3)." /></div>
+              <div className="flex items-end"><Toggle checked={family.is_emergency_contact} onChange={(v)=>setFamily({...family, is_emergency_contact:v})} label="Kontak Darurat" description="Prioritas saat kondisi darurat." /></div>
+              <div className="flex items-end gap-2"><Button variant="primary" disabled={saveFamily.isPending} onClick={()=>{ if(!family.full_name.trim()){ setErr('Nama anggota keluarga wajib diisi.'); return; } saveFamily.mutate() }}><Save className="h-4 w-4"/>{editingFamily ? 'Update' : 'Tambah'}</Button>{editingFamily && <Button variant="secondary" onClick={()=>{ setEditingFamily(null); setFamily({relation:'CHILD',full_name:'',birth_date:'',nik:'',phone:'',is_tax_dependent:true,is_emergency_contact:false}) }}>Batal</Button>}</div>
+            </div>
+            <div className="space-y-2">{(profile?.families ?? []).map((f)=> (
+              <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] px-3 py-2 text-sm">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2"><span className="font-semibold text-[var(--text-primary)]">{f.full_name}</span><Badge tone="neutral">{f.relation}</Badge>{f.is_tax_dependent && <Badge tone="info">Tanggungan PTKP</Badge>}{f.is_emergency_contact && <Badge tone="warning">Kontak Darurat</Badge>}</div>
+                  <p className="text-[var(--text-secondary)]">NIK: {f.nik || '-'} • Lahir: {f.birth_date || '-'} • Telp: {f.phone || '-'}</p>
+                </div>
+                <div className="flex gap-2"><Button variant="ghost" onClick={()=>{ setEditingFamily(f.id); setFamily({ relation:f.relation, full_name:f.full_name, birth_date:f.birth_date||'', nik:f.nik||'', phone:f.phone||'', is_tax_dependent:!!f.is_tax_dependent, is_emergency_contact:!!f.is_emergency_contact }) }}>Edit</Button><Button variant="ghost" onClick={()=>{ if(confirm('Hapus data keluarga ini?')) deleteFamily.mutate(f.id) }}><Trash2 className="h-4 w-4"/></Button></div>
+              </div>
+            ))}{(profile?.families ?? []).length === 0 && <p className="text-sm text-[var(--text-secondary)]">Belum ada data keluarga.</p>}</div>
+            {profile?.recommended_ptkp && <p className="text-xs text-[var(--text-secondary)]">Rekomendasi PTKP: <span className="font-semibold">{profile.recommended_ptkp}</span></p>}
+          </div>
         )}
       </SectionCard>
     </div>
