@@ -5,7 +5,9 @@ import { expect, test, type Page } from '@playwright/test'
  * E2E verification for the HR optimization task:
  *  1. `/hr/employees` search is debounced and sent to the server.
  *  2. `/hr/medical-compliance` search + STR/SIP status filter are server-side.
- *  3. Employee photo upload is file-only (no URL text input) and persists on submit.
+ *  3. Employee photo upload is file-only (no URL text input) and persists on create.
+ *  4. Uploading a photo for an EXISTING employee (edit mode) returns 200, not 500,
+ *     and the new photo is persisted on the employee record.
  *
  * Requires the running stack (docker compose): erp_frontend :5173, erp_backend :8080.
  */
@@ -24,11 +26,17 @@ const EMPLOYEES_PATH = '/api/v1/hr/employees'
 const MEDICAL_PATH = '/api/v1/hr/medical-practitioners'
 const PRE_SAVE_UPLOAD_PATH = '/api/v1/hr/uploads/photo'
 
-let uploadedPhotoUrl: string | null = null
+let authToken = ''
+const uploadedPhotoUrls: string[] = []
 
 function pathOf(rawUrl: string): string {
   return new URL(rawUrl).pathname
 }
+
+function authHeaders() {
+  return { Authorization: `Bearer ${authToken}` }
+}
+
 
 function psql(sql: string) {
   execFileSync(
@@ -47,14 +55,16 @@ function removeTestEmployees() {
 }
 
 function removeUploadedPhoto() {
-  if (!uploadedPhotoUrl) return
-  try {
-    execFileSync('docker', ['exec', 'erp_backend', 'rm', '-f', `/app${uploadedPhotoUrl}`], {
-      stdio: 'ignore',
-    })
-  } catch {
-    // Best effort cleanup only.
+  for (const url of uploadedPhotoUrls) {
+    try {
+      execFileSync('docker', ['exec', 'erp_backend', 'rm', '-f', `/app${url}`], {
+        stdio: 'ignore',
+      })
+    } catch {
+      // Best effort cleanup only.
+    }
   }
+  uploadedPhotoUrls.length = 0
 }
 
 /** Signs in through the API and injects the JWT before the SPA boots. */
@@ -72,6 +82,7 @@ async function signIn(page: Page) {
   const body = await response.json()
   const token: string | undefined = body?.data?.access_token
   expect(token, 'access token tidak ditemukan pada respons login').toBeTruthy()
+  authToken = token as string
 
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key, value),
@@ -259,7 +270,8 @@ test('form karyawan hanya menerima upload file foto dan menyimpannya saat submit
   expect(uploadResponse.request().headers()['content-type']).toContain('multipart/form-data')
 
   const uploaded = (await uploadResponse.json()).data
-  uploadedPhotoUrl = uploaded.url
+  const uploadedPhotoUrl = uploaded.url as string
+  uploadedPhotoUrls.push(uploadedPhotoUrl)
   expect(uploaded.url).toMatch(/^\/uploads\/hr\/photos\//)
 
   // Live preview benar-benar termuat dari backend.
@@ -300,3 +312,101 @@ test('form karyawan hanya menerima upload file foto dan menyimpannya saat submit
     /\/uploads\/hr\/photos\//,
   )
 })
+
+test('upload foto karyawan yang sudah ada (mode edit) berhasil tanpa 500', async ({ page }) => {
+  // Siapkan karyawan uji lewat API supaya skenario "karyawan eksisting" nyata.
+  const companiesResponse = await page.request.get(`${API_BASE_URL}/master/companies?limit=100`, {
+    headers: authHeaders(),
+  })
+  expect(companiesResponse.ok()).toBeTruthy()
+  const companies = (await companiesResponse.json()).data as Array<{ id: number | string }>
+  expect(companies.length).toBeGreaterThan(0)
+
+  const employeeNumber = `${TEST_EMPLOYEE_PREFIX}EDIT-${Date.now()}`
+  const createResponse = await page.request.post(`${API_BASE_URL}/hr/employees`, {
+    headers: authHeaders(),
+    data: {
+      employee_number: employeeNumber,
+      company_id: companies[0].id,
+      full_name: 'E2E Test Edit Foto',
+      employment_status: 'ACTIVE',
+      is_active: true,
+    },
+  })
+  expect(createResponse.status()).toBe(201)
+  const employee = (await createResponse.json()).data as { id: string }
+
+  await page.goto('/hr/employees')
+  const searchInput = page.getByPlaceholder('Cari nama / NIP / email / no. HP...')
+  await searchInput.fill(employeeNumber)
+  const employeeButton = page.getByRole('button', { name: new RegExp(employeeNumber) })
+  await expect(employeeButton).toBeVisible()
+  await employeeButton.click()
+
+  await expect(page.getByText('Edit Profil Karyawan')).toBeVisible()
+  // Slot foto tetap file-only, bukan input URL.
+  await expect(page.locator('input[placeholder*="/uploads"]')).toHaveCount(0)
+
+  const editUploadPath = `${EMPLOYEES_PATH}/${employee.id}/photo`
+  const uploadResponsePromise = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && pathOf(response.url()) === editUploadPath,
+  )
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: 'e2e-edit-avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(PNG_BASE64, 'base64'),
+  })
+
+  const uploadResponse = await uploadResponsePromise
+  // Regresi utama: endpoint ini dulu 500 karena audit memakai entity_type tak terdaftar.
+  expect(uploadResponse.status()).toBe(200)
+  expect(uploadResponse.request().headers()['content-type']).toContain('multipart/form-data')
+
+  const uploaded = (await uploadResponse.json()).data as {
+    url: string
+    photo_type: string
+    employee: { photo_url: string }
+  }
+  uploadedPhotoUrls.push(uploaded.url)
+  expect(uploaded.photo_type).toBe('avatar')
+  expect(uploaded.url).toMatch(/^\/uploads\/hr\/photos\//)
+  expect(uploaded.employee.photo_url).toBe(uploaded.url)
+
+  // Preview langsung ter-update dan benar-benar termuat dari backend.
+  const preview = page.locator('img[alt="Foto profil"]')
+  await expect(preview).toBeVisible()
+  await expect
+    .poll(async () => preview.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+  await expect(preview).toHaveAttribute('src', /\/uploads\/hr\/photos\//)
+
+  // Persistensi dicek ulang dari API profil (bukan hanya state React).
+  const profileResponse = await page.request.get(`${API_BASE_URL}/hr/employees/${employee.id}`, {
+    headers: authHeaders(),
+  })
+  expect(profileResponse.ok()).toBeTruthy()
+  const profile = (await profileResponse.json()).data as { employee: { photo_url: string } }
+  expect(profile.employee.photo_url).toBe(uploaded.url)
+
+  // Audit trail tersimpan dengan entity_type yang lolos CHECK constraint.
+  const auditCount = Number(
+    execFileSync(
+      'docker',
+      [
+        'exec',
+        '-i',
+        'erp_postgres',
+        'psql',
+        '-U',
+        'erp_user',
+        '-d',
+        'erp_db',
+        '-tAc',
+        `SELECT count(*) FROM logs.hr_audit_logs WHERE entity_type = 'EMPLOYEE' AND entity_id = '${employee.id}' AND action = 'UPDATED'`,
+      ],
+      { encoding: 'utf8' },
+    ).trim(),
+  )
+  expect(auditCount).toBeGreaterThan(0)
+})
+

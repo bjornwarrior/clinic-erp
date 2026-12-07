@@ -133,7 +133,9 @@ func (s *EmployeeService) UploadEmployeePhoto(ctx context.Context, employeeID st
 	updated, err := s.repo.UpdateEmployeePhoto(ctx, tx, employeeID, photoType, url)
 	if err != nil { return nil, err }
 	eid := employeeID
-	if err := s.log(ctx, tx, "EMPLOYEE_PHOTO", employeeID, &eid, "UPDATED", map[string]any{"photo_url": old.PhotoURL, "image_url_person": old.ImageURLPerson, "photo_type": photoType}, map[string]any{"photo_url": updated.PhotoURL, "image_url_person": updated.ImageURLPerson, "photo_type": photoType, "url": url}); err != nil { return nil, err }
+	// `logs.hr_audit_logs.entity_type` only allows registered entity types, so the
+	// photo update is audited as an EMPLOYEE change (with photo_type in the values).
+	if err := s.log(ctx, tx, "EMPLOYEE", employeeID, &eid, "UPDATED", map[string]any{"photo_url": old.PhotoURL, "image_url_person": old.ImageURLPerson, "photo_type": photoType}, map[string]any{"photo_url": updated.PhotoURL, "image_url_person": updated.ImageURLPerson, "photo_type": photoType, "url": url}); err != nil { return nil, err }
 	if err := tx.Commit(ctx); err != nil { return nil, err }
 	return updated, nil
 }
