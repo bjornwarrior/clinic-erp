@@ -36,3 +36,7 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Runtime Uploads (persist di ./storage/uploads via docker bind mount, tidak di-commit)
+storage/uploads/*
+!storage/uploads/.gitkeep

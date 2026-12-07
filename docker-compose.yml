@@ -47,6 +47,8 @@ services:
       REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS}
     ports:
       - "${APP_PORT}:${APP_PORT}"
+    volumes:
+      - ./storage/uploads:/app/uploads
 
   frontend:
     build:
