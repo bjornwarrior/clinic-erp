@@ -693,10 +693,20 @@ func (s *EmployeeService) ListCommissionRules(ctx context.Context) ([]domain.Com
 	return s.repo.ListCommissionRules(ctx)
 }
 
+var allowedCommissionRoleTypes = map[string]bool{
+	"BC": true, "OM": true, "DOCTOR": true, "THERAPIST": true,
+	"NURSE": true, "HOS": true, "HOD": true, "NEW_STAR_CUSTOMER": true,
+}
+
 func (s *EmployeeService) CreateCommissionRule(ctx context.Context, req domain.UpsertCommissionRuleRequest) (*domain.CommissionEligibilityRule, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.RoleType) == "" {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "Kode, nama, dan role_type wajib diisi")
 	}
+	if !allowedCommissionRoleTypes[req.RoleType] {
+		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_ROLE", "role_type tidak valid")
+	}
+	if req.MinTenureMonths < 0 { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "min_tenure_months tidak boleh negatif") }
+	if req.MinTargetAmount.LessThan(decimal.Zero) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "min_target_amount tidak boleh negatif") }
 	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := s.repo.CreateCommissionRule(ctx, tx, req); if err != nil { return nil, err }
@@ -707,6 +717,9 @@ func (s *EmployeeService) CreateCommissionRule(ctx context.Context, req domain.U
 
 func (s *EmployeeService) UpdateCommissionRule(ctx context.Context, id int, req domain.UpsertCommissionRuleRequest) (*domain.CommissionEligibilityRule, error) {
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Name) == "" { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "Kode dan nama aturan komisi wajib diisi") }
+	if !allowedCommissionRoleTypes[req.RoleType] { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_ROLE", "role_type tidak valid") }
+	if req.MinTenureMonths < 0 { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "min_tenure_months tidak boleh negatif") }
+	if req.MinTargetAmount.LessThan(decimal.Zero) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_COMM_RULE", "min_target_amount tidak boleh negatif") }
 	tx, err := s.repo.Begin(ctx)
 	if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -716,9 +729,27 @@ func (s *EmployeeService) UpdateCommissionRule(ctx context.Context, id int, req 
 	return res, nil
 }
 
+var allowedAppraisalRatings = map[string]bool{
+	"A": true, "B": true, "C": true, "D": true, "E": true,
+	"OUTSTANDING": true, "GOOD": true, "FAIR": true, "POOR": true,
+}
+
+func validateAppraisalRating(rating *string) error {
+	if rating == nil || strings.TrimSpace(*rating) == "" {
+		return nil
+	}
+	if !allowedAppraisalRatings[strings.ToUpper(strings.TrimSpace(*rating))] {
+		return domain.NewAppError(domain.ErrValidation, "INVALID_APPRAISAL_RATING", "Rating appraisal harus A-E, OUTSTANDING, GOOD, FAIR, atau POOR")
+	}
+	return nil
+}
+
 func (s *EmployeeService) CreateAppraisal(ctx context.Context, employeeID string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
 	if strings.TrimSpace(req.AppraisalPeriod) == "" || req.Score == nil || req.Score.LessThan(decimal.Zero) || req.Score.GreaterThan(decimal.NewFromInt(100)) {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_APPRAISAL", "Periode appraisal dan skor 0-100 wajib diisi")
+	}
+	if err := validateAppraisalRating(req.Rating); err != nil {
+		return nil, err
 	}
 	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()
@@ -733,6 +764,9 @@ func (s *EmployeeService) CreateAppraisal(ctx context.Context, employeeID string
 func (s *EmployeeService) UpdateAppraisal(ctx context.Context, employeeID, appraisalID string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
 	if strings.TrimSpace(req.AppraisalPeriod) == "" || req.Score == nil || req.Score.LessThan(decimal.Zero) || req.Score.GreaterThan(decimal.NewFromInt(100)) {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_APPRAISAL", "Periode appraisal dan skor 0-100 wajib diisi")
+	}
+	if err := validateAppraisalRating(req.Rating); err != nil {
+		return nil, err
 	}
 	old, _ := s.repo.GetAppraisalByID(ctx, employeeID, appraisalID)
 	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
@@ -823,6 +857,8 @@ func (s *EmployeeService) UpsertTermination(ctx context.Context, employeeID stri
 	if strings.TrimSpace(req.TerminationDate) == "" || strings.TrimSpace(req.LastWorkingDate) == "" || req.TerminationReasonID <= 0 {
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERMINATION", "Alasan, tanggal terminasi, dan last working date wajib diisi")
 	}
+	if req.SeveranceAmount.LessThan(decimal.Zero) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERMINATION", "severance_amount tidak boleh negatif") }
+	if strings.TrimSpace(req.LastWorkingDate) < strings.TrimSpace(req.TerminationDate) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_TERMINATION", "last_working_date tidak boleh sebelum termination_date") }
 	old, _ := s.repo.GetTerminationByEmployee(ctx, employeeID)
 	tx, err := s.repo.Begin(ctx); if err != nil { return nil, err }
 	defer func() { _ = tx.Rollback(ctx) }()

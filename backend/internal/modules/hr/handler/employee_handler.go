@@ -32,25 +32,26 @@ func parsePositiveIntParam(c echo.Context, name string) (int, error) {
 	return v, nil
 }
 
-func (h *EmployeeHandler) UploadEmployeePhoto(c echo.Context) error {
-	id, err := parseUUIDParam(c, "id")
-	if err != nil {
-		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
-	}
+func uploadPhotoError(c echo.Context, status int, message, code string) error {
+	_ = response.Error(c, status, message, code)
+	return fmt.Errorf("%s", message)
+}
+
+func saveUploadedHRPhoto(c echo.Context) (string, string, error) {
 	photoType := strings.ToLower(strings.TrimSpace(c.FormValue("photo_type")))
 	if photoType == "" { photoType = "avatar" }
 	if photoType != "avatar" && photoType != "formal" {
-		return response.Error(c, http.StatusBadRequest, "photo_type harus avatar atau formal", "INVALID_PHOTO_TYPE")
+		return "", "", uploadPhotoError(c, http.StatusBadRequest, "photo_type harus avatar atau formal", "INVALID_PHOTO_TYPE")
 	}
 	file, err := c.FormFile("file")
 	if err != nil {
-		return response.Error(c, http.StatusBadRequest, "File foto wajib diunggah (field: file)", "INVALID_FILE")
+		return "", "", uploadPhotoError(c, http.StatusBadRequest, "File foto wajib diunggah (field: file)", "INVALID_FILE")
 	}
 	if file.Size > 5*1024*1024 {
-		return response.Error(c, http.StatusBadRequest, "Ukuran foto maksimal 5MB", "FILE_TOO_LARGE")
+		return "", "", uploadPhotoError(c, http.StatusBadRequest, "Ukuran foto maksimal 5MB", "FILE_TOO_LARGE")
 	}
 	src, err := file.Open()
-	if err != nil { return response.Error(c, http.StatusBadRequest, "Gagal membaca file foto", "INVALID_FILE") }
+	if err != nil { return "", "", uploadPhotoError(c, http.StatusBadRequest, "Gagal membaca file foto", "INVALID_FILE") }
 	defer src.Close()
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(src, head)
@@ -65,26 +66,39 @@ func (h *EmployeeHandler) UploadEmployeePhoto(c echo.Context) error {
 	case "image/webp":
 		ext = ".webp"
 	default:
-		// allow by extension fallback for webp sometimes octet
 		lower := strings.ToLower(filepath.Ext(file.Filename))
 		if lower == ".webp" { ext = ".webp"; contentType = "image/webp" } else if lower == ".jpg" || lower == ".jpeg" { ext = ".jpg"; contentType = "image/jpeg" } else if lower == ".png" { ext = ".png"; contentType = "image/png" }
 	}
 	if ext == "" || (contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/webp") {
-		return response.Error(c, http.StatusBadRequest, "Format foto harus JPG, PNG, atau WEBP", "INVALID_FILE_TYPE")
+		return "", "", uploadPhotoError(c, http.StatusBadRequest, "Format foto harus JPG, PNG, atau WEBP", "INVALID_FILE_TYPE")
 	}
-	// reset reader
-	if _, err := src.Seek(0, 0); err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal memproses file foto", "FILE_READ_ERROR") }
-	dir := filepath.Join("uploads", "hr", "employees")
-	if err := os.MkdirAll(dir, 0o755); err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal menyiapkan folder upload", "UPLOAD_DIR_ERROR") }
-	name := fmt.Sprintf("%s_%s_%d%s", id, photoType, time.Now().UnixNano(), ext)
+	if _, err := src.Seek(0, 0); err != nil { return "", "", uploadPhotoError(c, http.StatusInternalServerError, "Gagal memproses file foto", "FILE_READ_ERROR") }
+	dir := filepath.Join("uploads", "hr", "photos")
+	if err := os.MkdirAll(dir, 0o755); err != nil { return "", "", uploadPhotoError(c, http.StatusInternalServerError, "Gagal menyiapkan folder upload", "UPLOAD_DIR_ERROR") }
+	name := fmt.Sprintf("%s_%d%s", photoType, time.Now().UnixNano(), ext)
 	dstPath := filepath.Join(dir, name)
 	dst, err := os.Create(dstPath)
-	if err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal menyimpan file foto", "UPLOAD_SAVE_ERROR") }
+	if err != nil { return "", "", uploadPhotoError(c, http.StatusInternalServerError, "Gagal menyimpan file foto", "UPLOAD_SAVE_ERROR") }
 	defer dst.Close()
-	if _, err := io.Copy(dst, src); err != nil { return response.Error(c, http.StatusInternalServerError, "Gagal menyimpan file foto", "UPLOAD_SAVE_ERROR") }
-	url := "/uploads/hr/employees/" + name
-	updated, err := h.svc.UploadEmployeePhoto(service.WithActor(c.Request().Context(), actorFrom(c)), id, photoType, url)
-	if err != nil { _ = os.Remove(dstPath); return handleError(c, err) }
+	if _, err := io.Copy(dst, src); err != nil { return "", "", uploadPhotoError(c, http.StatusInternalServerError, "Gagal menyimpan file foto", "UPLOAD_SAVE_ERROR") }
+	return photoType, "/uploads/hr/photos/" + name, nil
+}
+
+func (h *EmployeeHandler) UploadHRPhoto(c echo.Context) error {
+	_, url, err := saveUploadedHRPhoto(c)
+	if err != nil { return err }
+	return response.JSON(c, http.StatusOK, "Foto berhasil diunggah", map[string]any{"url": url})
+}
+
+func (h *EmployeeHandler) UploadEmployeePhoto(c echo.Context) error {
+	id, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	photoType, url, err := saveUploadedHRPhoto(c)
+	if err != nil { return err }
+	updated, svcErr := h.svc.UploadEmployeePhoto(service.WithActor(c.Request().Context(), actorFrom(c)), id, photoType, url)
+	if svcErr != nil { _ = os.Remove(filepath.Join(".", strings.TrimPrefix(url, "/"))); return handleError(c, svcErr) }
 	return response.JSON(c, http.StatusOK, "Foto karyawan berhasil diunggah", map[string]any{"photo_type": photoType, "url": url, "employee": updated})
 }
 

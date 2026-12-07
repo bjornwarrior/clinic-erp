@@ -14,7 +14,13 @@ func NewEmployeeScheduleConfigRepository(db *pgxpool.Pool) *EmployeeScheduleConf
 func (r *EmployeeScheduleConfigRepository) Begin(ctx context.Context) (pgx.Tx, error) { return r.db.Begin(ctx) }
 
 func (r *EmployeeScheduleConfigRepository) List(ctx context.Context, employeeID *string, outletID *int) ([]domain.EmployeeScheduleConfig, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.list(ctx, nil, employeeID, outletID)
+}
+
+func (r *EmployeeScheduleConfigRepository) list(ctx context.Context, exec DBTX, employeeID *string, outletID *int) ([]domain.EmployeeScheduleConfig, error) {
+	var q DBTX = r.db
+	if exec != nil { q = exec }
+	rows, err := q.Query(ctx, `
 		SELECT c.id::text,c.employee_id::text,e.full_name,c.outlet_id,o.name,c.work_days_per_week,c.work_days,c.max_weekly_hours,
 		       c.default_start_time::text,c.default_end_time::text,c.is_flexible_shift,c.effective_from::text,c.effective_to::text,c.is_active,c.notes,c.created_at,c.updated_at
 		FROM hr.employee_schedule_configs c
@@ -35,7 +41,11 @@ func (r *EmployeeScheduleConfigRepository) List(ctx context.Context, employeeID 
 }
 
 func (r *EmployeeScheduleConfigRepository) GetByID(ctx context.Context, id string) (*domain.EmployeeScheduleConfig, error) {
-	rows, err := r.List(ctx, nil, nil)
+	return r.getByID(ctx, nil, id)
+}
+
+func (r *EmployeeScheduleConfigRepository) getByID(ctx context.Context, exec DBTX, id string) (*domain.EmployeeScheduleConfig, error) {
+	rows, err := r.list(ctx, exec, nil, nil)
 	if err != nil { return nil, err }
 	for _, it := range rows { if it.ID == id { return &it, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "EMP_SCHEDULE_CFG_NOT_FOUND", "Konfigurasi jadwal kerja karyawan tidak ditemukan")
@@ -52,7 +62,7 @@ func (r *EmployeeScheduleConfigRepository) Create(ctx context.Context, exec DBTX
 		if isCheckViolation(err) || isForeignKeyViolation(err) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMP_SCHEDULE_CFG", "Konfigurasi jadwal kerja karyawan tidak valid") }
 		return nil, fmt.Errorf("create employee schedule config: %w", err)
 	}
-	return r.GetByID(ctx, id)
+	return r.getByID(ctx, exec, id)
 }
 
 func (r *EmployeeScheduleConfigRepository) Update(ctx context.Context, exec DBTX, id string, req domain.UpsertEmployeeScheduleConfigRequest) (*domain.EmployeeScheduleConfig, error) {
@@ -63,7 +73,7 @@ func (r *EmployeeScheduleConfigRepository) Update(ctx context.Context, exec DBTX
 	`, id, req.EmployeeID, req.OutletID, req.WorkDaysPerWeek, req.WorkDays, req.MaxWeeklyHours, nullableStr(req.DefaultStartTime), nullableStr(req.DefaultEndTime), req.IsFlexibleShift, req.EffectiveFrom, nullableStr(req.EffectiveTo), boolOrDefault(req.IsActive,true), nullableStr(req.Notes))
 	if err != nil { if isCheckViolation(err) || isForeignKeyViolation(err) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_EMP_SCHEDULE_CFG", "Konfigurasi jadwal kerja karyawan tidak valid") }; return nil, err }
 	if tag.RowsAffected() == 0 { return nil, domain.NewAppError(domain.ErrNotFound, "EMP_SCHEDULE_CFG_NOT_FOUND", "Konfigurasi jadwal kerja karyawan tidak ditemukan") }
-	return r.GetByID(ctx, id)
+	return r.getByID(ctx, exec, id)
 }
 
 func (r *EmployeeScheduleConfigRepository) Delete(ctx context.Context, exec DBTX, id string) error {

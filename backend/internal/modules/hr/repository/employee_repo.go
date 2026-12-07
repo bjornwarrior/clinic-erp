@@ -45,7 +45,7 @@ func (r *EmployeeRepository) UpdateEmployeePhoto(ctx context.Context, exec DBTX,
 		if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "EMPLOYEE_NOT_FOUND", "Karyawan tidak ditemukan") }
 		return nil, err
 	}
-	return r.GetEmployeeByID(ctx, employeeID)
+	return r.getEmployeeByID(ctx, exec, employeeID)
 }
 func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmployeeFilter) ([]domain.Employee, response.PaginationMeta, error) {
 	page := f.Page
@@ -125,8 +125,12 @@ func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmp
 }
 
 func (r *EmployeeRepository) GetEmployeeByID(ctx context.Context, id string) (*domain.Employee, error) {
+	return r.getEmployeeByID(ctx, nil, id)
+}
+
+func (r *EmployeeRepository) getEmployeeByID(ctx context.Context, exec DBTX, id string) (*domain.Employee, error) {
 	var e domain.Employee
-	err := r.db.QueryRow(ctx, `
+	err := r.q(exec).QueryRow(ctx, `
 		SELECT
 			e.id::text, e.employee_number, e.user_id::text, u.username,
 			e.company_id, c.name, e.home_outlet_id, o.code, o.name,
@@ -193,7 +197,7 @@ func (r *EmployeeRepository) CreateEmployee(ctx context.Context, exec DBTX, req 
 		}
 		return nil, fmt.Errorf("create employee: %w", err)
 	}
-	return r.GetEmployeeByID(ctx, id)
+	return r.getEmployeeByID(ctx, exec, id)
 }
 
 func (r *EmployeeRepository) UpdateEmployee(ctx context.Context, exec DBTX, id string, req domain.UpsertEmployeeRequest) (*domain.Employee, error) {
@@ -251,13 +255,17 @@ func (r *EmployeeRepository) UpdateEmployee(ctx context.Context, exec DBTX, id s
 	if tag.RowsAffected() == 0 {
 		return nil, domain.NewAppError(domain.ErrNotFound, "EMPLOYEE_NOT_FOUND", "Karyawan tidak ditemukan")
 	}
-	return r.GetEmployeeByID(ctx, id)
+	return r.getEmployeeByID(ctx, exec, id)
 }
 
 // Personal Details (SSOT PII)
 func (r *EmployeeRepository) GetPersonalDetail(ctx context.Context, employeeID string) (*domain.EmployeePersonalDetail, error) {
+	return r.getPersonalDetail(ctx, nil, employeeID)
+}
+
+func (r *EmployeeRepository) getPersonalDetail(ctx context.Context, exec DBTX, employeeID string) (*domain.EmployeePersonalDetail, error) {
 	var d domain.EmployeePersonalDetail
-	err := r.db.QueryRow(ctx, `
+	err := r.q(exec).QueryRow(ctx, `
 		SELECT p.id::text, p.employee_id::text, p.nik, p.npwp,
 			   p.bpjs_kesehatan_no, p.bpjs_ketenagakerjaan_no,
 			   p.bank_id, b.name, p.bank_account_number, p.bank_account_name,
@@ -284,7 +292,7 @@ func (r *EmployeeRepository) GetPersonalDetail(ctx context.Context, employeeID s
 
 func (r *EmployeeRepository) UpsertPersonalDetail(ctx context.Context, exec DBTX, employeeID string, req domain.UpsertPersonalDetailRequest) (*domain.EmployeePersonalDetail, error) {
 	if exec == nil { exec = r.db }
-	_, err := r.db.Exec(ctx, `
+	_, err := exec.Exec(ctx, `
 		INSERT INTO hr.employee_personal_details (
 			employee_id, nik, npwp, bpjs_kesehatan_no, bpjs_ketenagakerjaan_no,
 			bank_id, bank_account_number, bank_account_name,
@@ -315,7 +323,7 @@ func (r *EmployeeRepository) UpsertPersonalDetail(ctx context.Context, exec DBTX
 		}
 		return nil, fmt.Errorf("upsert personal detail: %w", err)
 	}
-	return r.GetPersonalDetail(ctx, employeeID)
+	return r.getPersonalDetail(ctx, exec, employeeID)
 }
 
 // Addresses (1 primary guard)
@@ -465,7 +473,11 @@ func (r *EmployeeRepository) DeleteFamily(ctx context.Context, exec DBTX, employ
 
 // Job Positions, Levels & Employment Types
 func (r *EmployeeRepository) ListJobPositions(ctx context.Context) ([]domain.JobPosition, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listJobPositions(ctx, nil)
+}
+
+func (r *EmployeeRepository) listJobPositions(ctx context.Context, exec DBTX) ([]domain.JobPosition, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT p.id, p.code, p.name, p.department_id, d.name, p.job_category, p.is_active, p.created_at, p.updated_at
 		FROM hr.job_positions p
 		LEFT JOIN master.departments d ON d.id = p.department_id
@@ -489,11 +501,11 @@ func (r *EmployeeRepository) ListJobPositions(ctx context.Context) ([]domain.Job
 
 func (r *EmployeeRepository) UpdateJobPosition(ctx context.Context, exec DBTX, id int, req domain.UpsertJobPositionRequest) (*domain.JobPosition, error) {
 	if exec == nil { exec = r.db }
-	tag, err := r.db.Exec(ctx, `UPDATE hr.job_positions SET code=$2,name=$3,department_id=$4,job_category=$5,is_active=$6,updated_at=NOW() WHERE id=$1`,
+	tag, err := exec.Exec(ctx, `UPDATE hr.job_positions SET code=$2,name=$3,department_id=$4,job_category=$5,is_active=$6,updated_at=NOW() WHERE id=$1`,
 		id, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.DepartmentID, req.JobCategory, boolOrDefault(req.IsActive,true))
 	if err != nil { if isUniqueViolation(err) { return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_POSITION", "Kode posisi sudah digunakan") }; return nil, err }
 	if tag.RowsAffected() == 0 { return nil, domain.NewAppError(domain.ErrNotFound, "POSITION_NOT_FOUND", "Posisi tidak ditemukan") }
-	list, err := r.ListJobPositions(ctx); if err != nil { return nil, err }
+	list, err := r.listJobPositions(ctx, exec); if err != nil { return nil, err }
 	for _, p := range list { if p.ID == id { return &p, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "POSITION_NOT_FOUND", "Posisi tidak ditemukan")
 }
@@ -519,7 +531,7 @@ func (r *EmployeeRepository) CreateJobPosition(ctx context.Context, exec DBTX, r
 		}
 		return nil, err
 	}
-	list, err := r.ListJobPositions(ctx)
+	list, err := r.listJobPositions(ctx, exec)
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +568,7 @@ func (r *EmployeeRepository) ListJobLevels(ctx context.Context) ([]domain.JobLev
 func (r *EmployeeRepository) UpdateJobLevel(ctx context.Context, exec DBTX, id int, req domain.UpsertJobLevelRequest) (*domain.JobLevel, error) {
 	if exec == nil { exec = r.db }
 	var l domain.JobLevel
-	err := r.db.QueryRow(ctx, `UPDATE hr.job_levels SET code=$2,name=$3,level_order=$4,is_active=$5,updated_at=NOW() WHERE id=$1
+	err := exec.QueryRow(ctx, `UPDATE hr.job_levels SET code=$2,name=$3,level_order=$4,is_active=$5,updated_at=NOW() WHERE id=$1
 		RETURNING id,code,name,level_order,is_active,created_at,updated_at`, id, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.LevelOrder, boolOrDefault(req.IsActive,true)).
 		Scan(&l.ID,&l.Code,&l.Name,&l.LevelOrder,&l.IsActive,&l.CreatedAt,&l.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "JOB_LEVEL_NOT_FOUND", "Level jabatan tidak ditemukan") }
@@ -615,7 +627,7 @@ func (r *EmployeeRepository) ListEmploymentTypes(ctx context.Context) ([]domain.
 func (r *EmployeeRepository) UpdateEmploymentType(ctx context.Context, exec DBTX, id int, req domain.UpsertEmploymentTypeRequest) (*domain.EmploymentType, error) {
 	if exec == nil { exec = r.db }
 	var e domain.EmploymentType
-	err := r.db.QueryRow(ctx, `UPDATE hr.employment_types SET code=$2,name=$3,is_contract_based=$4,is_active=$5,updated_at=NOW() WHERE id=$1
+	err := exec.QueryRow(ctx, `UPDATE hr.employment_types SET code=$2,name=$3,is_contract_based=$4,is_active=$5,updated_at=NOW() WHERE id=$1
 		RETURNING id,code,name,is_contract_based,is_active,created_at`, id, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.IsContractBased, boolOrDefault(req.IsActive,true)).
 		Scan(&e.ID,&e.Code,&e.Name,&e.IsContractBased,&e.IsActive,&e.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "EMPLOYMENT_TYPE_NOT_FOUND", "Jenis ikatan kerja tidak ditemukan") }
@@ -779,7 +791,11 @@ func (r *EmployeeRepository) DeleteAssignment(ctx context.Context, exec DBTX, em
 
 // Contracts & Renewal
 func (r *EmployeeRepository) ListContracts(ctx context.Context, employeeID *string, expiringWithinDays *int) ([]domain.EmployeeContract, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listContracts(ctx, nil, employeeID, expiringWithinDays)
+}
+
+func (r *EmployeeRepository) listContracts(ctx context.Context, exec DBTX, employeeID *string, expiringWithinDays *int) ([]domain.EmployeeContract, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT c.id::text, c.employee_id::text, e.full_name, c.employment_type_id, et.name,
 			   c.contract_number, c.start_date::text, c.end_date::text, c.renewal_count,
 			   c.status, c.document_url, c.created_at, c.updated_at
@@ -810,7 +826,11 @@ func (r *EmployeeRepository) ListContracts(ctx context.Context, employeeID *stri
 }
 
 func (r *EmployeeRepository) GetContractByID(ctx context.Context, employeeID, contractID string) (*domain.EmployeeContract, error) {
-	list, err := r.ListContracts(ctx, &employeeID, nil)
+	return r.getContractByID(ctx, nil, employeeID, contractID)
+}
+
+func (r *EmployeeRepository) getContractByID(ctx context.Context, exec DBTX, employeeID, contractID string) (*domain.EmployeeContract, error) {
+	list, err := r.listContracts(ctx, exec, &employeeID, nil)
 	if err != nil { return nil, err }
 	for _, c := range list { if c.ID == contractID { return &c, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "CONTRACT_NOT_FOUND", "Kontrak karyawan tidak ditemukan")
@@ -843,7 +863,7 @@ func (r *EmployeeRepository) CreateContract(ctx context.Context, exec DBTX, empl
 		if isUniqueViolation(err) { return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_CONTRACT", "Nomor kontrak sudah terdaftar") }
 		return nil, err
 	}
-	return r.GetContractByID(ctx, employeeID, id)
+	return r.getContractByID(ctx, exec, employeeID, id)
 }
 
 func (r *EmployeeRepository) UpdateContract(ctx context.Context, exec DBTX, employeeID, contractID string, req domain.UpsertContractRequest) (*domain.EmployeeContract, error) {
@@ -860,7 +880,7 @@ func (r *EmployeeRepository) UpdateContract(ctx context.Context, exec DBTX, empl
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 { return nil, domain.NewAppError(domain.ErrNotFound, "CONTRACT_NOT_FOUND", "Kontrak karyawan tidak ditemukan") }
-	return r.GetContractByID(ctx, employeeID, contractID)
+	return r.getContractByID(ctx, exec, employeeID, contractID)
 }
 
 func (r *EmployeeRepository) DeleteContract(ctx context.Context, exec DBTX, employeeID, contractID string) error {
@@ -873,7 +893,11 @@ func (r *EmployeeRepository) DeleteContract(ctx context.Context, exec DBTX, empl
 
 // Salaries, Grades & Allowances
 func (r *EmployeeRepository) ListSalaryGrades(ctx context.Context) ([]domain.SalaryGrade, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listSalaryGrades(ctx, nil)
+}
+
+func (r *EmployeeRepository) listSalaryGrades(ctx context.Context, exec DBTX) ([]domain.SalaryGrade, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT sg.id, sg.code, sg.position_id, p.name, sg.job_level_id, l.name,
 			   sg.min_salary, sg.max_salary, sg.currency_id, sg.is_active, sg.created_at, sg.updated_at
 		FROM hr.salary_grades sg
@@ -902,11 +926,11 @@ func (r *EmployeeRepository) ListSalaryGrades(ctx context.Context) ([]domain.Sal
 
 func (r *EmployeeRepository) UpdateSalaryGrade(ctx context.Context, exec DBTX, id int, req domain.UpsertSalaryGradeRequest) (*domain.SalaryGrade, error) {
 	if exec == nil { exec = r.db }
-	tag, err := r.db.Exec(ctx, `UPDATE hr.salary_grades SET code=$2,position_id=$3,job_level_id=$4,min_salary=$5,max_salary=$6,currency_id=$7,is_active=$8,updated_at=NOW() WHERE id=$1`,
+	tag, err := exec.Exec(ctx, `UPDATE hr.salary_grades SET code=$2,position_id=$3,job_level_id=$4,min_salary=$5,max_salary=$6,currency_id=$7,is_active=$8,updated_at=NOW() WHERE id=$1`,
 		id, strings.ToUpper(strings.TrimSpace(req.Code)), nullableInt(req.PositionID), nullableInt(req.JobLevelID), req.MinSalary, req.MaxSalary, req.CurrencyID, boolOrDefault(req.IsActive,true))
 	if err != nil { if isUniqueViolation(err) { return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_SALARY_GRADE", "Kode grade gaji sudah digunakan") }; return nil, err }
 	if tag.RowsAffected() == 0 { return nil, domain.NewAppError(domain.ErrNotFound, "SALARY_GRADE_NOT_FOUND", "Grade gaji tidak ditemukan") }
-	list, err := r.ListSalaryGrades(ctx); if err != nil { return nil, err }
+	list, err := r.listSalaryGrades(ctx, exec); if err != nil { return nil, err }
 	for _, g := range list { if g.ID == id { return &g, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "SALARY_GRADE_NOT_FOUND", "Grade gaji tidak ditemukan")
 }
@@ -932,7 +956,7 @@ func (r *EmployeeRepository) CreateSalaryGrade(ctx context.Context, exec DBTX, r
 		}
 		return nil, err
 	}
-	list, err := r.ListSalaryGrades(ctx)
+	list, err := r.listSalaryGrades(ctx, exec)
 	if err != nil {
 		return nil, err
 	}
@@ -945,22 +969,16 @@ func (r *EmployeeRepository) CreateSalaryGrade(ctx context.Context, exec DBTX, r
 }
 
 func (r *EmployeeRepository) GetSalaryGradeByID(ctx context.Context, id int) (*domain.SalaryGrade, error) {
-	var s domain.SalaryGrade
-	err := r.db.QueryRow(ctx, `
-		SELECT sg.id, sg.code, sg.position_id, p.name, sg.job_level_id, l.name,
-			   sg.min_salary, sg.max_salary, sg.currency_id, sg.is_active, sg.created_at, sg.updated_at
-		FROM hr.salary_grades sg
-		LEFT JOIN hr.job_positions p ON p.id = sg.position_id
-		LEFT JOIN hr.job_levels l ON l.id = sg.job_level_id
-		WHERE sg.id = $1
-	`, id).Scan(
-		&s.ID, &s.Code, &s.PositionID, &s.PositionName, &s.JobLevelID, &s.JobLevelName,
-		&s.MinSalary, &s.MaxSalary, &s.CurrencyID, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	list, err := r.listSalaryGrades(ctx, nil)
+	if err != nil {
+		return nil, err
 	}
-	return &s, err
+	for _, g := range list {
+		if g.ID == id {
+			return &g, nil
+		}
+	}
+	return nil, nil
 }
 
 func (r *EmployeeRepository) ListEmployeeSalaries(ctx context.Context, employeeID string) ([]domain.EmployeeSalary, error) {
@@ -1115,7 +1133,11 @@ func (r *EmployeeRepository) CreateAllowanceType(ctx context.Context, exec DBTX,
 }
 
 func (r *EmployeeRepository) ListEmployeeAllowances(ctx context.Context, employeeID string) ([]domain.EmployeeAllowance, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listEmployeeAllowances(ctx, nil, employeeID)
+}
+
+func (r *EmployeeRepository) listEmployeeAllowances(ctx context.Context, exec DBTX, employeeID string) ([]domain.EmployeeAllowance, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT ea.id::text, ea.employee_id::text, ea.allowance_type_id, at.code, at.name, at.is_taxable,
 			   ea.amount, ea.currency_id, ea.effective_from::text, ea.effective_to::text, ea.is_active, ea.created_at, ea.updated_at
 		FROM hr.employee_allowances ea
@@ -1142,7 +1164,11 @@ func (r *EmployeeRepository) ListEmployeeAllowances(ctx context.Context, employe
 }
 
 func (r *EmployeeRepository) GetEmployeeAllowanceByID(ctx context.Context, employeeID, allowanceID string) (*domain.EmployeeAllowance, error) {
-	list, err := r.ListEmployeeAllowances(ctx, employeeID)
+	return r.getEmployeeAllowanceByID(ctx, nil, employeeID, allowanceID)
+}
+
+func (r *EmployeeRepository) getEmployeeAllowanceByID(ctx context.Context, exec DBTX, employeeID, allowanceID string) (*domain.EmployeeAllowance, error) {
+	list, err := r.listEmployeeAllowances(ctx, exec, employeeID)
 	if err != nil { return nil, err }
 	for _, a := range list { if a.ID == allowanceID { return &a, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "ALLOWANCE_NOT_FOUND", "Tunjangan karyawan tidak ditemukan")
@@ -1157,7 +1183,7 @@ func (r *EmployeeRepository) CreateEmployeeAllowance(ctx context.Context, exec D
 		RETURNING id::text
 	`, employeeID, req.AllowanceTypeID, req.Amount, req.CurrencyID, req.EffectiveFrom, nullableStr(req.EffectiveTo), boolOrDefault(req.IsActive, true)).Scan(&id)
 	if err != nil { return nil, err }
-	return r.GetEmployeeAllowanceByID(ctx, employeeID, id)
+	return r.getEmployeeAllowanceByID(ctx, exec, employeeID, id)
 }
 
 func (r *EmployeeRepository) UpdateEmployeeAllowance(ctx context.Context, exec DBTX, employeeID, allowanceID string, req domain.UpsertEmployeeAllowanceRequest) (*domain.EmployeeAllowance, error) {
@@ -1168,7 +1194,7 @@ func (r *EmployeeRepository) UpdateEmployeeAllowance(ctx context.Context, exec D
 	`, allowanceID, employeeID, req.AllowanceTypeID, req.Amount, req.CurrencyID, req.EffectiveFrom, nullableStr(req.EffectiveTo), boolOrDefault(req.IsActive, true))
 	if err != nil { return nil, err }
 	if tag.RowsAffected() == 0 { return nil, domain.NewAppError(domain.ErrNotFound, "ALLOWANCE_NOT_FOUND", "Tunjangan karyawan tidak ditemukan") }
-	return r.GetEmployeeAllowanceByID(ctx, employeeID, allowanceID)
+	return r.getEmployeeAllowanceByID(ctx, exec, employeeID, allowanceID)
 }
 
 func (r *EmployeeRepository) DeleteEmployeeAllowance(ctx context.Context, exec DBTX, employeeID, allowanceID string) error {
@@ -1181,7 +1207,11 @@ func (r *EmployeeRepository) DeleteEmployeeAllowance(ctx context.Context, exec D
 
 // Commission Eligibility, Performance, Disciplinary & Offboarding
 func (r *EmployeeRepository) ListCommissionRules(ctx context.Context) ([]domain.CommissionEligibilityRule, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listCommissionRules(ctx, nil)
+}
+
+func (r *EmployeeRepository) listCommissionRules(ctx context.Context, exec DBTX) ([]domain.CommissionEligibilityRule, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT cr.id, cr.code, cr.name, cr.role_type, cr.position_id, jp.name,
 			   cr.min_tenure_months, COALESCE(cr.min_target_amount, 0), cr.is_active, cr.created_at, cr.updated_at
 		FROM hr.commission_eligibility_rules cr
@@ -1209,11 +1239,11 @@ func (r *EmployeeRepository) ListCommissionRules(ctx context.Context) ([]domain.
 
 func (r *EmployeeRepository) UpdateCommissionRule(ctx context.Context, exec DBTX, id int, req domain.UpsertCommissionRuleRequest) (*domain.CommissionEligibilityRule, error) {
 	if exec == nil { exec = r.db }
-	tag, err := r.db.Exec(ctx, `UPDATE hr.commission_eligibility_rules SET code=$2,name=$3,role_type=$4,position_id=$5,min_tenure_months=$6,min_target_amount=$7,is_active=$8,updated_at=NOW() WHERE id=$1`,
+	tag, err := exec.Exec(ctx, `UPDATE hr.commission_eligibility_rules SET code=$2,name=$3,role_type=$4,position_id=$5,min_tenure_months=$6,min_target_amount=$7,is_active=$8,updated_at=NOW() WHERE id=$1`,
 		id, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.RoleType, nullableInt(req.PositionID), req.MinTenureMonths, req.MinTargetAmount, boolOrDefault(req.IsActive,true))
 	if err != nil { if isUniqueViolation(err) { return nil, domain.NewAppError(domain.ErrDuplicate, "DUPLICATE_COMM_RULE", "Kode aturan komisi sudah digunakan") }; return nil, err }
 	if tag.RowsAffected() == 0 { return nil, domain.NewAppError(domain.ErrNotFound, "COMM_RULE_NOT_FOUND", "Aturan komisi tidak ditemukan") }
-	list, err := r.ListCommissionRules(ctx); if err != nil { return nil, err }
+	list, err := r.listCommissionRules(ctx, exec); if err != nil { return nil, err }
 	for _, c := range list { if c.ID == id { return &c, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "COMM_RULE_NOT_FOUND", "Aturan komisi tidak ditemukan")
 }
@@ -1239,7 +1269,7 @@ func (r *EmployeeRepository) CreateCommissionRule(ctx context.Context, exec DBTX
 		}
 		return nil, err
 	}
-	list, err := r.ListCommissionRules(ctx)
+	list, err := r.listCommissionRules(ctx, exec)
 	if err != nil {
 		return nil, err
 	}
@@ -1252,7 +1282,11 @@ func (r *EmployeeRepository) CreateCommissionRule(ctx context.Context, exec DBTX
 }
 
 func (r *EmployeeRepository) ListAppraisals(ctx context.Context, employeeID string) ([]domain.PerformanceAppraisal, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listAppraisals(ctx, nil, employeeID)
+}
+
+func (r *EmployeeRepository) listAppraisals(ctx context.Context, exec DBTX, employeeID string) ([]domain.PerformanceAppraisal, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT pa.id::text, pa.employee_id::text, pa.reviewer_employee_id::text, rev.full_name,
 			   pa.appraisal_period, pa.score, pa.rating, pa.notes, pa.reviewed_at, pa.created_at
 		FROM hr.performance_appraisals pa
@@ -1276,7 +1310,11 @@ func (r *EmployeeRepository) ListAppraisals(ctx context.Context, employeeID stri
 }
 
 func (r *EmployeeRepository) GetAppraisalByID(ctx context.Context, employeeID, id string) (*domain.PerformanceAppraisal, error) {
-	list, err := r.ListAppraisals(ctx, employeeID)
+	return r.getAppraisalByID(ctx, nil, employeeID, id)
+}
+
+func (r *EmployeeRepository) getAppraisalByID(ctx context.Context, exec DBTX, employeeID, id string) (*domain.PerformanceAppraisal, error) {
+	list, err := r.listAppraisals(ctx, exec, employeeID)
 	if err != nil { return nil, err }
 	for _, a := range list { if a.ID == id { return &a, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "APPRAISAL_NOT_FOUND", "Data appraisal tidak ditemukan")
@@ -1290,14 +1328,14 @@ func (r *EmployeeRepository) CreateAppraisal(ctx context.Context, exec DBTX, emp
 		RETURNING id::text
 	`, employeeID, nullableStr(req.ReviewerEmployeeID), strings.TrimSpace(req.AppraisalPeriod), req.Score, nullableStr(req.Rating), nullableStr(req.Notes)).Scan(&id)
 	if err != nil { return nil, err }
-	return r.GetAppraisalByID(ctx, employeeID, id)
+	return r.getAppraisalByID(ctx, exec, employeeID, id)
 }
 func (r *EmployeeRepository) UpdateAppraisal(ctx context.Context, exec DBTX, employeeID, id string, req domain.CreateAppraisalRequest) (*domain.PerformanceAppraisal, error) {
 	if exec == nil { exec = r.db }
 	tag, err := exec.Exec(ctx, `UPDATE hr.performance_appraisals SET reviewer_employee_id=$3::uuid, appraisal_period=$4, score=$5, rating=$6, notes=$7 WHERE id=$1::uuid AND employee_id=$2::uuid`, id, employeeID, nullableStr(req.ReviewerEmployeeID), strings.TrimSpace(req.AppraisalPeriod), req.Score, nullableStr(req.Rating), nullableStr(req.Notes))
 	if err != nil { return nil, err }
 	if tag.RowsAffected()==0 { return nil, domain.NewAppError(domain.ErrNotFound, "APPRAISAL_NOT_FOUND", "Data appraisal tidak ditemukan") }
-	return r.GetAppraisalByID(ctx, employeeID, id)
+	return r.getAppraisalByID(ctx, exec, employeeID, id)
 }
 func (r *EmployeeRepository) DeleteAppraisal(ctx context.Context, exec DBTX, employeeID, id string) error {
 	if exec == nil { exec = r.db }
@@ -1308,7 +1346,11 @@ func (r *EmployeeRepository) DeleteAppraisal(ctx context.Context, exec DBTX, emp
 }
 
 func (r *EmployeeRepository) ListDisciplinaryActions(ctx context.Context, employeeID string) ([]domain.DisciplinaryAction, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listDisciplinaryActions(ctx, nil, employeeID)
+}
+
+func (r *EmployeeRepository) listDisciplinaryActions(ctx context.Context, exec DBTX, employeeID string) ([]domain.DisciplinaryAction, error) {
+	rows, err := r.q(exec).Query(ctx, `
 		SELECT da.id::text, da.employee_id::text, da.action_type, da.reason, da.action_date::text,
 			   da.issued_by_employee_id::text, iss.full_name, da.document_url, da.created_at
 		FROM hr.disciplinary_actions da
@@ -1332,7 +1374,11 @@ func (r *EmployeeRepository) ListDisciplinaryActions(ctx context.Context, employ
 }
 
 func (r *EmployeeRepository) GetDisciplinaryActionByID(ctx context.Context, employeeID, id string) (*domain.DisciplinaryAction, error) {
-	list, err := r.ListDisciplinaryActions(ctx, employeeID)
+	return r.getDisciplinaryActionByID(ctx, nil, employeeID, id)
+}
+
+func (r *EmployeeRepository) getDisciplinaryActionByID(ctx context.Context, exec DBTX, employeeID, id string) (*domain.DisciplinaryAction, error) {
+	list, err := r.listDisciplinaryActions(ctx, exec, employeeID)
 	if err != nil { return nil, err }
 	for _, d := range list { if d.ID == id { return &d, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "DISCIPLINARY_NOT_FOUND", "Data tindakan disipliner tidak ditemukan")
@@ -1346,14 +1392,14 @@ func (r *EmployeeRepository) CreateDisciplinaryAction(ctx context.Context, exec 
 		RETURNING id::text
 	`, employeeID, req.ActionType, strings.TrimSpace(req.Reason), req.ActionDate, nullableStr(req.IssuedByEmployeeID), nullableStr(req.DocumentURL)).Scan(&id)
 	if err != nil { return nil, err }
-	return r.GetDisciplinaryActionByID(ctx, employeeID, id)
+	return r.getDisciplinaryActionByID(ctx, exec, employeeID, id)
 }
 func (r *EmployeeRepository) UpdateDisciplinaryAction(ctx context.Context, exec DBTX, employeeID, id string, req domain.CreateDisciplinaryRequest) (*domain.DisciplinaryAction, error) {
 	if exec == nil { exec = r.db }
 	tag, err := exec.Exec(ctx, `UPDATE hr.disciplinary_actions SET action_type=$3, reason=$4, action_date=$5::date, issued_by_employee_id=$6::uuid, document_url=$7 WHERE id=$1::uuid AND employee_id=$2::uuid`, id, employeeID, req.ActionType, strings.TrimSpace(req.Reason), req.ActionDate, nullableStr(req.IssuedByEmployeeID), nullableStr(req.DocumentURL))
 	if err != nil { return nil, err }
 	if tag.RowsAffected()==0 { return nil, domain.NewAppError(domain.ErrNotFound, "DISCIPLINARY_NOT_FOUND", "Data tindakan disipliner tidak ditemukan") }
-	return r.GetDisciplinaryActionByID(ctx, employeeID, id)
+	return r.getDisciplinaryActionByID(ctx, exec, employeeID, id)
 }
 func (r *EmployeeRepository) DeleteDisciplinaryAction(ctx context.Context, exec DBTX, employeeID, id string) error {
 	if exec == nil { exec = r.db }
@@ -1388,7 +1434,7 @@ func (r *EmployeeRepository) ListTerminationReasons(ctx context.Context) ([]doma
 func (r *EmployeeRepository) UpdateTerminationReason(ctx context.Context, exec DBTX, id int, req domain.UpsertTerminationReasonRequest) (*domain.TerminationReason, error) {
 	if exec == nil { exec = r.db }
 	var tr domain.TerminationReason
-	err := exec.QueryRow(ctx, `UPDATE hr.termination_reasons SET code=$2,name=$3,reason_category=$4,is_active=$5,updated_at=NOW() WHERE id=$1
+	err := exec.QueryRow(ctx, `UPDATE hr.termination_reasons SET code=$2,name=$3,reason_category=$4,is_active=$5 WHERE id=$1
 		RETURNING id,code,name,reason_category,is_active,created_at`, id, strings.ToUpper(strings.TrimSpace(req.Code)), strings.TrimSpace(req.Name), req.ReasonCategory, boolOrDefault(req.IsActive,true)).
 		Scan(&tr.ID,&tr.Code,&tr.Name,&tr.ReasonCategory,&tr.IsActive,&tr.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "TERMINATION_REASON_NOT_FOUND", "Alasan terminasi tidak ditemukan") }
@@ -1398,7 +1444,7 @@ func (r *EmployeeRepository) UpdateTerminationReason(ctx context.Context, exec D
 
 func (r *EmployeeRepository) DeactivateTerminationReason(ctx context.Context, exec DBTX, id int) error {
 	if exec == nil { exec = r.db }
-	tag, err := exec.Exec(ctx, `UPDATE hr.termination_reasons SET is_active=false, updated_at=NOW() WHERE id=$1`, id)
+	tag, err := exec.Exec(ctx, `UPDATE hr.termination_reasons SET is_active=false WHERE id=$1`, id)
 	if err != nil { return err }
 	if tag.RowsAffected()==0 { return domain.NewAppError(domain.ErrNotFound, "TERM_REASON_NOT_FOUND", "Alasan terminasi tidak ditemukan") }
 	return nil
@@ -1423,9 +1469,13 @@ func (r *EmployeeRepository) CreateTerminationReason(ctx context.Context, exec D
 }
 
 func (r *EmployeeRepository) GetTerminationByEmployee(ctx context.Context, employeeID string) (*domain.EmployeeTermination, error) {
+	return r.getTerminationByEmployee(ctx, nil, employeeID)
+}
+
+func (r *EmployeeRepository) getTerminationByEmployee(ctx context.Context, exec DBTX, employeeID string) (*domain.EmployeeTermination, error) {
 	var t domain.EmployeeTermination
-	err := r.db.QueryRow(ctx, `
-		SELECT et.id::text, et.employee_id::text, e.full_name, et.termination_reason_id::text,
+	err := r.q(exec).QueryRow(ctx, `
+		SELECT et.id::text, et.employee_id::text, e.full_name, et.termination_reason_id,
 			   tr.name, tr.reason_category, et.termination_date::text, et.last_working_date::text,
 			   COALESCE(et.severance_amount, 0), et.handover_notes, et.exit_clearance_status, et.created_at, et.updated_at
 		FROM hr.employee_terminations et
@@ -1464,7 +1514,7 @@ func (r *EmployeeRepository) UpsertTermination(ctx context.Context, exec DBTX, e
 	}
 
 	var reasonCat string
-	if err := exec.QueryRow(ctx, `SELECT reason_category FROM hr.termination_reasons WHERE id = $1::uuid`, req.TerminationReasonID).Scan(&reasonCat); err != nil {
+	if err := exec.QueryRow(ctx, `SELECT reason_category FROM hr.termination_reasons WHERE id = $1`, req.TerminationReasonID).Scan(&reasonCat); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.NewAppError(domain.ErrNotFound, "REASON_NOT_FOUND", "Alasan berhenti tidak ditemukan")
 		}
@@ -1511,8 +1561,9 @@ func (r *EmployeeRepository) UpsertTermination(ctx context.Context, exec DBTX, e
 	}
 	if own {
 		if err := tx.Commit(ctx); err != nil { return nil, err }
+		exec = nil
 	}
-	return r.GetTerminationByEmployee(ctx, employeeID)
+	return r.getTerminationByEmployee(ctx, exec, employeeID)
 }
 
 func (r *EmployeeRepository) DeleteTermination(ctx context.Context, exec DBTX, employeeID string) error {

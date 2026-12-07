@@ -117,29 +117,15 @@ func TestHRIntegration_RollbackSafeScenarios(t *testing.T) {
 		t.Fatalf("expected 1 active primary, got %d", activePrimary)
 	}
 
-	// 3) STR/SIP validation (DB/application rule mirror): reject sip after str
-	err = func() error {
-		_, e := tx.Exec(ctx, `INSERT INTO hr.medical_practitioner_details (employee_id,str_number,str_expiry_date,sip_number,sip_expiry_date,is_doctor,is_therapist)
-			VALUES ($1::uuid,'STR-X','2026-01-01','SIP-X','2026-02-01',true,false)`, empID)
-		return e
-	}()
-	// DB may not have a check constraint; application enforces. If insert succeeded, clean up and assert via app-level rule simulation.
+	// 3) STR/SIP validation: reject sip after str. Use a savepoint so the
+	// expected DB check violation does not poison the surrounding transaction.
+	mustExec(t, ctx, tx, `SAVEPOINT str_probe`)
+	_, err = tx.Exec(ctx, `INSERT INTO hr.medical_practitioner_details (employee_id,str_number,str_expiry_date,sip_number,sip_expiry_date,is_doctor,is_therapist)
+		VALUES ($1::uuid,'STR-X','2026-01-01','SIP-X','2026-02-01',true,false)`, empID)
 	if err == nil {
-		// no DB constraint; simulate service validation rule
-		str := "2026-01-01"
-		sip := "2026-02-01"
-		if !(sip <= str) {
-			// expected invalid by app rule
-			mustExec(t, ctx, tx, `DELETE FROM hr.medical_practitioner_details WHERE employee_id=$1::uuid`, empID)
-		} else {
-			t.Fatalf("SIP after STR should be invalid")
-		}
-	} else {
-		// constraint blocked it (also acceptable)
-		// rollback savepoint effect not available; tx poisoned on pgx - so use separate check below in fresh tx scope is not possible.
-		// Instead, just note: this path would fail tx; avoid by not running invalid insert on shared tx.
-		t.Fatalf("unexpected DB error on STR/SIP probe (use app-level validation path): %v", err)
+		t.Fatalf("expected SIP after STR to be rejected")
 	}
+	mustExec(t, ctx, tx, `ROLLBACK TO SAVEPOINT str_probe`)
 	mustExec(t, ctx, tx, `INSERT INTO hr.medical_practitioner_details (employee_id,str_number,str_expiry_date,sip_number,sip_expiry_date,is_doctor,is_therapist)
 		VALUES ($1::uuid,'STR-OK','2027-01-01','SIP-OK','2026-12-31',true,false)`, empID)
 

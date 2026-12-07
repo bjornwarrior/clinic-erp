@@ -57,8 +57,14 @@ func (r *MedicalRepository) ListMedicalDetails(ctx context.Context) ([]domain.Me
 }
 
 func (r *MedicalRepository) GetMedicalDetailByEmployee(ctx context.Context, employeeID string) (*domain.MedicalPractitionerDetail, error) {
+	return r.getMedicalDetailByEmployee(ctx, nil, employeeID)
+}
+
+func (r *MedicalRepository) getMedicalDetailByEmployee(ctx context.Context, exec DBTX, employeeID string) (*domain.MedicalPractitionerDetail, error) {
 	var m domain.MedicalPractitionerDetail
-	err := r.db.QueryRow(ctx, `
+	var q DBTX = r.db
+	if exec != nil { q = exec }
+	err := q.QueryRow(ctx, `
 		SELECT m.id::text, m.employee_id::text, e.full_name, e.employee_number,
 			   m.str_number, m.str_expiry_date::text, m.sip_number, m.sip_expiry_date::text,
 			   m.specialty_id, ps.name, m.is_doctor, m.is_therapist,
@@ -111,7 +117,7 @@ func (r *MedicalRepository) UpsertMedicalDetail(ctx context.Context, exec DBTX, 
 		}
 		return nil, err
 	}
-	return r.GetMedicalDetailByEmployee(ctx, employeeID)
+	return r.getMedicalDetailByEmployee(ctx, exec, employeeID)
 }
 
 func (r *MedicalRepository) DeleteMedicalDetail(ctx context.Context, exec DBTX, employeeID string) error {
@@ -123,7 +129,13 @@ func (r *MedicalRepository) DeleteMedicalDetail(ctx context.Context, exec DBTX, 
 }
 
 func (r *MedicalRepository) ListScheduleConfigs(ctx context.Context, employeeID *string, outletID *int) ([]domain.PractitionerScheduleConfig, error) {
-	rows, err := r.db.Query(ctx, `
+	return r.listScheduleConfigs(ctx, nil, employeeID, outletID)
+}
+
+func (r *MedicalRepository) listScheduleConfigs(ctx context.Context, exec DBTX, employeeID *string, outletID *int) ([]domain.PractitionerScheduleConfig, error) {
+	var q DBTX = r.db
+	if exec != nil { q = exec }
+	rows, err := q.Query(ctx, `
 		SELECT c.id::text, c.employee_id::text, e.full_name, c.outlet_id, o.name,
 			   c.max_daily_slots, c.max_weekly_hours, c.day_of_week,
 			   c.start_time::text, c.end_time::text, c.is_active, c.created_at, c.updated_at
@@ -169,7 +181,7 @@ func (r *MedicalRepository) CreateScheduleConfig(ctx context.Context, exec DBTX,
 		}
 		return nil, err
 	}
-	list, err := r.ListScheduleConfigs(ctx, &req.EmployeeID, nil)
+	list, err := r.listScheduleConfigs(ctx, exec, &req.EmployeeID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +194,11 @@ func (r *MedicalRepository) CreateScheduleConfig(ctx context.Context, exec DBTX,
 }
 
 func (r *MedicalRepository) GetScheduleConfigByID(ctx context.Context, id string) (*domain.PractitionerScheduleConfig, error) {
-	list, err := r.ListScheduleConfigs(ctx, nil, nil)
+	return r.getScheduleConfigByID(ctx, nil, id)
+}
+
+func (r *MedicalRepository) getScheduleConfigByID(ctx context.Context, exec DBTX, id string) (*domain.PractitionerScheduleConfig, error) {
+	list, err := r.listScheduleConfigs(ctx, exec, nil, nil)
 	if err != nil { return nil, err }
 	for _, c := range list { if c.ID == id { return &c, nil } }
 	return nil, domain.NewAppError(domain.ErrNotFound, "SCHEDULE_CFG_NOT_FOUND", "Konfigurasi kuota praktik tidak ditemukan")
@@ -195,7 +211,7 @@ func (r *MedicalRepository) UpdateScheduleConfig(ctx context.Context, exec DBTX,
 	`, id, req.EmployeeID, req.OutletID, req.MaxDailySlots, req.MaxWeeklyHours, req.DayOfWeek, nullableStr(req.StartTime), nullableStr(req.EndTime), boolOrDefault(req.IsActive,true))
 	if err != nil { if isCheckViolation(err) || isForeignKeyViolation(err) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SCHEDULE_CFG", "Aturan kuota atau jam praktik tidak valid") }; return nil, err }
 	if tag.RowsAffected()==0 { return nil, domain.NewAppError(domain.ErrNotFound, "SCHEDULE_CFG_NOT_FOUND", "Konfigurasi kuota praktik tidak ditemukan") }
-	return r.GetScheduleConfigByID(ctx, id)
+	return r.getScheduleConfigByID(ctx, exec, id)
 }
 func (r *MedicalRepository) DeleteScheduleConfig(ctx context.Context, exec DBTX, id string) error {
 	if exec == nil { exec = r.db }
