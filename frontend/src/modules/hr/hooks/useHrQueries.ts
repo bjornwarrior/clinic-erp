@@ -1,6 +1,17 @@
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient, type ApiEnvelope } from '../../../api/client'
 import { attendanceApi, hrApi } from '../services/hrApi'
+
+/** Debounces a fast-changing value (for example a search box) before it is used in a query key. */
+export function useDebouncedValue<T>(value: T, delayMs = 350): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [value, delayMs])
+  return debounced
+}
 
 export interface SimpleOption {
   id: number | string
@@ -90,8 +101,11 @@ export function useTerminationReasons() {
   return useQuery({ queryKey: ['hr-termination-reasons'], queryFn: hrApi.listTerminationReasons })
 }
 
-export function useMedicalPractitioners() {
-  return useQuery({ queryKey: ['hr-medical-practitioners'], queryFn: hrApi.listMedicalPractitioners })
+export function useMedicalPractitioners(params: { search?: string; status?: string } = {}) {
+  return useQuery({
+    queryKey: ['hr-medical-practitioners', params],
+    queryFn: () => hrApi.listMedicalPractitioners(params),
+  })
 }
 
 export function useShifts() {

@@ -20,7 +20,17 @@ func NewMedicalHandler(svc *service.MedicalService) *MedicalHandler {
 }
 
 func (h *MedicalHandler) ListMedicalDetails(c echo.Context) error {
-	items, err := h.svc.ListMedicalDetails(c.Request().Context())
+	status := strings.ToUpper(strings.TrimSpace(c.QueryParam("status")))
+	switch status {
+	case "", "VALID", "ACTIVE", "EXPIRING_SOON", "EXPIRED", "MISSING", "INCOMPLETE":
+	default:
+		return response.Error(c, http.StatusBadRequest, "Parameter status STR/SIP tidak valid", "INVALID_FILTER")
+	}
+
+	items, err := h.svc.ListMedicalDetails(c.Request().Context(), domain.MedicalComplianceFilter{
+		Search: c.QueryParam("search"),
+		Status: status,
+	})
 	if err != nil {
 		return handleError(c, err)
 	}

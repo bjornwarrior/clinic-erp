@@ -1,16 +1,19 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ShieldCheck, Stethoscope } from 'lucide-react'
+import { Loader2, Search, ShieldCheck, Stethoscope } from 'lucide-react'
 import { Alert, Button, EmptyState, Field, LoadingBlock, PageHeader, SectionCard, SelectInput, TextInput, Toggle } from '../../catalog/ui'
 import { extractErrorMessage } from '../../../api/client'
 import { MedicalLicenseBadge } from '../components/MedicalLicenseBadge'
 import { PractitionerQuotaCard } from '../components/PractitionerQuotaCard'
-import { useMedicalPractitioners, useOutlets, useSpecialties } from '../hooks/useHrQueries'
+import { useDebouncedValue, useMedicalPractitioners, useOutlets, useSpecialties } from '../hooks/useHrQueries'
 import { hrApi } from '../services/hrApi'
 
 export function MedicalCompliancePage() {
   const qc = useQueryClient()
-  const practitioners = useMedicalPractitioners()
+  const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search, 350)
+  const [licenseStatus, setLicenseStatus] = useState('')
+  const practitioners = useMedicalPractitioners({ search: debouncedSearch.trim() || undefined, status: licenseStatus || undefined })
   const outlets = useOutlets()
   const specialties = useSpecialties()
   const [selectedId, setSelectedId] = useState('')
@@ -65,8 +68,27 @@ export function MedicalCompliancePage() {
 
       <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
         <SectionCard title="Daftar Praktisi & Status Lisensi" description="Badge merah = SIP kedaluwarsa / kritis. STR seumur hidup diizinkan (expiry NULL).">
+          <div className="mb-3 grid gap-2 md:grid-cols-[1fr_220px]">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+              <TextInput
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama / NIP / nomor STR / nomor SIP..."
+                className="pl-9 pr-9"
+              />
+              {practitioners.isFetching && <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[var(--text-secondary)]" />}
+            </div>
+            <SelectInput value={licenseStatus} onChange={(e) => setLicenseStatus(e.target.value)}>
+              <option value="">Semua Status STR / SIP</option>
+              <option value="VALID">Aktif / Valid</option>
+              <option value="EXPIRING_SOON">Segera Kedaluwarsa</option>
+              <option value="EXPIRED">Kedaluwarsa</option>
+              <option value="MISSING">Belum Lengkap / Tidak Ada</option>
+            </SelectInput>
+          </div>
           {practitioners.isLoading ? <LoadingBlock label="Memuat praktisi..." /> : (practitioners.data ?? []).length === 0 ? (
-            <EmptyState icon={Stethoscope} title="Belum ada data praktisi medis" description="Isi detail STR/SIP pada karyawan berperan dokter/terapis." />
+            <EmptyState icon={Stethoscope} title="Tidak ada praktisi yang cocok" description={search.trim() || licenseStatus ? 'Ubah kata kunci atau filter status STR/SIP untuk melihat data lain.' : 'Isi detail STR/SIP pada karyawan berperan dokter/terapis.'} />
           ) : (
             <div className="space-y-2">
               {(practitioners.data ?? []).map((p) => (

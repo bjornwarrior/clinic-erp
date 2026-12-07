@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/username/project-erp/backend/internal/modules/hr/domain"
+	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
 type MedicalRepository struct {
@@ -22,18 +23,65 @@ func NewMedicalRepository(db *pgxpool.Pool) *MedicalRepository {
 func (r *MedicalRepository) Begin(ctx context.Context) (pgx.Tx, error) { return r.db.Begin(ctx) }
 func (r *MedicalRepository) DB() *pgxpool.Pool { return r.db }
 
-func (r *MedicalRepository) ListMedicalDetails(ctx context.Context) ([]domain.MedicalPractitionerDetail, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT m.id::text, m.employee_id::text, e.full_name, e.employee_number,
-			   m.str_number, m.str_expiry_date::text, m.sip_number, m.sip_expiry_date::text,
-			   m.specialty_id, ps.name, m.is_doctor, m.is_therapist,
-			   CASE WHEN m.sip_expiry_date IS NULL THEN NULL ELSE (m.sip_expiry_date - CURRENT_DATE)::int END AS days_until_sip,
-			   m.created_at, m.updated_at
-		FROM hr.medical_practitioner_details m
-		JOIN hr.employees e ON e.id = m.employee_id
-		LEFT JOIN master.practitioner_specialties ps ON ps.id = m.specialty_id
-		ORDER BY m.sip_expiry_date ASC NULLS LAST, e.full_name ASC
-	`)
+func (r *MedicalRepository) ListMedicalDetails(ctx context.Context, filter domain.MedicalComplianceFilter) ([]domain.MedicalPractitionerDetail, error) {
+	return r.listMedicalDetails(ctx, nil, filter)
+}
+
+func (r *MedicalRepository) listMedicalDetails(ctx context.Context, exec DBTX, filter domain.MedicalComplianceFilter) ([]domain.MedicalPractitionerDetail, error) {
+	search := queryutil.EscapeLikePattern(filter.Search)
+	status := strings.ToUpper(strings.TrimSpace(filter.Status))
+	switch status {
+	case "ACTIVE":
+		status = "VALID"
+	case "INCOMPLETE":
+		status = "MISSING"
+	}
+
+	var q DBTX = r.db
+	if exec != nil {
+		q = exec
+	}
+
+	rows, err := q.Query(ctx, `
+		WITH practitioners AS (
+			SELECT m.id::text AS id, m.employee_id::text AS employee_id,
+				   e.full_name, e.employee_number,
+				   m.str_number, m.str_expiry_date::text AS str_expiry_date,
+				   m.sip_number, m.sip_expiry_date::text AS sip_expiry_date,
+				   m.specialty_id, ps.name AS specialty_name, m.is_doctor, m.is_therapist,
+				   CASE WHEN m.sip_expiry_date IS NULL THEN NULL ELSE (m.sip_expiry_date - CURRENT_DATE)::int END AS days_until_sip,
+				   m.created_at, m.updated_at,
+				   CASE
+					   WHEN NULLIF(btrim(COALESCE(m.str_number, '')), '') IS NULL
+							OR NULLIF(btrim(COALESCE(m.sip_number, '')), '') IS NULL
+							OR m.sip_expiry_date IS NULL THEN 'MISSING'
+					   WHEN LEAST(
+							COALESCE(m.sip_expiry_date, DATE '9999-12-31'),
+							COALESCE(m.str_expiry_date, DATE '9999-12-31')
+					   ) < CURRENT_DATE THEN 'EXPIRED'
+					   WHEN LEAST(
+							COALESCE(m.sip_expiry_date, DATE '9999-12-31'),
+							COALESCE(m.str_expiry_date, DATE '9999-12-31')
+					   ) <= CURRENT_DATE + 90 THEN 'EXPIRING_SOON'
+					   ELSE 'VALID'
+				   END AS license_status
+			FROM hr.medical_practitioner_details m
+			JOIN hr.employees e ON e.id = m.employee_id
+			LEFT JOIN master.practitioner_specialties ps ON ps.id = m.specialty_id
+		)
+		SELECT id, employee_id, full_name, employee_number,
+			   str_number, str_expiry_date, sip_number, sip_expiry_date,
+			   specialty_id, specialty_name, is_doctor, is_therapist,
+			   days_until_sip, created_at, updated_at
+		FROM practitioners
+		WHERE ($1 = ''
+			   OR full_name ILIKE '%' || $1 || '%' ESCAPE '\'
+			   OR employee_number ILIKE '%' || $1 || '%' ESCAPE '\'
+			   OR str_number ILIKE '%' || $1 || '%' ESCAPE '\'
+			   OR sip_number ILIKE '%' || $1 || '%' ESCAPE '\')
+		  AND ($2 = '' OR license_status = $2)
+		ORDER BY sip_expiry_date ASC NULLS LAST, full_name ASC
+	`, search, status)
 	if err != nil {
 		return nil, fmt.Errorf("list medical details: %w", err)
 	}

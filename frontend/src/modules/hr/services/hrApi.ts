@@ -156,7 +156,7 @@ export const hrApi = {
   deactivateCommissionRule: async (id: number) => { await apiClient.delete(`/hr/commission-rules/${id}`) },
 
   // Medical
-  listMedicalPractitioners: async () => (await apiClient.get<ApiEnvelope<MedicalPractitionerDetail[]>>('/hr/medical-practitioners')).data.data,
+  listMedicalPractitioners: async (params: { search?: string; status?: string } = {}) => (await apiClient.get<ApiEnvelope<MedicalPractitionerDetail[]>>('/hr/medical-practitioners', { params })).data.data,
   upsertMedicalDetail: async (id: string, payload: Partial<MedicalPractitionerDetail>) => (await apiClient.put<ApiEnvelope<MedicalPractitionerDetail>>(`/hr/employees/${id}/medical-details`, payload)).data.data,
   deleteMedicalDetail: async (id: string) => { await apiClient.delete(`/hr/employees/${id}/medical-details`) },
   checkPractitionerEligibility: async (id: string, targetDate: string, outletId?: number) => {

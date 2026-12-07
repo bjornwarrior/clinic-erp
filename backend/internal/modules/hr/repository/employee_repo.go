@@ -69,7 +69,7 @@ func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmp
 	if err := r.db.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM hr.employees e
-		WHERE ($1 = '' OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\' OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\')
+		WHERE ($1 = '' OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\' OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\' OR e.email ILIKE '%' || $1 || '%' ESCAPE '\' OR e.phone_number ILIKE '%' || $1 || '%' ESCAPE '\')
 		  AND ($2::int IS NULL OR e.company_id = $2::int)
 		  AND ($3::int IS NULL OR e.home_outlet_id = $3::int)
 		  AND ($4 = '' OR e.employment_status = $4)

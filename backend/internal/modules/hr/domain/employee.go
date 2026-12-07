@@ -145,6 +145,11 @@ type EmployeeContract struct {
 }
 
 // Medical Compliance & Credentials
+type MedicalComplianceFilter struct {
+	Search string
+	Status string
+}
+
 type MedicalPractitionerDetail struct {
 	ID            string    `json:"id"`
 	EmployeeID    string    `json:"employee_id"`

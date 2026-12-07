@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BadgeCheck, Building2, History, Plus, Search, Stethoscope, Trash2, UserRound, Wallet } from 'lucide-react'
+import { BadgeCheck, Building2, History, Loader2, Plus, Search, Stethoscope, Trash2, UserRound, Wallet } from 'lucide-react'
 import { Alert, Badge, Button, EmptyState, Field, LoadingBlock, PageHeader, SectionCard, SelectInput, TabBar, TextInput, Toggle } from '../../catalog/ui'
 import { extractErrorMessage } from '../../../api/client'
 import { PermissionGuard } from '../../../components/PermissionGuard'
 import { EmployeeFormTabs } from '../components/EmployeeFormTabs'
 import { useQuery } from '@tanstack/react-query'
-import { useAllowanceTypes, useBanks, useCompanies, useCurrencies, useEmployeeProfile, useEmployees, useEmploymentTypes, useJobLevels, useJobPositions, useOutlets, useSalaryGrades, useSpecialties, useTerminationReasons } from '../hooks/useHrQueries'
+import { useAllowanceTypes, useBanks, useCompanies, useCurrencies, useDebouncedValue, useEmployeeProfile, useEmployees, useEmploymentTypes, useJobLevels, useJobPositions, useOutlets, useSalaryGrades, useSpecialties, useTerminationReasons } from '../hooks/useHrQueries'
 import { hrApi } from '../services/hrApi'
+import { fileUrl } from '../utils/fileUrl'
 
 const TABS = [
   { id: 'profile', label: 'Profil & PII', icon: UserRound },
@@ -21,13 +22,14 @@ const TABS = [
 export function EmployeeDirectoryPage() {
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search, 350)
   const [status, setStatus] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [tab, setTab] = useState('profile')
   const [banner, setBanner] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
-  const employees = useEmployees({ search: search || undefined, employment_status: status || undefined, limit: 30 })
+  const employees = useEmployees({ search: debouncedSearch.trim() || undefined, employment_status: status || undefined, limit: 30 })
   const profile = useEmployeeProfile(selectedId)
   const outlets = useOutlets()
   const positions = useJobPositions()
@@ -185,7 +187,13 @@ export function EmployeeDirectoryPage() {
           <div className="space-y-3">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
-              <TextInput value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari nama / NIK..." className="pl-9" />
+              <TextInput
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama / NIP / email / no. HP..."
+                className="pl-9 pr-9"
+              />
+              {employees.isFetching && <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[var(--text-secondary)]" />}
             </div>
             <SelectInput value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">Semua status</option>
@@ -194,11 +202,22 @@ export function EmployeeDirectoryPage() {
             <div className="max-h-[62vh] space-y-2 overflow-auto pr-1">
               {employees.isLoading ? <LoadingBlock label="Memuat karyawan..." /> : list.length === 0 ? <EmptyState icon={UserRound} title="Belum ada karyawan" description="Tambahkan karyawan pertama Anda." /> : list.map((e) => (
                 <button key={e.id} type="button" onClick={() => setSelectedId(e.id)} className={`w-full rounded-xl border px-3 py-2.5 text-left transition ${selectedId === e.id ? 'border-[var(--primary)] bg-[var(--primary-soft-bg)]' : 'border-[var(--border-card)] hover:border-[var(--primary)]/50'}`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{e.full_name}</p>
-                    <Badge tone={e.employment_status === 'ACTIVE' ? 'success' : e.employment_status === 'PROBATION' ? 'info' : 'neutral'}>{e.employment_status}</Badge>
+                  <div className="flex items-center gap-2.5">
+                    {e.photo_url ? (
+                      <img src={fileUrl(e.photo_url)} alt={e.full_name} className="h-10 w-10 shrink-0 rounded-lg border border-[var(--border-card)] object-cover" />
+                    ) : (
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]">
+                        <UserRound className="h-4 w-4 text-[var(--text-secondary)]" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{e.full_name}</p>
+                        <Badge tone={e.employment_status === 'ACTIVE' ? 'success' : e.employment_status === 'PROBATION' ? 'info' : 'neutral'}>{e.employment_status}</Badge>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-secondary)]">{e.employee_number} {e.home_outlet_name ? `• ${e.home_outlet_name}` : ''}</p>
+                    </div>
                   </div>
-                  <p className="mt-0.5 font-mono text-[11px] text-[var(--text-secondary)]">{e.employee_number} {e.home_outlet_name ? `• ${e.home_outlet_name}` : ''}</p>
                 </button>
               ))}
             </div>

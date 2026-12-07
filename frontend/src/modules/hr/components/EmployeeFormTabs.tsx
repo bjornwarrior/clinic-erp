@@ -6,16 +6,10 @@ import { extractErrorMessage } from '../../../api/client'
 import { hrApi } from '../services/hrApi'
 import type { Employee, EmployeeFamily, EmployeePersonalDetail, EmployeeProfileBundle } from '../types/hr'
 import { useBanks, useCompanies, useOutlets } from '../hooks/useHrQueries'
+import { fileUrl } from '../utils/fileUrl'
 
-function fileUrl(url?: string | null) {
-  if (!url) return ''
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) return url
-  const base = (import.meta as any).env?.VITE_API_URL || 'http://localhost:8080/api/v1'
-  // base may end with /api/v1; uploads served at origin root
-  const origin = base.replace(/\/?api\/v1\/?$/, '')
-  return `${origin}${url.startsWith('/') ? '' : '/'}${url}`
-}
-
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024
+const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
 interface Props {
   selected: Employee | null
@@ -179,10 +173,20 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
   })
 
   const [uploadingPhoto, setUploadingPhoto] = useState<'avatar' | 'formal' | null>(null)
+  const [clearingPhoto, setClearingPhoto] = useState<'avatar' | 'formal' | null>(null)
 
   const uploadPhoto = async (photoType: 'avatar' | 'formal', file: File | null) => {
     if (!file) return
-    setErr(null); setOk(null); setUploadingPhoto(photoType)
+    setErr(null); setOk(null)
+    if (file.size > MAX_PHOTO_BYTES) {
+      setErr('Ukuran foto maksimal 5MB. Pilih file yang lebih kecil.')
+      return
+    }
+    if (file.type && !ALLOWED_PHOTO_TYPES.includes(file.type)) {
+      setErr('Format foto harus JPG, PNG, atau WEBP.')
+      return
+    }
+    setUploadingPhoto(photoType)
     try {
       if (selected) {
         const res = await hrApi.uploadPhoto(selected.id, photoType, file)
@@ -202,6 +206,41 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
     finally { setUploadingPhoto(null) }
   }
 
+  const removePhoto = async (photoType: 'avatar' | 'formal') => {
+    setErr(null); setOk(null); setClearingPhoto(photoType)
+    try {
+      if (selected) {
+        // Persist the removal immediately, keeping every other core field intact.
+        const saved = await hrApi.updateEmployee(selected.id, {
+          employee_number: selected.employee_number,
+          company_id: selected.company_id,
+          home_outlet_id: selected.home_outlet_id ?? null,
+          full_name: selected.full_name,
+          legal_name: selected.legal_name ?? null,
+          nickname: selected.nickname ?? null,
+          email: selected.email ?? null,
+          phone_number: selected.phone_number ?? null,
+          photo_url: photoType === 'avatar' ? null : selected.photo_url ?? null,
+          image_url_person: photoType === 'formal' ? null : selected.image_url_person ?? null,
+          birth_date: selected.birth_date ?? null,
+          gender: selected.gender ?? null,
+          marital_status: selected.marital_status ?? null,
+          employment_status: selected.employment_status,
+          joined_at: selected.joined_at ?? null,
+          is_active: selected.is_active,
+        })
+        setEmp((p) => ({ ...p, photo_url: saved.photo_url || '', image_url_person: saved.image_url_person || '' }))
+        setOk(photoType === 'avatar' ? 'Foto avatar dihapus.' : 'Foto identitas dihapus.')
+        await qc.invalidateQueries({ queryKey: ['hr-employee-profile', selected.id] })
+        await qc.invalidateQueries({ queryKey: ['hr-employees'] })
+      } else {
+        setEmp((p) => ({ ...p, ...(photoType === 'avatar' ? { photo_url: '' } : { image_url_person: '' }) }))
+        setOk('Foto dihapus dari form. Simpan profil untuk menerapkan.')
+      }
+    } catch (e) { setOk(null); setErr(extractErrorMessage(e, 'Gagal menghapus foto')) }
+    finally { setClearingPhoto(null) }
+  }
+
   return (
     <div className="space-y-4">
       {err && <Alert tone="error" onClose={() => setErr(null)}>{err}</Alert>}
@@ -215,26 +254,38 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
           <Field label="Nama Panggilan"><TextInput value={emp.nickname} onChange={(e) => setEmp({ ...emp, nickname: e.target.value })} /></Field>
           <Field label="Email"><TextInput value={emp.email} onChange={(e) => setEmp({ ...emp, email: e.target.value })} placeholder="nama@clinic.com" /></Field>
           <Field label="No. HP"><TextInput value={emp.phone_number} onChange={(e) => setEmp({ ...emp, phone_number: e.target.value })} placeholder="08xxxxxxxxxx" /></Field>
-          <Field label="Foto Avatar (URL)"><TextInput value={emp.photo_url} onChange={(e) => setEmp({ ...emp, photo_url: e.target.value })} placeholder="/uploads/... atau https://..." /></Field>
-          <Field label="Upload Foto Avatar">
+          <Field label="Foto Profil / Avatar">
             <div className="space-y-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-card)] bg-white px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
-                <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('avatar', f); e.currentTarget.value=''; }} />
-                {uploadingPhoto==='avatar' ? 'Mengunggah...' : 'Pilih & Upload Foto'}
-              </label>
+              {emp.photo_url ? (
+                <img src={fileUrl(emp.photo_url)} alt="Foto profil" className="h-24 w-24 rounded-xl border border-[var(--border-card)] object-cover" />
+              ) : (
+                <div className="flex h-24 w-24 items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)] text-[10px] text-[var(--text-secondary)]">Belum ada foto</div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-card)] bg-white px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
+                  <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" disabled={uploadingPhoto==='avatar'} onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('avatar', f); e.currentTarget.value=''; }} />
+                  {uploadingPhoto==='avatar' ? 'Mengunggah...' : emp.photo_url ? 'Ganti Foto' : 'Pilih & Upload Foto'}
+                </label>
+                {emp.photo_url && <Button type="button" variant="ghost" disabled={clearingPhoto==='avatar'} onClick={() => void removePhoto('avatar')}>{clearingPhoto==='avatar' ? 'Menghapus...' : 'Hapus Foto'}</Button>}
+              </div>
               <p className="text-xs text-[var(--text-secondary)]">JPG/PNG/WEBP maks 5MB. Bisa upload sebelum simpan karyawan baru.</p>
-              {emp.photo_url ? <img src={fileUrl(emp.photo_url)} alt="avatar" className="h-20 w-20 rounded-xl object-cover border border-[var(--border-card)]" /> : <div className="h-20 w-20 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]" />}
             </div>
           </Field>
-          <Field label="Foto Identitas (URL)"><TextInput value={emp.image_url_person} onChange={(e) => setEmp({ ...emp, image_url_person: e.target.value })} placeholder="/uploads/... atau https://..." /></Field>
-          <Field label="Upload Foto Identitas">
+          <Field label="Foto Formal Identitas">
             <div className="space-y-2">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-card)] bg-white px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
-                <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('formal', f); e.currentTarget.value=''; }} />
-                {uploadingPhoto==='formal' ? 'Mengunggah...' : 'Pilih & Upload Foto'}
-              </label>
+              {emp.image_url_person ? (
+                <img src={fileUrl(emp.image_url_person)} alt="Foto formal identitas" className="h-24 w-32 rounded-xl border border-[var(--border-card)] object-cover" />
+              ) : (
+                <div className="flex h-24 w-32 items-center justify-center rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)] text-[10px] text-[var(--text-secondary)]">Belum ada foto</div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-card)] bg-white px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
+                  <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" disabled={uploadingPhoto==='formal'} onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('formal', f); e.currentTarget.value=''; }} />
+                  {uploadingPhoto==='formal' ? 'Mengunggah...' : emp.image_url_person ? 'Ganti Foto' : 'Pilih & Upload Foto'}
+                </label>
+                {emp.image_url_person && <Button type="button" variant="ghost" disabled={clearingPhoto==='formal'} onClick={() => void removePhoto('formal')}>{clearingPhoto==='formal' ? 'Menghapus...' : 'Hapus Foto'}</Button>}
+              </div>
               <p className="text-xs text-[var(--text-secondary)]">JPG/PNG/WEBP maks 5MB. Bisa upload sebelum simpan karyawan baru.</p>
-              {emp.image_url_person ? <img src={fileUrl(emp.image_url_person)} alt="formal" className="h-24 w-32 rounded-xl object-cover border border-[var(--border-card)]" /> : <div className="h-24 w-32 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]" />}
             </div>
           </Field>
           <Field label="Perusahaan" required>

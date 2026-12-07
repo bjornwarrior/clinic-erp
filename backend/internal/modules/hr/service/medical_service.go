@@ -85,8 +85,8 @@ func CheckPracticeLegalEligibility(detail *domain.MedicalPractitionerDetail, tar
 	return true, "SIP & STR aktif dan memenuhi syarat praktik", "VALID"
 }
 
-func (s *MedicalService) ListMedicalDetails(ctx context.Context) ([]domain.MedicalPractitionerDetail, error) {
-	return s.repo.ListMedicalDetails(ctx)
+func (s *MedicalService) ListMedicalDetails(ctx context.Context, filter domain.MedicalComplianceFilter) ([]domain.MedicalPractitionerDetail, error) {
+	return s.repo.ListMedicalDetails(ctx, filter)
 }
 
 func (s *MedicalService) UpsertMedicalDetail(ctx context.Context, employeeID string, req domain.UpsertMedicalDetailRequest) (*domain.MedicalPractitionerDetail, error) {
