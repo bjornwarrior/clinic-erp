@@ -178,16 +178,28 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
     onError: (e) => { setOk(null); setErr(extractErrorMessage(e, 'Gagal menghapus data keluarga')) },
   })
 
+  const [uploadingPhoto, setUploadingPhoto] = useState<'avatar' | 'formal' | null>(null)
+
   const uploadPhoto = async (photoType: 'avatar' | 'formal', file: File | null) => {
-    if (!selected || !file) return
+    if (!file) return
+    setErr(null); setOk(null); setUploadingPhoto(photoType)
     try {
-      const res = await hrApi.uploadPhoto(selected.id, photoType, file)
-      setOk(photoType === 'avatar' ? 'Foto avatar berhasil diunggah.' : 'Foto identitas berhasil diunggah.')
-      setErr(null)
-      await qc.invalidateQueries({ queryKey: ['hr-employee-profile', selected.id] })
-      await qc.invalidateQueries({ queryKey: ['hr-employees'] })
-      if (res?.employee) onSaved(res.employee.id)
+      if (selected) {
+        const res = await hrApi.uploadPhoto(selected.id, photoType, file)
+        if (photoType === 'avatar') setEmp((p) => ({ ...p, photo_url: res.url || p.photo_url }))
+        else setEmp((p) => ({ ...p, image_url_person: res.url || p.image_url_person }))
+        setOk(photoType === 'avatar' ? 'Foto avatar berhasil diunggah.' : 'Foto identitas berhasil diunggah.')
+        await qc.invalidateQueries({ queryKey: ['hr-employee-profile', selected.id] })
+        await qc.invalidateQueries({ queryKey: ['hr-employees'] })
+        if (res?.employee) onSaved(res.employee.id)
+      } else {
+        const res = await hrApi.uploadPhotoFile(photoType, file)
+        if (photoType === 'avatar') setEmp((p) => ({ ...p, photo_url: res.url }))
+        else setEmp((p) => ({ ...p, image_url_person: res.url }))
+        setOk(photoType === 'avatar' ? 'Foto avatar berhasil diunggah. URL foto akan ikut tersimpan saat Simpan Profil.' : 'Foto identitas berhasil diunggah. URL foto akan ikut tersimpan saat Simpan Profil.')
+      }
     } catch (e) { setOk(null); setErr(extractErrorMessage(e, 'Gagal upload foto')) }
+    finally { setUploadingPhoto(null) }
   }
 
   return (
@@ -204,9 +216,27 @@ export function EmployeeFormTabs({ selected, profile, onSaved }: Props) {
           <Field label="Email"><TextInput value={emp.email} onChange={(e) => setEmp({ ...emp, email: e.target.value })} placeholder="nama@clinic.com" /></Field>
           <Field label="No. HP"><TextInput value={emp.phone_number} onChange={(e) => setEmp({ ...emp, phone_number: e.target.value })} placeholder="08xxxxxxxxxx" /></Field>
           <Field label="Foto Avatar (URL)"><TextInput value={emp.photo_url} onChange={(e) => setEmp({ ...emp, photo_url: e.target.value })} placeholder="/uploads/... atau https://..." /></Field>
-          <Field label="Upload Foto Avatar">{selected ? <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('avatar', f); e.currentTarget.value=''; }} /> : <p className="text-xs text-[var(--text-secondary)]">Simpan profil dulu untuk upload.</p>}{emp.photo_url ? <img src={fileUrl(emp.photo_url)} alt="avatar" className="mt-2 h-16 w-16 rounded-lg object-cover border" /> : null}</Field>
+          <Field label="Upload Foto Avatar">
+            <div className="space-y-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-card)] bg-white px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
+                <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('avatar', f); e.currentTarget.value=''; }} />
+                {uploadingPhoto==='avatar' ? 'Mengunggah...' : 'Pilih & Upload Foto'}
+              </label>
+              <p className="text-xs text-[var(--text-secondary)]">JPG/PNG/WEBP maks 5MB. Bisa upload sebelum simpan karyawan baru.</p>
+              {emp.photo_url ? <img src={fileUrl(emp.photo_url)} alt="avatar" className="h-20 w-20 rounded-xl object-cover border border-[var(--border-card)]" /> : <div className="h-20 w-20 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]" />}
+            </div>
+          </Field>
           <Field label="Foto Identitas (URL)"><TextInput value={emp.image_url_person} onChange={(e) => setEmp({ ...emp, image_url_person: e.target.value })} placeholder="/uploads/... atau https://..." /></Field>
-          <Field label="Upload Foto Identitas">{selected ? <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('formal', f); e.currentTarget.value=''; }} /> : <p className="text-xs text-[var(--text-secondary)]">Simpan profil dulu untuk upload.</p>}{emp.image_url_person ? <img src={fileUrl(emp.image_url_person)} alt="formal" className="mt-2 h-16 w-24 rounded-lg object-cover border" /> : null}</Field>
+          <Field label="Upload Foto Identitas">
+            <div className="space-y-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-card)] bg-white px-3 py-2 text-sm font-medium text-[var(--text-primary)] hover:border-[var(--primary)]">
+                <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={(e)=>{ const f=e.target.files?.[0]||null; void uploadPhoto('formal', f); e.currentTarget.value=''; }} />
+                {uploadingPhoto==='formal' ? 'Mengunggah...' : 'Pilih & Upload Foto'}
+              </label>
+              <p className="text-xs text-[var(--text-secondary)]">JPG/PNG/WEBP maks 5MB. Bisa upload sebelum simpan karyawan baru.</p>
+              {emp.image_url_person ? <img src={fileUrl(emp.image_url_person)} alt="formal" className="h-24 w-32 rounded-xl object-cover border border-[var(--border-card)]" /> : <div className="h-24 w-32 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-subtle)]" />}
+            </div>
+          </Field>
           <Field label="Perusahaan" required>
             <SelectInput value={emp.company_id} onChange={(e) => setEmp({ ...emp, company_id: e.target.value })}>
               <option value="">Pilih perusahaan</option>

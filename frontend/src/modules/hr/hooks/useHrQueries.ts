@@ -42,6 +42,14 @@ export function useOutlets() {
   })
 }
 
+export function useCurrencies() {
+  return useQuery({
+    queryKey: ['hr-ref-currencies'],
+    queryFn: async () => (await apiClient.get<ApiEnvelope<SimpleOption[]>>('/master/currencies', { params: { limit: 100 } })).data.data ?? [],
+    staleTime: 60_000,
+  })
+}
+
 export function useBanks() {
   return useQuery({
     queryKey: ['hr-ref-banks'],

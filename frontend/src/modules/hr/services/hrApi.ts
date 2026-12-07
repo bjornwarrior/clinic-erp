@@ -64,6 +64,13 @@ export const hrApi = {
     const res = await apiClient.post<ApiEnvelope<{ photo_type: string; url: string; employee: Employee }>>(`/hr/employees/${id}/photo`, fd)
     return res.data.data
   },
+  uploadPhotoFile: async (photoType: 'avatar' | 'formal', file: File) => {
+    const fd = new FormData()
+    fd.append('photo_type', photoType)
+    fd.append('file', file)
+    const res = await apiClient.post<ApiEnvelope<{ url: string }>>('/hr/uploads/photo', fd)
+    return res.data.data
+  },
   upsertPersonalDetail: async (id: string, payload: Partial<EmployeePersonalDetail>) => {
     const res = await apiClient.put<ApiEnvelope<EmployeePersonalDetail>>(`/hr/employees/${id}/personal-details`, payload)
     return res.data.data
