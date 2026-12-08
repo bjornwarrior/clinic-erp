@@ -39,6 +39,38 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/schedules/generate", h.GenerateWorkSchedules, mw.RequirePermission("attendance:roster:manage"))
 
 	// -------------------------------------------------------------------------
+	// DAILY SUMMARY & LOGS
+	// -------------------------------------------------------------------------
+	g.GET("/daily-summaries", h.ListDailySummaries, mw.RequirePermission("attendance:self:read"))
+	g.PATCH("/daily-summaries/:id/shift", h.EditDailyShift, mw.RequirePermission("attendance:daily:edit_shift"))
+	g.POST("/daily-summaries/:id/verify", h.VerifyDaily, mw.RequirePermission("attendance:daily:edit_shift"))
+	g.GET("/logs", h.ListAttendanceLogs, mw.RequirePermission("attendance:self:read"))
+
+	// -------------------------------------------------------------------------
+	// KOREKSI ABSENSI
+	// -------------------------------------------------------------------------
+	g.GET("/corrections", h.ListCorrections, mw.RequirePermission("attendance:correction:request"))
+	g.POST("/corrections", h.CreateCorrection, mw.RequirePermission("attendance:correction:request"))
+	g.POST("/corrections/:id/decision", h.DecideCorrection, mw.RequirePermission("attendance:correction:approve"))
+
+	// -------------------------------------------------------------------------
+	// CUTI / IZIN / SAKIT
+	// -------------------------------------------------------------------------
+	g.GET("/leave-balances", h.ListLeaveBalances, mw.RequirePermission("attendance:self:read"))
+	g.POST("/leave-balances", h.UpsertLeaveBalance, mw.RequirePermission("attendance:master:manage"))
+	g.GET("/leave-requests", h.ListLeaveRequests, mw.RequirePermission("attendance:self:read"))
+	g.GET("/leave-requests/:id", h.GetLeaveRequest, mw.RequirePermission("attendance:self:read"))
+	g.POST("/leave-requests", h.CreateLeaveRequest, mw.RequirePermission("attendance:leave:request"))
+	g.POST("/leave-requests/:id/decision", h.DecideLeaveRequest, mw.RequirePermission("attendance:leave:approve"))
+
+	// -------------------------------------------------------------------------
+	// REKAP BULANAN
+	// -------------------------------------------------------------------------
+	g.GET("/monthly-summaries", h.ListMonthlySummaries, mw.RequirePermission("attendance:monthly:read"))
+	g.POST("/monthly-summaries/generate", h.GenerateMonthlySummaries, mw.RequirePermission("attendance:monthly:lock"))
+	g.POST("/monthly-summaries/lock", h.LockMonthlySummaries, mw.RequirePermission("attendance:monthly:lock"))
+
+	// -------------------------------------------------------------------------
 	// MASTER DATA
 	// -------------------------------------------------------------------------
 	g.GET("/shifts", h.ListShifts, mw.RequirePermission("attendance:self:read"))
@@ -66,4 +98,8 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.PUT("/leave-types/:id", h.UpdateLeaveType, mw.RequirePermission("attendance:master:manage"))
 	g.DELETE("/leave-types/:id", h.DeactivateLeaveType, mw.RequirePermission("attendance:master:manage"))
 
+	// -------------------------------------------------------------------------
+	// AUDIT
+	// -------------------------------------------------------------------------
+	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("attendance:audit:read"))
 }
