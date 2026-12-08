@@ -70,6 +70,13 @@ export function useLeaveRequests(params: Record<string, string | number | boolea
   })
 }
 
+export function usePermits(params: Record<string, string | number | boolean | undefined>) {
+  return useQuery({
+    queryKey: ['attendance-permits', params],
+    queryFn: () => attendanceApi.listPermits(params),
+  })
+}
+
 export function useMonthlySummaries(params: Record<string, string | number | boolean | undefined>) {
   return useQuery({
     queryKey: ['attendance-monthly', params],

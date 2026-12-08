@@ -29,6 +29,9 @@ const STATUS_TONES: Record<string, BadgeTone> = {
   FORGOT_CLOCK: 'warning',
   WRONG_LOCATION: 'danger',
   OTHER: 'neutral',
+  LATE_ARRIVAL: 'info',
+  EARLY_LEAVE: 'warning',
+  ATTENDANCE_PERMIT: 'primary',
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -79,6 +82,9 @@ const STATUS_LABELS: Record<string, string> = {
   WORK_LOCATION: 'Lokasi Kerja',
   HOLIDAY_CALENDAR: 'Kalender Libur',
   LEAVE_TYPE: 'Jenis Cuti',
+  LATE_ARRIVAL: 'Izin Datang Terlambat',
+  EARLY_LEAVE: 'Izin Pulang Cepat',
+  ATTENDANCE_PERMIT: 'Izin Terlambat / Pulang Cepat',
 }
 
 export function statusLabel(value: string | null | undefined): string {

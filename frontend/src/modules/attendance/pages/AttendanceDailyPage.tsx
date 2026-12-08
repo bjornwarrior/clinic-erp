@@ -50,6 +50,29 @@ const DEFAULT_FILTERS: Filters = {
   search: '',
 }
 
+/** Approved late-arrival / early-leave permit details with excused vs unexcused minutes. */
+function PermitNotes({ row }: { row: DailyAttendance }) {
+  const hasLate = Boolean(row.late_permit_id)
+  const hasEarly = Boolean(row.early_leave_permit_id)
+  if (!hasLate && !hasEarly) return <span className="text-[var(--text-secondary)]">-</span>
+  return (
+    <div className="space-y-1.5">
+      {hasLate && (
+        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-sky-700 dark:text-sky-300">
+          <p className="font-semibold">Izin Datang Terlambat{row.late_permit_number ? ` · ${row.late_permit_number}` : ''}</p>
+          <p className="text-[10px]">Terizin {humanMinutes(row.excused_late_minutes)} • Tanpa izin {humanMinutes(row.late_minutes)}</p>
+        </div>
+      )}
+      {hasEarly && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-amber-700 dark:text-amber-300">
+          <p className="font-semibold">Izin Pulang Cepat{row.early_leave_permit_number ? ` · ${row.early_leave_permit_number}` : ''}</p>
+          <p className="text-[10px]">Terizin {humanMinutes(row.excused_early_leave_minutes)} • Tanpa izin {humanMinutes(row.early_leave_minutes)}</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function AttendanceDailyPage() {
   const qc = useQueryClient()
   const [draft, setDraft] = useState<Filters>(DEFAULT_FILTERS)
@@ -242,6 +265,9 @@ export function AttendanceDailyPage() {
                     <p>Telat: {humanMinutes(row.late_minutes)}</p>
                     <p>Durasi: {humanMinutes(row.total_work_minutes)}</p>
                   </div>
+                  <div className="mt-2 text-[11px]">
+                    <PermitNotes row={row} />
+                  </div>
                   <div className="mt-3 flex gap-2">
                     <Button variant="secondary" onClick={() => { setEditing(row); setShiftId(String(row.shift_id ?? '')); setReason('') }}>
                       <PencilLine className="h-4 w-4" /> Ubah Shift
@@ -267,6 +293,7 @@ export function AttendanceDailyPage() {
                     <th className="px-2 py-2">Keluar</th>
                     <th className="px-2 py-2">Telat</th>
                     <th className="px-2 py-2">Durasi</th>
+                    <th className="px-2 py-2">Izin Waktu</th>
                     <th className="px-2 py-2">Status</th>
                     <th className="px-2 py-2">Verifikasi</th>
                     <th className="px-2 py-2 text-right">Aksi</th>
@@ -288,6 +315,9 @@ export function AttendanceDailyPage() {
                       <td className="px-2 py-2.5 text-[var(--text-secondary)]">{row.clock_out_at ? row.clock_out_at.slice(11, 16) : '-'}</td>
                       <td className="px-2 py-2.5 text-[var(--text-secondary)]">{humanMinutes(row.late_minutes)}</td>
                       <td className="px-2 py-2.5 text-[var(--text-secondary)]">{humanMinutes(row.total_work_minutes)}</td>
+                      <td className="px-2 py-2.5">
+                        <PermitNotes row={row} />
+                      </td>
                       <td className="px-2 py-2.5"><StatusBadge value={row.status} /></td>
                       <td className="px-2 py-2.5">
                         {row.is_verified ? (

@@ -144,7 +144,12 @@ const dailySelect = `
 	       d.work_date::text, d.schedule_id::text, d.shift_id, s.name, s.code, s.start_time::text, s.end_time::text,
 	       d.outlet_id, o.code, o.name,
 	       d.clock_in_at, d.clock_out_at, d.clock_in_log_id::text, d.clock_out_log_id::text, d.work_location_id,
-	       d.total_work_minutes, d.late_minutes, d.early_leave_minutes, d.overtime_minutes,
+	       d.total_work_minutes, d.late_minutes, d.early_leave_minutes,
+	       d.excused_late_minutes, d.excused_early_leave_minutes,
+	       d.late_permit_id::text, d.early_leave_permit_id::text,
+	       lp.permit_number, to_char(lp.permitted_time, 'HH24:MI'),
+	       ep.permit_number, to_char(ep.permitted_time, 'HH24:MI'),
+	       d.overtime_minutes,
 	       d.status, d.is_verified, d.verified_by_employee_id::text, ve.full_name, d.verified_at,
 	       d.created_at, d.updated_at
 	FROM attendance.daily_attendances d
@@ -152,6 +157,8 @@ const dailySelect = `
 	LEFT JOIN attendance.shifts s ON s.id = d.shift_id
 	LEFT JOIN master.outlets o ON o.id = d.outlet_id
 	LEFT JOIN hr.employees ve ON ve.id = d.verified_by_employee_id
+	LEFT JOIN attendance.attendance_permits lp ON lp.id = d.late_permit_id
+	LEFT JOIN attendance.attendance_permits ep ON ep.id = d.early_leave_permit_id
 `
 
 func scanDaily(row pgx.Row, d *attdomain.DailyAttendance) error {
@@ -160,7 +167,12 @@ func scanDaily(row pgx.Row, d *attdomain.DailyAttendance) error {
 		&d.WorkDate, &d.ScheduleID, &d.ShiftID, &d.ShiftName, &d.ShiftCode, &d.ShiftStart, &d.ShiftEnd,
 		&d.OutletID, &d.OutletCode, &d.OutletName,
 		&d.ClockInAt, &d.ClockOutAt, &d.ClockInLogID, &d.ClockOutLogID, &d.WorkLocationID,
-		&d.TotalWorkMinutes, &d.LateMinutes, &d.EarlyLeaveMinutes, &d.OvertimeMinutes,
+		&d.TotalWorkMinutes, &d.LateMinutes, &d.EarlyLeaveMinutes,
+		&d.ExcusedLateMinutes, &d.ExcusedEarlyLeaveMinutes,
+		&d.LatePermitID, &d.EarlyLeavePermitID,
+		&d.LatePermitNumber, &d.LatePermittedTime,
+		&d.EarlyLeavePermitNumber, &d.EarlyLeavePermittedTime,
+		&d.OvertimeMinutes,
 		&d.Status, &d.IsVerified, &d.VerifiedByEmployeeID, &d.VerifiedByName, &d.VerifiedAt,
 		&d.CreatedAt, &d.UpdatedAt)
 }
@@ -248,16 +260,18 @@ func (r *Repository) ListDailySummaries(ctx context.Context, exec DBTX, f attdom
 }
 
 type UpsertClockInParams struct {
-	EmployeeID     string
-	WorkDate       string
-	ScheduleID     *string
-	ShiftID        *int
-	OutletID       *int
-	WorkLocationID *int
-	ClockInAt      time.Time
-	ClockInLogID   string
-	LateMinutes    int
-	Status         string
+	EmployeeID         string
+	WorkDate           string
+	ScheduleID         *string
+	ShiftID            *int
+	OutletID           *int
+	WorkLocationID     *int
+	ClockInAt          time.Time
+	ClockInLogID       string
+	LateMinutes        int
+	ExcusedLateMinutes int
+	LatePermitID       *string
+	Status             string
 }
 
 func (r *Repository) UpsertClockIn(ctx context.Context, exec DBTX, p UpsertClockInParams) (*attdomain.DailyAttendance, error) {
@@ -265,8 +279,8 @@ func (r *Repository) UpsertClockIn(ctx context.Context, exec DBTX, p UpsertClock
 	err := exec.QueryRow(ctx, `
 		INSERT INTO attendance.daily_attendances
 			(employee_id, work_date, schedule_id, shift_id, outlet_id, work_location_id,
-			 clock_in_at, clock_in_log_id, late_minutes, status)
-		VALUES ($1::uuid,$2::date,$3::uuid,$4,$5,$6,$7,$8::uuid,$9,$10)
+			 clock_in_at, clock_in_log_id, late_minutes, excused_late_minutes, late_permit_id, status)
+		VALUES ($1::uuid,$2::date,$3::uuid,$4,$5,$6,$7,$8::uuid,$9,$10,$11::uuid,$12)
 		ON CONFLICT (employee_id, work_date) DO UPDATE SET
 			schedule_id = COALESCE(attendance.daily_attendances.schedule_id, EXCLUDED.schedule_id),
 			shift_id = COALESCE(EXCLUDED.shift_id, attendance.daily_attendances.shift_id),
@@ -275,11 +289,13 @@ func (r *Repository) UpsertClockIn(ctx context.Context, exec DBTX, p UpsertClock
 			clock_in_at = EXCLUDED.clock_in_at,
 			clock_in_log_id = EXCLUDED.clock_in_log_id,
 			late_minutes = EXCLUDED.late_minutes,
+			excused_late_minutes = EXCLUDED.excused_late_minutes,
+			late_permit_id = EXCLUDED.late_permit_id,
 			status = EXCLUDED.status,
 			updated_at = clock_timestamp()
 		RETURNING id::text
 	`, p.EmployeeID, p.WorkDate, p.ScheduleID, p.ShiftID, p.OutletID, p.WorkLocationID,
-		p.ClockInAt, p.ClockInLogID, p.LateMinutes, p.Status).Scan(&id)
+		p.ClockInAt, p.ClockInLogID, p.LateMinutes, p.ExcusedLateMinutes, p.LatePermitID, p.Status).Scan(&id)
 	if err != nil {
 		return nil, mapDBError(err, "DAILY_UPSERT_FAILED", "Rekap kehadiran harian gagal disimpan")
 	}
@@ -287,21 +303,25 @@ func (r *Repository) UpsertClockIn(ctx context.Context, exec DBTX, p UpsertClock
 }
 
 type UpdateClockOutParams struct {
-	DailyID           string
-	ClockOutAt        time.Time
-	ClockOutLogID     string
-	TotalWorkMinutes  int
-	EarlyLeaveMinutes int
-	Status            string
+	DailyID                  string
+	ClockOutAt               time.Time
+	ClockOutLogID            string
+	TotalWorkMinutes         int
+	EarlyLeaveMinutes        int
+	ExcusedEarlyLeaveMinutes int
+	EarlyLeavePermitID       *string
+	Status                   string
 }
 
 func (r *Repository) UpdateClockOut(ctx context.Context, exec DBTX, p UpdateClockOutParams) (*attdomain.DailyAttendance, error) {
 	tag, err := exec.Exec(ctx, `
 		UPDATE attendance.daily_attendances
 		SET clock_out_at = $2, clock_out_log_id = $3::uuid, total_work_minutes = $4,
-		    early_leave_minutes = $5, status = $6, updated_at = clock_timestamp()
+		    early_leave_minutes = $5, excused_early_leave_minutes = $6,
+		    early_leave_permit_id = $7::uuid, status = $8, updated_at = clock_timestamp()
 		WHERE id = $1::uuid
-	`, p.DailyID, p.ClockOutAt, p.ClockOutLogID, p.TotalWorkMinutes, p.EarlyLeaveMinutes, p.Status)
+	`, p.DailyID, p.ClockOutAt, p.ClockOutLogID, p.TotalWorkMinutes,
+		p.EarlyLeaveMinutes, p.ExcusedEarlyLeaveMinutes, p.EarlyLeavePermitID, p.Status)
 	if err != nil {
 		return nil, err
 	}
@@ -312,19 +332,23 @@ func (r *Repository) UpdateClockOut(ctx context.Context, exec DBTX, p UpdateCloc
 }
 
 type RecalcDailyParams struct {
-	DailyID           string
-	ShiftID           *int
-	ScheduleID        *string
-	OutletID          *int
-	ClockInAt         *time.Time
-	ClockOutAt        *time.Time
-	LateMinutes       int
-	EarlyLeaveMinutes int
-	TotalWorkMinutes  *int
-	Status            string
+	DailyID                  string
+	ShiftID                  *int
+	ScheduleID               *string
+	OutletID                 *int
+	ClockInAt                *time.Time
+	ClockOutAt               *time.Time
+	LateMinutes              int
+	EarlyLeaveMinutes        int
+	ExcusedLateMinutes       int
+	ExcusedEarlyLeaveMinutes int
+	LatePermitID             *string
+	EarlyLeavePermitID       *string
+	TotalWorkMinutes         *int
+	Status                   string
 }
 
-// ApplyDailyRecalculation persists write-through calculations (clock, edit shift, correction approval).
+// ApplyDailyRecalculation persists write-through calculations (clock, edit shift, correction approval, permit decision).
 func (r *Repository) ApplyDailyRecalculation(ctx context.Context, exec DBTX, p RecalcDailyParams) (*attdomain.DailyAttendance, error) {
 	tag, err := exec.Exec(ctx, `
 		UPDATE attendance.daily_attendances
@@ -335,12 +359,17 @@ func (r *Repository) ApplyDailyRecalculation(ctx context.Context, exec DBTX, p R
 		    clock_out_at = $6,
 		    late_minutes = $7,
 		    early_leave_minutes = $8,
-		    total_work_minutes = $9,
-		    status = $10,
+		    excused_late_minutes = $9,
+		    excused_early_leave_minutes = $10,
+		    late_permit_id = $11::uuid,
+		    early_leave_permit_id = $12::uuid,
+		    total_work_minutes = $13,
+		    status = $14,
 		    updated_at = clock_timestamp()
 		WHERE id = $1::uuid
 	`, p.DailyID, p.ShiftID, p.ScheduleID, p.OutletID, p.ClockInAt, p.ClockOutAt,
-		p.LateMinutes, p.EarlyLeaveMinutes, p.TotalWorkMinutes, p.Status)
+		p.LateMinutes, p.EarlyLeaveMinutes, p.ExcusedLateMinutes, p.ExcusedEarlyLeaveMinutes,
+		p.LatePermitID, p.EarlyLeavePermitID, p.TotalWorkMinutes, p.Status)
 	if err != nil {
 		return nil, err
 	}

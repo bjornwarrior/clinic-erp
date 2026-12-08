@@ -171,9 +171,6 @@ func (s *Service) DecideCorrection(ctx context.Context, actor attdomain.Actor, i
 			if before.ProposedClockOutAt != nil {
 				clockOut = before.ProposedClockOutAt
 			}
-			late := 0
-			early := 0
-			total := daily.TotalWorkMinutes
 			var shift *attdomain.Shift
 			if daily.ShiftID != nil {
 				shift, err = s.repo.GetShift(ctx, tx, *daily.ShiftID)
@@ -181,36 +178,31 @@ func (s *Service) DecideCorrection(ctx context.Context, actor attdomain.Actor, i
 					return err
 				}
 			}
-			if shift != nil {
-				if clockIn != nil {
-					start, calcErr := shiftBoundary(daily.WorkDate, shift.StartTime, shift.IsOvernight)
-					if calcErr != nil {
-						return calcErr
-					}
-					late = LateMinutes(start, shift.GraceMinutes, clockIn.In(Jakarta))
-				}
-				if clockOut != nil {
-					end, calcErr := shiftBoundary(daily.WorkDate, shift.EndTime, shift.IsOvernight)
-					if calcErr != nil {
-						return calcErr
-					}
-					early = EarlyLeaveMinutes(end, clockOut.In(Jakarta))
-				}
+			late, excusedLate, early, excusedEarly, latePermitID, earlyPermitID, err := s.computeDailyMetricsWithPermits(
+				ctx, tx, daily.EmployeeID, daily.WorkDate, shift, clockIn, clockOut,
+			)
+			if err != nil {
+				return err
 			}
+			total := daily.TotalWorkMinutes
 			if clockIn != nil && clockOut != nil {
 				m := TotalWorkMinutes(clockIn.In(Jakarta), clockOut.In(Jakarta))
 				total = &m
 			}
 			status := AttendanceStatus(clockIn != nil, late)
 			if _, err := s.repo.ApplyDailyRecalculation(ctx, tx, repository.RecalcDailyParams{
-				DailyID:           daily.ID,
-				ShiftID:           daily.ShiftID,
-				ClockInAt:         clockIn,
-				ClockOutAt:        clockOut,
-				LateMinutes:       late,
-				EarlyLeaveMinutes: early,
-				TotalWorkMinutes:  total,
-				Status:            status,
+				DailyID:                  daily.ID,
+				ShiftID:                  daily.ShiftID,
+				ClockInAt:                clockIn,
+				ClockOutAt:               clockOut,
+				LateMinutes:              late,
+				EarlyLeaveMinutes:        early,
+				ExcusedLateMinutes:       excusedLate,
+				ExcusedEarlyLeaveMinutes: excusedEarly,
+				LatePermitID:             latePermitID,
+				EarlyLeavePermitID:       earlyPermitID,
+				TotalWorkMinutes:         total,
+				Status:                   status,
 			}); err != nil {
 				return err
 			}

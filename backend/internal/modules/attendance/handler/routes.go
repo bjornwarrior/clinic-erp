@@ -29,6 +29,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/clock-out", h.ClockOut, mw.RequirePermission("attendance:self:clock"))
 	g.POST("/uploads/photo", h.UploadClockPhoto, mw.RequirePermission("attendance:self:clock"))
 	g.POST("/uploads/attachment", h.UploadLeaveAttachment, mw.RequirePermission("attendance:leave:request"))
+	g.POST("/permits/uploads/attachment", h.UploadLeaveAttachment, mw.RequirePermission("attendance:permit:request"))
 
 	// -------------------------------------------------------------------------
 	// ROSTER / JADWAL KERJA
@@ -62,6 +63,14 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.GET("/leave-requests/:id", h.GetLeaveRequest, mw.RequirePermission("attendance:self:read"))
 	g.POST("/leave-requests", h.CreateLeaveRequest, mw.RequirePermission("attendance:leave:request"))
 	g.POST("/leave-requests/:id/decision", h.DecideLeaveRequest, mw.RequirePermission("attendance:leave:approve"))
+
+	// -------------------------------------------------------------------------
+	// IZIN DATANG TERLAMBAT & PULANG CEPAT (TIME PERMITS)
+	// -------------------------------------------------------------------------
+	g.GET("/permits", h.ListPermits, mw.RequirePermission("attendance:self:read"))
+	g.POST("/permits", h.CreatePermit, mw.RequirePermission("attendance:permit:request"))
+	g.POST("/permits/:id/decision", h.DecidePermit, mw.RequirePermission("attendance:permit:approve"))
+	g.POST("/permits/:id/cancel", h.CancelPermit, mw.RequirePermission("attendance:permit:request"))
 
 	// -------------------------------------------------------------------------
 	// REKAP BULANAN

@@ -120,6 +120,14 @@ export interface DailyAttendance {
   total_work_minutes: number | null
   late_minutes: number
   early_leave_minutes: number
+  excused_late_minutes: number
+  excused_early_leave_minutes: number
+  late_permit_id: string | null
+  early_leave_permit_id: string | null
+  late_permit_number?: string | null
+  late_permitted_time?: string | null
+  early_leave_permit_number?: string | null
+  early_leave_permitted_time?: string | null
   overtime_minutes: number
   status: string
   is_verified: boolean
@@ -225,6 +233,10 @@ export interface MonthlySummary {
   period: string
   total_work_days: number
   total_late_minutes: number
+  total_early_leave_minutes: number
+  total_excused_late_minutes: number
+  total_excused_early_leave_minutes: number
+  total_time_permit_count: number
   total_leave_days: number
   total_overtime_minutes: number
   total_absent_days: number
@@ -232,6 +244,29 @@ export interface MonthlySummary {
   processed_at: string | null
   is_locked: boolean
   locked_at: string | null
+}
+
+export interface AttendancePermit {
+  id: string
+  permit_number: string
+  employee_id: string
+  employee_name: string | null
+  employee_number: string | null
+  outlet_id: number | null
+  outlet_name: string | null
+  work_date: string
+  permit_type: 'LATE_ARRIVAL' | 'EARLY_LEAVE'
+  permitted_time: string
+  approved_minutes: number
+  reason: string
+  attachment_url: string | null
+  status: string
+  decided_by_employee_id: string | null
+  decided_by_name: string | null
+  decided_at: string | null
+  decision_note: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface AttendanceAuditLog {

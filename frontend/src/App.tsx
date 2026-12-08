@@ -25,6 +25,7 @@ import {
   AttendanceLogsPage,
   AttendanceMasterPage,
   AttendanceMonthlyPage,
+  AttendancePermitsPage,
   AttendanceSchedulesPage,
 } from './modules/attendance'
 import { EmployeeDirectoryPage, MasterHRPage, MedicalCompliancePage } from './modules/hr'
@@ -180,6 +181,16 @@ export function App() {
                   <ProtectedRoute permission="attendance:self:read">
                     <DashboardLayout>
                       <AttendanceLeavesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/permits"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendancePermitsPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

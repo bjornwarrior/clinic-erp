@@ -12,22 +12,35 @@ import (
 
 // MonthlyAggregate is the Go-side roll-up result of one employee's daily rows.
 type MonthlyAggregate struct {
-	WorkDays         int
-	LateMinutes      int
-	LeaveDays        float64
-	OvertimeMinutes  int
-	AbsentDays       float64
-	OfficialDutyDays float64
+	WorkDays                 int
+	LateMinutes              int
+	EarlyLeaveMinutes        int
+	ExcusedLateMinutes       int
+	ExcusedEarlyLeaveMinutes int
+	TimePermitCount          int
+	LeaveDays                float64
+	OvertimeMinutes          int
+	AbsentDays               float64
+	OfficialDutyDays         float64
 }
 
 // AggregateMonthlyRows is the pure calculation used by GenerateMonthly and by
 // the integration tests. No aggregation happens inside PostgreSQL.
 func AggregateMonthlyRows(rows []attdomain.DailyAttendance) MonthlyAggregate {
+	return AggregateMonthlyRowsWithPermits(rows, nil)
+}
+
+// AggregateMonthlyRowsWithPermits aggregates daily rows and counts workdays in
+// the month that used an APPROVED late-arrival or early-leave permit.
+func AggregateMonthlyRowsWithPermits(rows []attdomain.DailyAttendance, approvedPermitDates map[string]bool) MonthlyAggregate {
 	var agg MonthlyAggregate
+	permitWorkDays := map[string]bool{}
 	for _, row := range rows {
+		isWorkDay := false
 		switch row.Status {
 		case "PRESENT", "LATE":
 			agg.WorkDays++
+			isWorkDay = true
 		case "ON_LEAVE":
 			agg.LeaveDays += 1
 		case "ABSENT":
@@ -36,8 +49,16 @@ func AggregateMonthlyRows(rows []attdomain.DailyAttendance) MonthlyAggregate {
 			agg.OfficialDutyDays += 1
 		}
 		agg.LateMinutes += row.LateMinutes
+		agg.EarlyLeaveMinutes += row.EarlyLeaveMinutes
+		agg.ExcusedLateMinutes += row.ExcusedLateMinutes
+		agg.ExcusedEarlyLeaveMinutes += row.ExcusedEarlyLeaveMinutes
 		agg.OvertimeMinutes += row.OvertimeMinutes
+
+		if isWorkDay && (row.LatePermitID != nil || row.EarlyLeavePermitID != nil || approvedPermitDates[row.WorkDate]) {
+			permitWorkDays[row.WorkDate] = true
+		}
 	}
+	agg.TimePermitCount = len(permitWorkDays)
 	return agg
 }
 
@@ -70,6 +91,10 @@ func (s *Service) GenerateMonthlySummaries(ctx context.Context, actor attdomain.
 
 	processed := 0
 	err = s.withTx(ctx, func(tx pgx.Tx) error {
+		approvedPermitDates, err := s.repo.ListApprovedPermitDatesForPeriod(ctx, tx, req.Period, employeeIDs)
+		if err != nil {
+			return err
+		}
 		for employeeID, list := range grouped {
 			if len(list) == 0 {
 				continue
@@ -81,16 +106,20 @@ func (s *Service) GenerateMonthlySummaries(ctx context.Context, actor attdomain.
 			if locked {
 				continue
 			}
-			agg := AggregateMonthlyRows(list)
+			agg := AggregateMonthlyRowsWithPermits(list, approvedPermitDates[employeeID])
 			if err := s.repo.UpsertMonthlySummary(ctx, tx, repository.UpsertMonthlyParams{
-				EmployeeID:            employeeID,
-				Period:                req.Period,
-				TotalWorkDays:         agg.WorkDays,
-				TotalLateMinutes:      agg.LateMinutes,
-				TotalLeaveDays:        agg.LeaveDays,
-				TotalOvertimeMinutes:  agg.OvertimeMinutes,
-				TotalAbsentDays:       agg.AbsentDays,
-				TotalOfficialDutyDays: agg.OfficialDutyDays,
+				EmployeeID:                    employeeID,
+				Period:                        req.Period,
+				TotalWorkDays:                 agg.WorkDays,
+				TotalLateMinutes:              agg.LateMinutes,
+				TotalEarlyLeaveMinutes:        agg.EarlyLeaveMinutes,
+				TotalExcusedLateMinutes:       agg.ExcusedLateMinutes,
+				TotalExcusedEarlyLeaveMinutes: agg.ExcusedEarlyLeaveMinutes,
+				TotalTimePermitCount:          agg.TimePermitCount,
+				TotalLeaveDays:                agg.LeaveDays,
+				TotalOvertimeMinutes:          agg.OvertimeMinutes,
+				TotalAbsentDays:               agg.AbsentDays,
+				TotalOfficialDutyDays:         agg.OfficialDutyDays,
 			}); err != nil {
 				return err
 			}
@@ -102,12 +131,16 @@ func (s *Service) GenerateMonthlySummaries(ctx context.Context, actor attdomain.
 				continue
 			}
 			newValues := map[string]any{
-				"employee_name":      ptrString(summary.EmployeeName),
-				"period":             summary.Period,
-				"total_work_days":    summary.TotalWorkDays,
-				"total_late_minutes": summary.TotalLateMinutes,
-				"total_leave_days":   summary.TotalLeaveDays,
-				"total_absent_days":  summary.TotalAbsentDays,
+				"employee_name":                     ptrString(summary.EmployeeName),
+				"period":                            summary.Period,
+				"total_work_days":                   summary.TotalWorkDays,
+				"total_late_minutes":                summary.TotalLateMinutes,
+				"total_early_leave_minutes":         summary.TotalEarlyLeaveMinutes,
+				"total_excused_late_minutes":        summary.TotalExcusedLateMinutes,
+				"total_excused_early_leave_minutes": summary.TotalExcusedEarlyLeaveMinutes,
+				"total_time_permit_count":           summary.TotalTimePermitCount,
+				"total_leave_days":                  summary.TotalLeaveDays,
+				"total_absent_days":                 summary.TotalAbsentDays,
 			}
 			if err := s.recordAudit(ctx, tx, actor, "MONTHLY_SUMMARY", summary.ID, "UPDATED",
 				&employeeID, summary.OutletID, nil, nil, newValues); err != nil {

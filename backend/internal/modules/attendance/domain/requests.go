@@ -239,3 +239,38 @@ type Actor struct {
 	OutletID   *int
 	Scope      string
 }
+
+// -----------------------------------------------------------------------------
+// TIME PERMITS (LATE ARRIVAL / EARLY LEAVE)
+// -----------------------------------------------------------------------------
+
+type AttendancePermitFilter struct {
+	Search     string
+	OutletID   *int
+	PermitType string
+	Status     string
+	DateFrom   string
+	DateTo     string
+	EmployeeID string
+	Page       int
+	Limit      int
+}
+
+type CreateAttendancePermitRequest struct {
+	EmployeeID    string  `json:"employee_id"`
+	WorkDate      string  `json:"work_date"`
+	PermitType    string  `json:"permit_type"`
+	PermittedTime string  `json:"permitted_time"`
+	Reason        string  `json:"reason"`
+	AttachmentURL *string `json:"attachment_url"`
+}
+
+type DecideAttendancePermitRequest struct {
+	Decision     string `json:"decision"` // APPROVED | REJECTED
+	DecisionNote string `json:"decision_note"`
+	Note         string `json:"note"`
+}
+
+type CancelAttendancePermitRequest struct {
+	Reason string `json:"reason"`
+}

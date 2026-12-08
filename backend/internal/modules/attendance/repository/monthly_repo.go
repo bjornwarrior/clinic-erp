@@ -16,7 +16,9 @@ const monthlySelect = `
 	         WHERE asg.employee_id = e.id AND asg.is_active = true
 	         ORDER BY asg.is_primary DESC, asg.effective_from DESC LIMIT 1),
 	       e.home_outlet_id, o.name, m.period,
-	       m.total_work_days, m.total_late_minutes, m.total_leave_days::double precision,
+	       m.total_work_days, m.total_late_minutes, m.total_early_leave_minutes,
+	       m.total_excused_late_minutes, m.total_excused_early_leave_minutes,
+	       m.total_time_permit_count, m.total_leave_days::double precision,
 	       m.total_overtime_minutes, m.total_absent_days::double precision,
 	       m.total_official_duty_days::double precision,
 	       m.processed_at, m.is_locked, m.locked_at, m.created_at, m.updated_at
@@ -28,7 +30,9 @@ const monthlySelect = `
 func scanMonthly(row pgx.Row, m *attdomain.MonthlyAttendanceSummary) error {
 	return row.Scan(&m.ID, &m.EmployeeID, &m.EmployeeName, &m.EmployeeNumber, &m.PositionName,
 		&m.OutletID, &m.OutletName, &m.Period,
-		&m.TotalWorkDays, &m.TotalLateMinutes, &m.TotalLeaveDays,
+		&m.TotalWorkDays, &m.TotalLateMinutes, &m.TotalEarlyLeaveMinutes,
+		&m.TotalExcusedLateMinutes, &m.TotalExcusedEarlyLeaveMinutes,
+		&m.TotalTimePermitCount, &m.TotalLeaveDays,
 		&m.TotalOvertimeMinutes, &m.TotalAbsentDays, &m.TotalOfficialDutyDays,
 		&m.ProcessedAt, &m.IsLocked, &m.LockedAt, &m.CreatedAt, &m.UpdatedAt)
 }
@@ -108,25 +112,34 @@ func (r *Repository) IsPeriodLocked(ctx context.Context, exec DBTX, employeeID, 
 }
 
 type UpsertMonthlyParams struct {
-	EmployeeID            string
-	Period                string
-	TotalWorkDays         int
-	TotalLateMinutes      int
-	TotalLeaveDays        float64
-	TotalOvertimeMinutes  int
-	TotalAbsentDays       float64
-	TotalOfficialDutyDays float64
+	EmployeeID                    string
+	Period                        string
+	TotalWorkDays                 int
+	TotalLateMinutes              int
+	TotalEarlyLeaveMinutes        int
+	TotalExcusedLateMinutes       int
+	TotalExcusedEarlyLeaveMinutes int
+	TotalTimePermitCount          int
+	TotalLeaveDays                float64
+	TotalOvertimeMinutes          int
+	TotalAbsentDays               float64
+	TotalOfficialDutyDays         float64
 }
 
 func (r *Repository) UpsertMonthlySummary(ctx context.Context, exec DBTX, p UpsertMonthlyParams) error {
 	_, err := exec.Exec(ctx, `
 		INSERT INTO attendance.monthly_attendance_summaries
-			(employee_id, period, total_work_days, total_late_minutes, total_leave_days,
-			 total_overtime_minutes, total_absent_days, total_official_duty_days, processed_at)
-		VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8, clock_timestamp())
+			(employee_id, period, total_work_days, total_late_minutes, total_early_leave_minutes,
+			 total_excused_late_minutes, total_excused_early_leave_minutes, total_time_permit_count,
+			 total_leave_days, total_overtime_minutes, total_absent_days, total_official_duty_days, processed_at)
+		VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, clock_timestamp())
 		ON CONFLICT (employee_id, period) DO UPDATE SET
 			total_work_days = EXCLUDED.total_work_days,
 			total_late_minutes = EXCLUDED.total_late_minutes,
+			total_early_leave_minutes = EXCLUDED.total_early_leave_minutes,
+			total_excused_late_minutes = EXCLUDED.total_excused_late_minutes,
+			total_excused_early_leave_minutes = EXCLUDED.total_excused_early_leave_minutes,
+			total_time_permit_count = EXCLUDED.total_time_permit_count,
 			total_leave_days = EXCLUDED.total_leave_days,
 			total_overtime_minutes = EXCLUDED.total_overtime_minutes,
 			total_absent_days = EXCLUDED.total_absent_days,
@@ -134,8 +147,9 @@ func (r *Repository) UpsertMonthlySummary(ctx context.Context, exec DBTX, p Upse
 			processed_at = clock_timestamp(),
 			updated_at = clock_timestamp()
 		WHERE attendance.monthly_attendance_summaries.is_locked = false
-	`, p.EmployeeID, p.Period, p.TotalWorkDays, p.TotalLateMinutes, p.TotalLeaveDays,
-		p.TotalOvertimeMinutes, p.TotalAbsentDays, p.TotalOfficialDutyDays)
+	`, p.EmployeeID, p.Period, p.TotalWorkDays, p.TotalLateMinutes, p.TotalEarlyLeaveMinutes,
+		p.TotalExcusedLateMinutes, p.TotalExcusedEarlyLeaveMinutes, p.TotalTimePermitCount,
+		p.TotalLeaveDays, p.TotalOvertimeMinutes, p.TotalAbsentDays, p.TotalOfficialDutyDays)
 	return mapDBError(err, "MONTHLY_SUMMARY_FAILED", "Rekap bulanan gagal disimpan")
 }
 
@@ -169,6 +183,9 @@ func (r *Repository) LockMonthlyPeriod(ctx context.Context, exec DBTX, period st
 
 // ListEmployeeIDsWithDaily returns employees that have attendance rows in the period.
 func (r *Repository) ListEmployeeIDsWithDaily(ctx context.Context, exec DBTX, period string, outletID *int) ([]string, error) {
+	if exec == nil {
+		exec = r.db
+	}
 	rows, err := exec.Query(ctx, `
 		SELECT DISTINCT d.employee_id::text
 		FROM attendance.daily_attendances d

@@ -39,10 +39,12 @@ Modul Attendance mengelola siklus kehadiran karyawan klinik dari jadwal hingga r
 backend/
 ├── migrations/20261208130000_create_attendance_module.up.sql   # schema + seed permission
 ├── migrations/20261208130000_create_attendance_module.down.sql # rollback penuh
+├── migrations/20261208223000_add_attendance_time_permits.up.sql   # izin waktu + agregat bulanan
+├── migrations/20261208223000_add_attendance_time_permits.down.sql # rollback izin waktu
 ├── seeds/attendance_module_seed.sql                            # seeder idempoten
 └── internal/modules/attendance/
     ├── domain/        # model, request, error
-    ├── repository/    # DBTX, master, schedule, attendance, correction, leave, monthly, audit, org, options
+    ├── repository/    # DBTX, master, schedule, attendance, permit, correction, leave, monthly, audit, org, options
     ├── service/       # perhitungan & orkestrasi transaksi
     └── handler/       # Echo handler + route + upload
 
@@ -51,7 +53,8 @@ frontend/src/modules/attendance/
 ├── services/          # attendanceApi (axios)
 ├── hooks/             # react-query + debounce 350ms
 ├── components/        # status badge, filter, pagination, modal
-└── pages/             # 9 halaman workspace
+├── utils/             # resolveFileUrl untuk bukti foto
+└── pages/             # 10 halaman workspace
 ```
 
 ---
@@ -66,6 +69,7 @@ erDiagram
     hr_employees ||--o{ leave_balances : "mempunyai"
     hr_employees ||--o{ leave_requests : "mengajukan"
     hr_employees ||--o{ attendance_corrections : "mengajukan"
+    hr_employees ||--o{ attendance_permits : "mengajukan"
     hr_employees ||--o{ monthly_attendance_summaries : "direkap"
 
     master_outlets ||--o{ work_locations : "memiliki titik"
@@ -84,6 +88,24 @@ erDiagram
     leave_requests ||--o{ leave_approvals : "riwayat approval"
 
     daily_attendances ||--o{ attendance_corrections : "dikoreksi"
+    daily_attendances ||--o| attendance_permits : "izin_terlambat"
+    daily_attendances ||--o| attendance_permits : "izin_pulang_cepat"
+
+    attendance_permits {
+        uuid id PK
+        varchar permit_number UK
+        uuid employee_id FK
+        date work_date
+        varchar permit_type
+        time permitted_time
+        int approved_minutes
+        text reason
+        text attachment_url
+        varchar status
+        uuid decided_by_employee_id FK
+        timestamptz decided_at
+        text decision_note
+    }
 
     shifts {
         int id PK
@@ -169,6 +191,10 @@ erDiagram
         varchar period
         int total_work_days
         int total_late_minutes
+        int total_early_leave_minutes
+        int total_excused_late_minutes
+        int total_excused_early_leave_minutes
+        int total_time_permit_count
         numeric total_leave_days
         boolean is_locked
     }
@@ -190,7 +216,7 @@ erDiagram
 | Kategori | Tabel | Tipe Go/TS |
 | --- | --- | --- |
 | Master (`INT IDENTITY`) | `shifts`, `shift_patterns`, `work_locations`, `holiday_calendars`, `leave_types` | `int` / `number` |
-| Core & transaksi (`UUID`) | `work_schedules`, `shift_swaps`, `attendance_logs`, `daily_attendances`, `attendance_corrections`, `leave_balances`, `leave_requests`, `leave_approvals`, `overtime_*`, `official_duties`, `monthly_attendance_summaries` | `string` |
+| Core & transaksi (`UUID`) | `work_schedules`, `shift_swaps`, `attendance_logs`, `daily_attendances`, `attendance_corrections`, `attendance_permits`, `leave_balances`, `leave_requests`, `leave_approvals`, `overtime_*`, `official_duties`, `monthly_attendance_summaries` | `string` |
 | Audit (`BIGINT IDENTITY`) | `attendance_audit_logs` | `int64` / `number` |
 
 ---
@@ -236,7 +262,7 @@ sequenceDiagram
 
 Aturan penting:
 
-- Foto **wajib** diunggah melalui `multipart/form-data` (tidak ada input URL teks). Format `jpeg/png/webp`, maksimal 5MB, disimpan di `backend/uploads/attendance/YYYY-MM/`.
+- Foto **wajib** diambil langsung dari kamera perangkat melalui `getUserMedia` (selfie), dikirim sebagai `multipart/form-data`. Format `jpeg/png/webp`, maksimal 5MB, tersimpan di volume `storage/uploads/attendance/YYYY-MM/`.
 - Presensi di luar radius geofence **tetap dicatat** dengan `is_within_geofence = false` dan ditandai untuk verifikasi atasan.
 - Jarak dihitung dengan **Haversine** (`HaversineMeters`) di Go.
 - `late_minutes` dihitung terhadap `shift.start_time + grace_minutes`; `early_leave_minutes` terhadap `shift.end_time`; `total_work_minutes` dari selisih clock-in/out.
@@ -354,6 +380,26 @@ stateDiagram-v2
   - Koreksi presensi pada periode terkunci ditolak.
   - UPSERT rekap bulanan tidak menimpa baris terkunci (klausa `WHERE is_locked = false`).
 - Setiap aksi lock/unlock menulis audit `action = LOCKED` / `UNLOCKED`.
+- Izin waktu (`LATE_ARRIVAL` / `EARLY_LEAVE`) pada periode terkunci ditolak `409 Conflict`, baik saat pengajuan maupun keputusan.
+
+### 7.1 Izin Datang Terlambat & Pulang Cepat (`attendance_permits`)
+
+Tabel transaksi UUID `attendance.attendance_permits` menyimpan tiket izin satu tanggal kerja:
+
+| Kolom | Keterangan |
+| --- | --- |
+| `permit_number` | Nomor unik `PRM-YYYYMM-XXXX` |
+| `employee_id`, `work_date` | Pemohon dan tanggal kerja |
+| `permit_type` | `LATE_ARRIVAL` (datang terlambat) atau `EARLY_LEAVE` (pulang cepat) |
+| `permitted_time` | Batas jam kedatangan / kepulangan yang diizinkan |
+| `approved_minutes` | Menit yang diizinkan (dihitung dari batas shift) |
+| `reason`, `attachment_url` | Alasan wajib dan lampiran pendukung opsional |
+| `status` | `PENDING`, `APPROVED`, `REJECTED`, `CANCELLED` |
+| `decided_by_employee_id`, `decided_at`, `decision_note` | Jejak keputusan atasan |
+
+Saat izin disetujui, service menghitung ulang `daily_attendances` dalam transaksi yang sama: `excused_late_minutes` / `excused_early_leave_minutes` menyimpan menit terizin, sedangkan `late_minutes` / `early_leave_minutes` hanya menyisakan menit **tanpa izin**. `late_permit_id` dan `early_leave_permit_id` menautkan tiket yang berlaku. Perhitungan yang sama dipakai saat karyawan clock-in/clock-out (pra-absen maupun retroaktif).
+
+Agregasi bulanan menambahkan `total_early_leave_minutes`, `total_excused_late_minutes`, `total_excused_early_leave_minutes`, dan `total_time_permit_count` (jumlah hari kerja berizin) sehingga Payroll tidak perlu menghitung ulang.
 
 ---
 
@@ -363,7 +409,7 @@ Tabel `attendance.attendance_audit_logs` mencatat:
 
 | Kolom | Keterangan |
 | --- | --- |
-| `entity_type` | `WORK_SCHEDULE`, `DAILY_ATTENDANCE`, `LEAVE_REQUEST`, `OVERTIME`, `CORRECTION`, `SHIFT_SWAP`, `OFFICIAL_DUTY`, `MONTHLY_SUMMARY`, `SHIFT`, `SHIFT_PATTERN`, `WORK_LOCATION`, `HOLIDAY_CALENDAR`, `LEAVE_TYPE` |
+| `entity_type` | `WORK_SCHEDULE`, `DAILY_ATTENDANCE`, `LEAVE_REQUEST`, `ATTENDANCE_PERMIT`, `OVERTIME`, `CORRECTION`, `SHIFT_SWAP`, `OFFICIAL_DUTY`, `MONTHLY_SUMMARY`, `SHIFT`, `SHIFT_PATTERN`, `WORK_LOCATION`, `HOLIDAY_CALENDAR`, `LEAVE_TYPE` |
 | `action` | `CREATED`, `UPDATED`, `SHIFT_CHANGED`, `APPROVED`, `REJECTED`, `CANCELLED`, `VERIFIED`, `LOCKED`, `UNLOCKED` |
 | `reason` | Alasan wajib untuk aksi sensitif (edit shift, lock, koreksi) |
 | `actor_user_id` | User IAM pelaku perubahan |
@@ -399,30 +445,36 @@ Semua route berada di bawah `/api/v1/attendance` dan memerlukan JWT (`mw.Authent
 | POST | `/leave-balances` | `attendance:master:manage` |
 | POST | `/leave-requests` | `attendance:leave:request` |
 | POST | `/leave-requests/:id/decision` | `attendance:leave:approve` |
+| GET | `/permits` | `attendance:self:read` |
+| POST | `/permits` | `attendance:permit:request` |
+| POST | `/permits/:id/decision` | `attendance:permit:approve` |
+| POST | `/permits/:id/cancel` | `attendance:permit:request` |
+| POST | `/permits/uploads/attachment` | `attendance:permit:request` |
 | GET | `/monthly-summaries` | `attendance:monthly:read` |
 | POST | `/monthly-summaries/generate`, `/lock` | `attendance:monthly:lock` |
 | GET | `/shifts`, `/shift-patterns`, `/work-locations`, `/holidays`, `/leave-types` | `attendance:self:read` |
 | POST/PUT/DELETE | master di atas | `attendance:master:manage` |
 | GET | `/audit-logs` | `attendance:audit:read` |
 
-### Permission IAM (13 izin, module `attendance`)
+### Permission IAM (15 izin, module `attendance`)
 
-`attendance:self:read`, `attendance:self:clock`, `attendance:leave:request`, `attendance:leave:approve`, `attendance:correction:request`, `attendance:correction:approve`, `attendance:outlet:read`, `attendance:daily:edit_shift`, `attendance:master:manage`, `attendance:roster:manage`, `attendance:monthly:read`, `attendance:monthly:lock`, `attendance:audit:read`.
+`attendance:self:read`, `attendance:self:clock`, `attendance:leave:request`, `attendance:leave:approve`, `attendance:permit:request`, `attendance:permit:approve`, `attendance:correction:request`, `attendance:correction:approve`, `attendance:outlet:read`, `attendance:daily:edit_shift`, `attendance:master:manage`, `attendance:roster:manage`, `attendance:monthly:read`, `attendance:monthly:lock`, `attendance:audit:read`.
 
 ---
 
-## 10. Antarmuka Pengguna (9 Halaman)
+## 10. Antarmuka Pengguna (10 Halaman)
 
 Grup sidebar **Attendance** berdiri sendiri (dipisah dari grup HR):
 
 | Route | Halaman | Fungsi utama |
 | --- | --- | --- |
-| `/attendance/clock` | Presensi Mandiri | Clock-in/out GPS + foto |
-| `/attendance/daily` | Summary Daily | Filter server-side, edit shift, verifikasi |
-| `/attendance/monthly` | Monthly Summary | Matriks payroll, hitung ulang, lock/unlock |
-| `/attendance/logs` | Log Presensi | Log mentah GPS + foto |
+| `/attendance/clock` | Presensi Mandiri | Clock-in/out GPS + selfie webcam langsung |
+| `/attendance/daily` | Summary Daily | Filter server-side, edit shift, verifikasi, rincian menit terizin |
+| `/attendance/monthly` | Monthly Summary | Matriks payroll, kolom izin waktu, hitung ulang, lock/unlock |
+| `/attendance/logs` | Log Presensi | Log mentah GPS + viewer bukti foto |
 | `/attendance/schedules` | Roster & Jadwal | Roster manual & generator otomatis |
 | `/attendance/leaves` | Cuti & Izin | Pengajuan, approval, saldo kuota |
+| `/attendance/permits` | Izin Terlambat & Pulang Cepat | Pengajuan, approval, pembatalan izin waktu |
 | `/attendance/corrections` | Koreksi Absensi | Pengajuan & keputusan koreksi |
 | `/attendance/master` | Master Attendance | CRUD shift/pola/lokasi/libur/jenis cuti |
 | `/attendance/audit-logs` | Audit Log | Riwayat perubahan Sebelum → Sesudah |
@@ -477,25 +529,33 @@ cd frontend && npm run -s build
 
 # 4. E2E (stack docker harus berjalan)
 cd frontend && npx playwright test e2e/attendance-module.spec.ts
+cd frontend && npx playwright test e2e/attendance-improvements.spec.ts
+cd frontend && npx playwright test e2e/attendance-permits-and-photo.spec.ts
 ```
 
-Cakupan test Go (`attendance_integration_test.go`, rollback-safe):
+Cakupan test Go (`attendance_integration_test.go`, `permit_integration_test.go`, rollback-safe):
 
 - Tipe hybrid ID: master `integer`, core `uuid`, audit `bigint`.
 - Kalkulasi Go: Haversine, geofence, keterlambatan, pulang cepat, durasi kerja, status, rentang periode.
+- Kalkulasi izin waktu: menit terizin vs tanpa izin, pra-absen dan retroaktif untuk `LATE_ARRIVAL` & `EARLY_LEAVE`.
+- Penolakan mutasi izin saat periode payroll terkunci (`ErrPeriodLocked`).
 - CRUD master same-transaction read (`RETURNING`, bukan `r.db`).
 - Roster + rekap harian write-through + rekalkulasi shift + audit.
 - Kuota cuti (pemotongan & penolakan over-quota), approval history.
 - Koreksi (create + decide).
 - Rekap bulanan + penguncian periode (data terkunci tidak berubah).
+- Agregasi bulanan izin waktu (`total_excused_*`, `total_time_permit_count`).
 - Audit CHECK constraint hard-fail, dengan savepoint agar transaksi luar tetap dapat dipakai.
 
-Cakupan E2E (`attendance-module.spec.ts`):
+Cakupan E2E (`attendance-module.spec.ts`, `attendance-improvements.spec.ts`, `attendance-permits-and-photo.spec.ts`):
 
-- Grup navigasi Attendance berisi 9 route dan seluruh halaman render tanpa endpoint gagal.
+- Grup navigasi Attendance dan seluruh halaman render tanpa endpoint gagal.
 - Pencarian Summary Daily ter-debounce dan dikirim ke server.
 - Modal Edit Shift mewajibkan alasan sebelum tombol simpan aktif.
 - Master & Audit menampilkan nama manusia, bukan ID/JSON mentah.
+- Presensi mandiri webcam selfie + GPS (tanpa input file), filter tanggal harian/roster.
+- Viewer bukti foto Log Presensi (`naturalWidth > 0`).
+- Alur izin terlambat & pulang cepat: pengajuan → approval → rekap harian → agregasi bulanan → audit.
 
 ---
 
@@ -504,9 +564,9 @@ Cakupan E2E (`attendance-module.spec.ts`):
 ### Karyawan
 
 1. Buka **Attendance → Presensi Mandiri**.
-2. Pilih foto bukti kehadiran, tekan **Deteksi Lokasi**, lalu **Clock-In**.
-3. Saat pulang, ulangi dan tekan **Clock-Out**.
-4. Ajukan cuti/izin melalui **Cuti & Izin**, atau koreksi presensi melalui **Koreksi Absensi** bila lupa clock.
+2. Ambil selfie lewat kamera, tunggu lokasi GPS terdeteksi, lalu **Clock-In**.
+3. Saat pulang, ambil selfie ulang dan tekan **Clock-Out**.
+4. Ajukan izin datang terlambat / pulang cepat melalui **Izin Terlambat & Pulang Cepat**, cuti/izin melalui **Cuti & Izin**, atau koreksi presensi melalui **Koreksi Absensi** bila lupa clock.
 
 ### Atasan / HR
 
@@ -522,6 +582,6 @@ Cakupan E2E (`attendance-module.spec.ts`):
 ## 14. Catatan Operasional
 
 - Zona waktu operasional: `Asia/Jakarta` (`WIB`, `time.FixedZone`), dipakai konsisten di service dan seeder.
-- File upload tersaji publik melalui `/uploads/attendance/...`.
+- File upload tersaji publik melalui `/uploads/attendance/...` dan `/api/v1/uploads/attendance/...`; proxy Vite meneruskan kedua prefix ke backend.
 - Migrasi `down` mengembalikan DDL legacy `attendance` dan menyambungkan kembali FK payroll lama.
 - Endpoint lama attendance di modul HR telah dihapus; modul HR hanya menyisakan `ScheduleRepository` untuk kebutuhan jadwal praktisi medis.

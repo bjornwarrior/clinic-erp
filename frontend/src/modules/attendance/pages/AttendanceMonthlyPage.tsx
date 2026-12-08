@@ -52,11 +52,15 @@ export function AttendanceMonthlyPage() {
     (acc, row) => ({
       workDays: acc.workDays + row.total_work_days,
       late: acc.late + row.total_late_minutes,
+      early: acc.early + (row.total_early_leave_minutes ?? 0),
+      excusedLate: acc.excusedLate + (row.total_excused_late_minutes ?? 0),
+      excusedEarly: acc.excusedEarly + (row.total_excused_early_leave_minutes ?? 0),
+      permitCount: acc.permitCount + (row.total_time_permit_count ?? 0),
       leave: acc.leave + row.total_leave_days,
       absent: acc.absent + row.total_absent_days,
       overtime: acc.overtime + row.total_overtime_minutes,
     }),
-    { workDays: 0, late: 0, leave: 0, absent: 0, overtime: 0 },
+    { workDays: 0, late: 0, early: 0, excusedLate: 0, excusedEarly: 0, permitCount: 0, leave: 0, absent: 0, overtime: 0 },
   )
 
   const generate = useMutation({
@@ -87,8 +91,6 @@ export function AttendanceMonthlyPage() {
     onError: (e) => setError(extractErrorMessage(e, 'Gagal mengubah status penguncian periode')),
   })
 
-  const lockedCount = rows.filter((row) => row.is_locked).length
-
   return (
     <div className="space-y-5">
       <PageHeader
@@ -113,12 +115,15 @@ export function AttendanceMonthlyPage() {
       {banner && <Alert tone="success" onClose={() => setBanner(null)}>{banner}</Alert>}
       {error && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Total Hari Kerja" value={formatNumber(totals.workDays)} subtext={periodLabel(applied.period)} />
         <StatCard label="Total Keterlambatan" value={`${formatNumber(totals.late)} menit`} tone="warning" subtext="Akumulasi" />
         <StatCard label="Total Cuti / Izin" value={`${formatNumber(totals.leave)} hari`} tone="info" subtext="Disetujui" />
         <StatCard label="Total Absen" value={`${formatNumber(totals.absent)} hari`} tone="danger" subtext="Perlu tindak lanjut" />
-        <StatCard label="Periode Terkunci" value={`${lockedCount} / ${rows.length}`} tone={lockedCount > 0 ? 'warning' : 'success'} subtext="Baris terkunci" />
+        <StatCard label="Total Pulang Cepat" value={`${formatNumber(totals.early)} menit`} tone="warning" subtext="Tanpa izin" />
+        <StatCard label="Telat Terizin" value={`${formatNumber(totals.excusedLate)} menit`} tone="info" subtext="Izin disetujui" />
+        <StatCard label="Pulang Cepat Terizin" value={`${formatNumber(totals.excusedEarly)} menit`} tone="info" subtext="Izin disetujui" />
+        <StatCard label="Jumlah Izin Waktu" value={formatNumber(totals.permitCount)} tone="neutral" subtext="Hari kerja berizin" />
       </div>
 
       <SectionCard title="Filter Rekap Bulanan">
@@ -165,13 +170,17 @@ export function AttendanceMonthlyPage() {
         ) : (
           <div className="space-y-4">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[960px] text-left text-xs">
+              <table className="w-full min-w-[1280px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-[var(--border-card)] text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
                     <th className="px-2 py-2">Karyawan</th>
                     <th className="px-2 py-2">Jabatan</th>
                     <th className="px-2 py-2 text-right">Hadir</th>
                     <th className="px-2 py-2 text-right">Telat</th>
+                    <th className="px-2 py-2 text-right">Pulang Cepat</th>
+                    <th className="px-2 py-2 text-right">Telat Terizin</th>
+                    <th className="px-2 py-2 text-right">Pulang Cepat Terizin</th>
+                    <th className="px-2 py-2 text-right">Jumlah Izin Waktu</th>
                     <th className="px-2 py-2 text-right">Cuti</th>
                     <th className="px-2 py-2 text-right">Absen</th>
                     <th className="px-2 py-2 text-right">Lembur</th>
@@ -189,6 +198,10 @@ export function AttendanceMonthlyPage() {
                       <td className="px-2 py-2.5 text-[var(--text-secondary)]">{row.position_name ?? '-'}</td>
                       <td className="px-2 py-2.5 text-right text-[var(--text-primary)]">{formatNumber(row.total_work_days)}</td>
                       <td className="px-2 py-2.5 text-right text-[var(--text-secondary)]">{formatNumber(row.total_late_minutes)} menit</td>
+                      <td className="px-2 py-2.5 text-right text-[var(--text-secondary)]">{formatNumber(row.total_early_leave_minutes ?? 0)} menit</td>
+                      <td className="px-2 py-2.5 text-right text-sky-600 dark:text-sky-400" data-testid="monthly-excused-late">{formatNumber(row.total_excused_late_minutes ?? 0)} menit</td>
+                      <td className="px-2 py-2.5 text-right text-amber-600 dark:text-amber-400" data-testid="monthly-excused-early">{formatNumber(row.total_excused_early_leave_minutes ?? 0)} menit</td>
+                      <td className="px-2 py-2.5 text-right text-[var(--text-primary)]" data-testid="monthly-permit-count">{formatNumber(row.total_time_permit_count ?? 0)}</td>
                       <td className="px-2 py-2.5 text-right text-[var(--text-secondary)]">{formatNumber(row.total_leave_days)} hari</td>
                       <td className="px-2 py-2.5 text-right text-[var(--text-secondary)]">{formatNumber(row.total_absent_days)} hari</td>
                       <td className="px-2 py-2.5 text-right text-[var(--text-secondary)]">{formatNumber(row.total_overtime_minutes)} menit</td>

@@ -1,4 +1,5 @@
 import {
+  AlarmClockCheck,
   Building2,
   CalendarCheck2,
   CalendarClock,
@@ -167,6 +168,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         { to: '/attendance/logs', label: 'Log Presensi', icon: ScrollText, permission: 'attendance:self:read' },
         { to: '/attendance/schedules', label: 'Roster & Jadwal', icon: CalendarRange, permission: 'attendance:self:read' },
         { to: '/attendance/leaves', label: 'Cuti & Izin', icon: CalendarHeart, permission: 'attendance:self:read' },
+        { to: '/attendance/permits', label: 'Izin Terlambat & Pulang Cepat', icon: AlarmClockCheck, permission: 'attendance:self:read' },
         { to: '/attendance/corrections', label: 'Koreksi Absensi', icon: ClipboardEdit, permission: 'attendance:correction:request' },
         { to: '/attendance/master', label: 'Master Attendance', icon: Settings2, permission: 'attendance:self:read' },
         { to: '/attendance/audit-logs', label: 'Audit Log', icon: History, permission: 'attendance:audit:read' },

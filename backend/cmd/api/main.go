@@ -120,8 +120,10 @@ func main() {
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
 
-	// Static files for HR uploads (avatars, documents). Served read-only.
+	// Static files for HR & Attendance uploads (avatars, clock photos, attachments). Served read-only
+	// on both /uploads and /api/v1/uploads so Vite/nginx proxies and direct API URLs both work.
 	e.Static("/uploads", "uploads")
+	e.Static("/api/v1/uploads", "uploads")
 
 	go func() {
 		if err := e.Start(":" + cfg.AppPort); err != nil && err != http.ErrServerClosed {

@@ -4,6 +4,7 @@ import type {
   AttendanceCorrection,
   AttendanceLog,
   AttendanceOptions,
+  AttendancePermit,
   ClockToday,
   DailyAttendance,
   HolidayCalendar,
@@ -128,6 +129,30 @@ export const attendanceApi = {
   }) => (await apiClient.post<ApiEnvelope<LeaveRequest>>('/attendance/leave-requests', payload)).data.data,
   decideLeaveRequest: async (id: string, decision: 'APPROVED' | 'REJECTED', note: string) =>
     (await apiClient.post<ApiEnvelope<LeaveRequest>>(`/attendance/leave-requests/${id}/decision`, { decision, note })).data.data,
+
+  // --------------------------------------------------------------- time permits
+  listPermits: async (params: Query = {}) =>
+    toPaginated((await apiClient.get<ApiEnvelope<AttendancePermit[]>>('/attendance/permits', { params })).data),
+  createPermit: async (payload: {
+    employee_id?: string
+    work_date: string
+    permit_type: 'LATE_ARRIVAL' | 'EARLY_LEAVE'
+    permitted_time: string
+    reason: string
+    attachment_url?: string | null
+  }) => (await apiClient.post<ApiEnvelope<AttendancePermit>>('/attendance/permits', payload)).data.data,
+  decidePermit: async (id: string, decision: 'APPROVED' | 'REJECTED', decisionNote: string) =>
+    (await apiClient.post<ApiEnvelope<AttendancePermit>>(`/attendance/permits/${id}/decision`, {
+      decision,
+      decision_note: decisionNote,
+    })).data.data,
+  cancelPermit: async (id: string, reason?: string) =>
+    (await apiClient.post<ApiEnvelope<AttendancePermit>>(`/attendance/permits/${id}/cancel`, { reason })).data.data,
+  uploadPermitAttachment: async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return (await apiClient.post<ApiEnvelope<{ url: string }>>('/attendance/permits/uploads/attachment', fd)).data.data.url
+  },
 
   // --------------------------------------------------------------- monthly
   listMonthlySummaries: async (params: Query = {}) =>

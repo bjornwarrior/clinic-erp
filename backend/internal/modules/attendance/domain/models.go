@@ -140,10 +140,18 @@ type DailyAttendance struct {
 	ClockInLogID         *string    `json:"clock_in_log_id"`
 	ClockOutLogID        *string    `json:"clock_out_log_id"`
 	WorkLocationID       *int       `json:"work_location_id"`
-	TotalWorkMinutes     *int       `json:"total_work_minutes"`
-	LateMinutes          int        `json:"late_minutes"`
-	EarlyLeaveMinutes    int        `json:"early_leave_minutes"`
-	OvertimeMinutes      int        `json:"overtime_minutes"`
+	TotalWorkMinutes         *int       `json:"total_work_minutes"`
+	LateMinutes              int        `json:"late_minutes"`
+	EarlyLeaveMinutes        int        `json:"early_leave_minutes"`
+	ExcusedLateMinutes       int        `json:"excused_late_minutes"`
+	ExcusedEarlyLeaveMinutes int        `json:"excused_early_leave_minutes"`
+	LatePermitID             *string    `json:"late_permit_id"`
+	EarlyLeavePermitID       *string    `json:"early_leave_permit_id"`
+	LatePermitNumber         *string    `json:"late_permit_number,omitempty"`
+	LatePermittedTime        *string    `json:"late_permitted_time,omitempty"`
+	EarlyLeavePermitNumber   *string    `json:"early_leave_permit_number,omitempty"`
+	EarlyLeavePermittedTime  *string    `json:"early_leave_permitted_time,omitempty"`
+	OvertimeMinutes          int        `json:"overtime_minutes"`
 	Status               string     `json:"status"`
 	IsVerified           bool       `json:"is_verified"`
 	VerifiedByEmployeeID *string    `json:"verified_by_employee_id"`
@@ -234,9 +242,13 @@ type MonthlyAttendanceSummary struct {
 	OutletID              *int       `json:"outlet_id,omitempty"`
 	OutletName            *string    `json:"outlet_name,omitempty"`
 	Period                string     `json:"period"`
-	TotalWorkDays         int        `json:"total_work_days"`
-	TotalLateMinutes      int        `json:"total_late_minutes"`
-	TotalLeaveDays        float64    `json:"total_leave_days"`
+	TotalWorkDays                 int        `json:"total_work_days"`
+	TotalLateMinutes              int        `json:"total_late_minutes"`
+	TotalEarlyLeaveMinutes        int        `json:"total_early_leave_minutes"`
+	TotalExcusedLateMinutes       int        `json:"total_excused_late_minutes"`
+	TotalExcusedEarlyLeaveMinutes int        `json:"total_excused_early_leave_minutes"`
+	TotalTimePermitCount          int        `json:"total_time_permit_count"`
+	TotalLeaveDays                float64    `json:"total_leave_days"`
 	TotalOvertimeMinutes  int        `json:"total_overtime_minutes"`
 	TotalAbsentDays       float64    `json:"total_absent_days"`
 	TotalOfficialDutyDays float64    `json:"total_official_duty_days"`
@@ -264,6 +276,29 @@ type AttendanceAuditLog struct {
 	OldValues      map[string]any `json:"old_values"`
 	NewValues      map[string]any `json:"new_values"`
 	CreatedAt      time.Time      `json:"created_at"`
+}
+
+type AttendancePermit struct {
+	ID                  string     `json:"id"`
+	PermitNumber        string     `json:"permit_number"`
+	EmployeeID          string     `json:"employee_id"`
+	EmployeeName        *string    `json:"employee_name,omitempty"`
+	EmployeeNumber      *string    `json:"employee_number,omitempty"`
+	OutletID            *int       `json:"outlet_id,omitempty"`
+	OutletName          *string    `json:"outlet_name,omitempty"`
+	WorkDate            string     `json:"work_date"`
+	PermitType          string     `json:"permit_type"` // LATE_ARRIVAL | EARLY_LEAVE
+	PermittedTime       string     `json:"permitted_time"`
+	ApprovedMinutes     int        `json:"approved_minutes"`
+	Reason              string     `json:"reason"`
+	AttachmentURL       *string    `json:"attachment_url"`
+	Status              string     `json:"status"` // PENDING | APPROVED | REJECTED | CANCELLED
+	DecidedByEmployeeID *string    `json:"decided_by_employee_id"`
+	DecidedByName       *string    `json:"decided_by_name,omitempty"`
+	DecidedAt           *time.Time `json:"decided_at"`
+	DecisionNote        *string    `json:"decision_note"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 // -----------------------------------------------------------------------------

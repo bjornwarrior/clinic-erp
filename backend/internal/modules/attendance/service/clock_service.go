@@ -155,18 +155,16 @@ func (s *Service) ClockIn(ctx context.Context, actor attdomain.Actor, req attdom
 		}
 	}
 
-	lateMinutes := 0
-	if shift != nil {
-		start, calcErr := shiftBoundary(workDate, shift.StartTime, shift.IsOvernight)
-		if calcErr != nil {
-			return nil, calcErr
-		}
-		lateMinutes = LateMinutes(start, shift.GraceMinutes, now)
-	}
-	status := AttendanceStatus(true, lateMinutes)
-
 	var result *attdomain.DailyAttendance
 	err = s.withTx(ctx, func(tx pgx.Tx) error {
+		lateMinutes, excusedLateMinutes, _, _, latePermitID, _, err := s.computeDailyMetricsWithPermits(
+			ctx, tx, emp.ID, workDate, shift, &now, nil,
+		)
+		if err != nil {
+			return err
+		}
+		status := AttendanceStatus(true, lateMinutes)
+
 		logID, err := s.repo.InsertAttendanceLog(ctx, tx, repository.InsertAttendanceLogParams{
 			EmployeeID:       emp.ID,
 			OutletID:         outletID,
@@ -189,27 +187,30 @@ func (s *Service) ClockIn(ctx context.Context, actor attdomain.Actor, req attdom
 			shiftID = &sched.ShiftID
 		}
 		daily, err := s.repo.UpsertClockIn(ctx, tx, repository.UpsertClockInParams{
-			EmployeeID:     emp.ID,
-			WorkDate:       workDate,
-			ScheduleID:     scheduleID,
-			ShiftID:        shiftID,
-			OutletID:       outletID,
-			WorkLocationID: locationID(location),
-			ClockInAt:      now,
-			ClockInLogID:   logID,
-			LateMinutes:    lateMinutes,
-			Status:         status,
+			EmployeeID:         emp.ID,
+			WorkDate:           workDate,
+			ScheduleID:         scheduleID,
+			ShiftID:            shiftID,
+			OutletID:           outletID,
+			WorkLocationID:     locationID(location),
+			ClockInAt:          now,
+			ClockInLogID:       logID,
+			LateMinutes:        lateMinutes,
+			ExcusedLateMinutes: excusedLateMinutes,
+			LatePermitID:       latePermitID,
+			Status:             status,
 		})
 		if err != nil {
 			return err
 		}
 		newValues := map[string]any{
-			"employee_name":      emp.FullName,
-			"work_date":          workDate,
-			"clock_in_at":        now.Format(time.RFC3339),
-			"late_minutes":       lateMinutes,
-			"status":             status,
-			"is_within_geofence": within,
+			"employee_name":        emp.FullName,
+			"work_date":            workDate,
+			"clock_in_at":          now.Format(time.RFC3339),
+			"late_minutes":         lateMinutes,
+			"excused_late_minutes": excusedLateMinutes,
+			"status":               status,
+			"is_within_geofence":   within,
 		}
 		if location != nil {
 			newValues["work_location_name"] = location.Name
@@ -274,14 +275,6 @@ func (s *Service) ClockOut(ctx context.Context, actor attdomain.Actor, req attdo
 			return nil, err
 		}
 	}
-	earlyLeave := 0
-	if shift != nil {
-		end, calcErr := shiftBoundary(workDate, shift.EndTime, shift.IsOvernight)
-		if calcErr != nil {
-			return nil, calcErr
-		}
-		earlyLeave = EarlyLeaveMinutes(end, now)
-	}
 	totalMinutes := TotalWorkMinutes(*daily.ClockInAt, now)
 	status := daily.Status
 	if status != "LATE" {
@@ -303,6 +296,13 @@ func (s *Service) ClockOut(ctx context.Context, actor attdomain.Actor, req attdo
 
 	var result *attdomain.DailyAttendance
 	err = s.withTx(ctx, func(tx pgx.Tx) error {
+		_, _, earlyLeave, excusedEarlyLeave, _, earlyLeavePermitID, err := s.computeDailyMetricsWithPermits(
+			ctx, tx, emp.ID, workDate, shift, nil, &now,
+		)
+		if err != nil {
+			return err
+		}
+
 		logID, err := s.repo.InsertAttendanceLog(ctx, tx, repository.InsertAttendanceLogParams{
 			EmployeeID:       emp.ID,
 			OutletID:         outletID,
@@ -319,29 +319,33 @@ func (s *Service) ClockOut(ctx context.Context, actor attdomain.Actor, req attdo
 			return err
 		}
 		updated, err := s.repo.UpdateClockOut(ctx, tx, repository.UpdateClockOutParams{
-			DailyID:           daily.ID,
-			ClockOutAt:        now,
-			ClockOutLogID:     logID,
-			TotalWorkMinutes:  totalMinutes,
-			EarlyLeaveMinutes: earlyLeave,
-			Status:            status,
+			DailyID:                  daily.ID,
+			ClockOutAt:               now,
+			ClockOutLogID:            logID,
+			TotalWorkMinutes:         totalMinutes,
+			EarlyLeaveMinutes:        earlyLeave,
+			ExcusedEarlyLeaveMinutes: excusedEarlyLeave,
+			EarlyLeavePermitID:       earlyLeavePermitID,
+			Status:                   status,
 		})
 		if err != nil {
 			return err
 		}
 		oldValues := map[string]any{
-			"clock_out_at":        nil,
-			"total_work_minutes":  nil,
-			"early_leave_minutes": 0,
+			"clock_out_at":                nil,
+			"total_work_minutes":          nil,
+			"early_leave_minutes":         0,
+			"excused_early_leave_minutes": 0,
 		}
 		newValues := map[string]any{
-			"employee_name":       emp.FullName,
-			"work_date":           workDate,
-			"clock_out_at":        now.Format(time.RFC3339),
-			"total_work_minutes":  totalMinutes,
-			"early_leave_minutes": earlyLeave,
-			"status":              status,
-			"is_within_geofence":  within,
+			"employee_name":               emp.FullName,
+			"work_date":                   workDate,
+			"clock_out_at":                now.Format(time.RFC3339),
+			"total_work_minutes":          totalMinutes,
+			"early_leave_minutes":         earlyLeave,
+			"excused_early_leave_minutes": excusedEarlyLeave,
+			"status":                      status,
+			"is_within_geofence":          within,
 		}
 		if err := s.recordAudit(ctx, tx, actor, "DAILY_ATTENDANCE", updated.ID, "UPDATED", &emp.ID, outletID, nil, oldValues, newValues); err != nil {
 			return err

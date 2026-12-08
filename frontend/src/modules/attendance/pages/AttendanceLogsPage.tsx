@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
-import { Fingerprint, MapPin, ScrollText } from 'lucide-react'
+import { Camera, Fingerprint, ImageOff, Loader2, MapPin, ScrollText } from 'lucide-react'
 import {
   Badge,
+  Button,
   EmptyState,
   Field,
   LoadingBlock,
@@ -13,7 +14,9 @@ import {
 import { extractErrorMessage } from '../../../api/client'
 import { formatDateTime, formatNumber } from '../../catalog/format'
 import { useAttendanceLogs, useAttendanceOptions, useDebouncedValue } from '../hooks/useAttendanceQueries'
-import { FilterActions, Pagination, StatusBadge, statusLabel } from '../components/shared'
+import { FilterActions, Modal, Pagination, StatusBadge, statusLabel } from '../components/shared'
+import type { AttendanceLog } from '../types'
+import { resolveFileUrl } from '../utils/fileUrl'
 
 interface Filters {
   date_from: string
@@ -41,8 +44,17 @@ export function AttendanceLogsPage() {
   const [draft, setDraft] = useState<Filters>(DEFAULT_FILTERS)
   const [applied, setApplied] = useState<Filters>(DEFAULT_FILTERS)
   const [page, setPage] = useState(1)
+  const [previewLog, setPreviewLog] = useState<AttendanceLog | null>(null)
+  const [photoLoading, setPhotoLoading] = useState(false)
+  const [photoError, setPhotoError] = useState(false)
   const debouncedSearch = useDebouncedValue(draft.search, 350)
   const options = useAttendanceOptions()
+
+  const openPhotoModal = (log: AttendanceLog) => {
+    setPreviewLog(log)
+    setPhotoLoading(true)
+    setPhotoError(false)
+  }
 
   const params = useMemo(
     () => ({
@@ -133,13 +145,18 @@ export function AttendanceLogsPage() {
                   </div>
                   <p className="mt-2 text-[11px] text-[var(--text-secondary)]">{formatDateTime(row.logged_at)}</p>
                   <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{row.work_location_name ?? 'Lokasi tidak tercatat'}</p>
-                  {row.is_within_geofence !== null && (
-                    <div className="mt-2">
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    {row.is_within_geofence !== null && (
                       <Badge tone={row.is_within_geofence ? 'success' : 'danger'}>
                         {row.is_within_geofence ? 'Dalam radius' : 'Di luar radius'}
                       </Badge>
-                    </div>
-                  )}
+                    )}
+                    {row.photo_url && (
+                      <Button type="button" variant="secondary" onClick={() => openPhotoModal(row)}>
+                        <Camera className="h-3.5 w-3.5" /> Lihat Foto
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -190,7 +207,13 @@ export function AttendanceLogsPage() {
                       </td>
                       <td className="px-2 py-2.5">
                         {row.photo_url ? (
-                          <a href={row.photo_url} target="_blank" rel="noreferrer" className="text-[var(--primary)] hover:underline">Lihat Foto</a>
+                          <button
+                            type="button"
+                            onClick={() => openPhotoModal(row)}
+                            className="inline-flex items-center gap-1 font-medium text-[var(--primary)] hover:underline"
+                          >
+                            <Camera className="h-3.5 w-3.5" /> Lihat Foto
+                          </button>
                         ) : (
                           <span className="text-[var(--text-secondary)]">-</span>
                         )}
@@ -213,6 +236,76 @@ export function AttendanceLogsPage() {
           ))}
         </div>
       </SectionCard>
+
+      {previewLog && (
+        <Modal
+          title={`Bukti Foto ${statusLabel(previewLog.log_type)}`}
+          description={`${previewLog.employee_name ?? '-'} • ${formatDateTime(previewLog.logged_at)} • ${previewLog.work_location_name ?? previewLog.outlet_name ?? 'Lokasi tidak tercatat'}`}
+          onClose={() => setPreviewLog(null)}
+          footer={
+            <>
+              {previewLog.photo_url && !photoError && (
+                <a
+                  href={resolveFileUrl(previewLog.photo_url)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                >
+                  Buka di Tab Baru
+                </a>
+              )}
+              <Button type="button" variant="secondary" onClick={() => setPreviewLog(null)}>
+                Tutup
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3" data-testid="attendance-photo-modal">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <StatusBadge value={previewLog.log_type} />
+              {previewLog.is_within_geofence !== null && (
+                <Badge tone={previewLog.is_within_geofence ? 'success' : 'danger'}>
+                  {previewLog.is_within_geofence ? 'Dalam radius geofence' : 'Di luar radius geofence'}
+                </Badge>
+              )}
+              {previewLog.distance_meters !== null && (
+                <span>Jarak: {formatNumber(Math.round(previewLog.distance_meters))} m</span>
+              )}
+            </div>
+
+            {photoLoading && !photoError && (
+              <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-app-alt)] py-10 text-xs text-[var(--text-secondary)]">
+                <Loader2 className="h-6 w-6 animate-spin text-[var(--primary)]" />
+                <span>Memuat foto bukti presensi...</span>
+              </div>
+            )}
+
+            {photoError ? (
+              <div
+                data-testid="attendance-photo-fallback"
+                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/5 px-4 py-10 text-center text-xs text-rose-600 dark:text-rose-400"
+              >
+                <ImageOff className="h-8 w-8" />
+                <p className="font-semibold">Foto bukti presensi tidak tersedia</p>
+                <p className="text-[var(--text-secondary)]">
+                  Berkas foto tidak dapat dimuat dari server ({previewLog.photo_url}). Kemungkinan file belum tersinkronisasi atau telah dihapus.
+                </p>
+              </div>
+            ) : (
+              <img
+                src={resolveFileUrl(previewLog.photo_url)}
+                alt={`Bukti presensi ${previewLog.employee_name ?? ''}`}
+                onLoad={() => setPhotoLoading(false)}
+                onError={() => {
+                  setPhotoLoading(false)
+                  setPhotoError(true)
+                }}
+                className={`mx-auto max-h-[52vh] w-full rounded-xl border border-[var(--border-card)] bg-slate-950/10 object-contain ${photoLoading ? 'hidden' : 'block'}`}
+              />
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }

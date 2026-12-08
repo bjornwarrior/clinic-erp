@@ -138,6 +138,73 @@ func EarlyLeaveMinutes(shiftEnd time.Time, clockOut time.Time) int {
 	return int(math.Ceil(shiftEnd.Sub(clockOut).Minutes()))
 }
 
+// LateMinutesWithPermit splits raw lateness from shift start into unexcused late_minutes
+// and excused_late_minutes based on an approved LATE_ARRIVAL permit boundary.
+func LateMinutesWithPermit(shiftStart time.Time, graceMinutes int, clockIn time.Time, permittedTime *time.Time) (unexcused int, excused int) {
+	rawLate := LateMinutes(shiftStart, graceMinutes, clockIn)
+	if rawLate == 0 {
+		return 0, 0
+	}
+	if permittedTime == nil || !permittedTime.After(shiftStart) {
+		return rawLate, 0
+	}
+	if !clockIn.After(*permittedTime) {
+		return 0, rawLate
+	}
+	excused = int(math.Ceil(permittedTime.Sub(shiftStart).Minutes()))
+	unexcused = int(math.Ceil(clockIn.Sub(*permittedTime).Minutes()))
+	return unexcused, excused
+}
+
+// EarlyLeaveMinutesWithPermit splits early departure before shift end into unexcused
+// early_leave_minutes and excused_early_leave_minutes based on an approved EARLY_LEAVE permit.
+func EarlyLeaveMinutesWithPermit(shiftEnd time.Time, clockOut time.Time, permittedTime *time.Time) (unexcused int, excused int) {
+	rawEarly := EarlyLeaveMinutes(shiftEnd, clockOut)
+	if rawEarly == 0 {
+		return 0, 0
+	}
+	if permittedTime == nil || !permittedTime.Before(shiftEnd) {
+		return rawEarly, 0
+	}
+	if !clockOut.Before(*permittedTime) {
+		return 0, rawEarly
+	}
+	excused = int(math.Ceil(shiftEnd.Sub(*permittedTime).Minutes()))
+	unexcused = int(math.Ceil(permittedTime.Sub(clockOut).Minutes()))
+	return unexcused, excused
+}
+
+// AuthorizedPermitMinutes computes the nominal authorized window in minutes relative
+// to the assigned shift boundary (shiftStart..permitted_time or permitted_time..shiftEnd).
+func AuthorizedPermitMinutes(workDate, permitType, permittedTime string, shift *attdomain.Shift) (int, error) {
+	if shift == nil {
+		return 0, nil
+	}
+	permBound, err := shiftBoundary(workDate, permittedTime, shift.IsOvernight)
+	if err != nil {
+		return 0, err
+	}
+	switch permitType {
+	case "LATE_ARRIVAL":
+		start, err := shiftBoundary(workDate, shift.StartTime, shift.IsOvernight)
+		if err != nil {
+			return 0, err
+		}
+		if permBound.After(start) {
+			return int(math.Ceil(permBound.Sub(start).Minutes())), nil
+		}
+	case "EARLY_LEAVE":
+		end, err := shiftBoundary(workDate, shift.EndTime, shift.IsOvernight)
+		if err != nil {
+			return 0, err
+		}
+		if end.After(permBound) {
+			return int(math.Ceil(end.Sub(permBound).Minutes())), nil
+		}
+	}
+	return 0, nil
+}
+
 // TotalWorkMinutes counts the elapsed minutes between clock-in and clock-out.
 func TotalWorkMinutes(clockIn, clockOut time.Time) int {
 	if clockOut.Before(clockIn) {

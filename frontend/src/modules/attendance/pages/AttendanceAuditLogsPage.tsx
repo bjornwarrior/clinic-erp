@@ -60,6 +60,7 @@ const ENTITY_TYPES = [
   'SHIFT_SWAP',
   'OFFICIAL_DUTY',
   'MONTHLY_SUMMARY',
+  'ATTENDANCE_PERMIT',
   'SHIFT',
   'SHIFT_PATTERN',
   'WORK_LOCATION',
@@ -116,6 +117,11 @@ const FIELD_LABELS: Record<string, string> = {
   latitude: 'Latitude',
   longitude: 'Longitude',
   outlet_name: 'Cabang',
+  permit_number: 'Nomor Pengajuan Izin',
+  permit_type: 'Jenis Izin Waktu',
+  permitted_time: 'Batas Jam Izin',
+  approved_minutes: 'Menit Disetujui',
+  decision_note: 'Catatan Keputusan',
 }
 
 const DATE_KEYS = new Set(['work_date', 'start_date', 'end_date', 'holiday_date'])
@@ -143,7 +149,7 @@ function formatFieldValue(key: string, value: unknown): string {
     const date = new Date(text)
     if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(date)
   }
-  if (key === 'status' || key === 'correction_type' || key === 'entity_type' || key === 'action') {
+  if (key === 'status' || key === 'correction_type' || key === 'entity_type' || key === 'action' || key === 'permit_type') {
     return statusLabel(text)
   }
   return cleanText(text)
@@ -228,6 +234,7 @@ const ENTITY_CATEGORIES: Record<string, EntityCategory> = {
   LEAVE_TYPE: { label: 'Cuti & Izin', className: 'bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/20' },
   CORRECTION: { label: 'Koreksi Absensi', className: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20' },
   MONTHLY_SUMMARY: { label: 'Rekap Bulanan', className: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20' },
+  ATTENDANCE_PERMIT: { label: 'Izin Waktu', className: 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20' },
 }
 
 const DEFAULT_ENTITY_CATEGORY: EntityCategory = {
@@ -393,7 +400,11 @@ export function AttendanceAuditLogsPage() {
       <SectionCard title="Filter Audit Log">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Jenis Entitas">
-            <SelectInput value={draft.entity_type} onChange={(e) => setDraft({ ...draft, entity_type: e.target.value })}>
+            <SelectInput
+              value={draft.entity_type}
+              onChange={(e) => setDraft({ ...draft, entity_type: e.target.value })}
+              data-testid="attendance-audit-entity"
+            >
               <option value="">Semua Entitas</option>
               {ENTITY_TYPES.map((type) => (
                 <option key={type} value={type}>{statusLabel(type)}</option>

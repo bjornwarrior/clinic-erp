@@ -64,21 +64,11 @@ func (s *Service) EditDailyShift(ctx context.Context, actor attdomain.Actor, dai
 			return attdomain.NewAppError(attdomain.ErrValidation, "SHIFT_INACTIVE", "Shift yang dipilih sudah tidak aktif")
 		}
 
-		late := 0
-		early := 0
-		if before.ClockInAt != nil {
-			start, calcErr := shiftBoundary(before.WorkDate, shift.StartTime, shift.IsOvernight)
-			if calcErr != nil {
-				return calcErr
-			}
-			late = LateMinutes(start, shift.GraceMinutes, before.ClockInAt.In(Jakarta))
-		}
-		if before.ClockOutAt != nil {
-			end, calcErr := shiftBoundary(before.WorkDate, shift.EndTime, shift.IsOvernight)
-			if calcErr != nil {
-				return calcErr
-			}
-			early = EarlyLeaveMinutes(end, before.ClockOutAt.In(Jakarta))
+		late, excusedLate, early, excusedEarly, latePermitID, earlyPermitID, err := s.computeDailyMetricsWithPermits(
+			ctx, tx, before.EmployeeID, before.WorkDate, shift, before.ClockInAt, before.ClockOutAt,
+		)
+		if err != nil {
+			return err
 		}
 		status := before.Status
 		switch status {
@@ -96,15 +86,19 @@ func (s *Service) EditDailyShift(ctx context.Context, actor attdomain.Actor, dai
 		}
 
 		updated, err := s.repo.ApplyDailyRecalculation(ctx, tx, repository.RecalcDailyParams{
-			DailyID:           dailyID,
-			ShiftID:           &shift.ID,
-			OutletID:          outletID,
-			ClockInAt:         before.ClockInAt,
-			ClockOutAt:        before.ClockOutAt,
-			LateMinutes:       late,
-			EarlyLeaveMinutes: early,
-			TotalWorkMinutes:  before.TotalWorkMinutes,
-			Status:            status,
+			DailyID:                  dailyID,
+			ShiftID:                  &shift.ID,
+			OutletID:                 outletID,
+			ClockInAt:                before.ClockInAt,
+			ClockOutAt:               before.ClockOutAt,
+			LateMinutes:              late,
+			EarlyLeaveMinutes:        early,
+			ExcusedLateMinutes:       excusedLate,
+			ExcusedEarlyLeaveMinutes: excusedEarly,
+			LatePermitID:             latePermitID,
+			EarlyLeavePermitID:       earlyPermitID,
+			TotalWorkMinutes:         before.TotalWorkMinutes,
+			Status:                   status,
 		})
 		if err != nil {
 			return err
