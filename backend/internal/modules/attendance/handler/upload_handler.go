@@ -18,7 +18,11 @@ import (
 func (h *Handler) UploadClockPhoto(c echo.Context) error {
 	file, err := c.FormFile("file")
 	if err != nil {
-		return response.Error(c, http.StatusBadRequest, "File foto wajib diunggah (field: file)", "INVALID_FILE")
+		// Accept "photo" as an alias so camera captures and older clients both work.
+		file, err = c.FormFile("photo")
+	}
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "File foto wajib diunggah (field: file atau photo)", "INVALID_FILE")
 	}
 	if file.Size > 5*1024*1024 {
 		return response.Error(c, http.StatusBadRequest, "Ukuran foto maksimal 5MB", "FILE_TOO_LARGE")

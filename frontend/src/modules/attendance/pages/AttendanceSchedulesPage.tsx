@@ -24,8 +24,14 @@ import type { WorkSchedule } from '../types'
 
 interface Filters {
   period: string
+  date_from: string
+  date_to: string
   outlet_id: string
   search: string
+}
+
+function defaultFilters(): Filters {
+  return { period: currentPeriod(), date_from: '', date_to: '', outlet_id: '', search: '' }
 }
 
 interface ScheduleDraft {
@@ -50,8 +56,8 @@ function emptyDraft(outletId: string): ScheduleDraft {
 
 export function AttendanceSchedulesPage() {
   const qc = useQueryClient()
-  const [draft, setDraft] = useState<Filters>({ period: currentPeriod(), outlet_id: '', search: '' })
-  const [applied, setApplied] = useState<Filters>(draft)
+  const [draft, setDraft] = useState<Filters>(defaultFilters)
+  const [applied, setApplied] = useState<Filters>(defaultFilters)
   const [page, setPage] = useState(1)
   const debouncedSearch = useDebouncedValue(draft.search, 350)
   const options = useAttendanceOptions()
@@ -67,7 +73,9 @@ export function AttendanceSchedulesPage() {
 
   const params = useMemo(
     () => ({
-      period: applied.period || undefined,
+      period: !applied.date_from && !applied.date_to ? applied.period || undefined : undefined,
+      date_from: applied.date_from || undefined,
+      date_to: applied.date_to || undefined,
       outlet_id: applied.outlet_id ? Number(applied.outlet_id) : undefined,
       search: debouncedSearch || undefined,
       page,
@@ -76,6 +84,13 @@ export function AttendanceSchedulesPage() {
     [applied, debouncedSearch, page],
   )
   const schedules = useWorkSchedules(params)
+  const dateRangeError = useMemo(
+    () =>
+      draft.date_from && draft.date_to && draft.date_to < draft.date_from
+        ? 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.'
+        : null,
+    [draft.date_from, draft.date_to],
+  )
   const rows = schedules.data?.items ?? []
   const meta = schedules.data?.meta
 
@@ -173,8 +188,26 @@ export function AttendanceSchedulesPage() {
 
       <SectionCard title="Filter Roster">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-          <Field label="Periode Bulan">
+          <Field label="Periode Bulan" hint="Diabaikan bila rentang tanggal diisi.">
             <TextInput type="month" value={draft.period} onChange={(e) => setDraft({ ...draft, period: e.target.value })} />
+          </Field>
+          <Field label="Tanggal Mulai">
+            <TextInput
+              type="date"
+              value={draft.date_from}
+              max={draft.date_to || undefined}
+              onChange={(e) => setDraft({ ...draft, date_from: e.target.value })}
+              data-testid="attendance-schedule-date-from"
+            />
+          </Field>
+          <Field label="Tanggal Selesai" error={dateRangeError}>
+            <TextInput
+              type="date"
+              value={draft.date_to}
+              min={draft.date_from || undefined}
+              onChange={(e) => setDraft({ ...draft, date_to: e.target.value })}
+              data-testid="attendance-schedule-date-to"
+            />
           </Field>
           <Field label="Cabang / Outlet">
             <SelectInput value={draft.outlet_id} onChange={(e) => setDraft({ ...draft, outlet_id: e.target.value })}>
@@ -194,8 +227,22 @@ export function AttendanceSchedulesPage() {
         </div>
         <div className="mt-4">
           <FilterActions
-            onApply={() => { setApplied(draft); setPage(1) }}
-            onReset={() => { const reset = { period: currentPeriod(), outlet_id: '', search: '' }; setDraft(reset); setApplied(reset); setPage(1) }}
+            onApply={() => {
+              if (dateRangeError) {
+                setError(dateRangeError)
+                return
+              }
+              setError(null)
+              setApplied(draft)
+              setPage(1)
+            }}
+            onReset={() => {
+              const reset = defaultFilters()
+              setDraft(reset)
+              setApplied(reset)
+              setPage(1)
+              setError(null)
+            }}
           />
         </div>
       </SectionCard>

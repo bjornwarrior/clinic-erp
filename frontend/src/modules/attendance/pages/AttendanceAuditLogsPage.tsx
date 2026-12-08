@@ -1,5 +1,20 @@
-import { useMemo, useState } from 'react'
-import { ArrowRight, History, ShieldCheck } from 'lucide-react'
+import { useMemo, useState, type ComponentType } from 'react'
+import {
+  ArrowRight,
+  Building2,
+  CalendarClock,
+  CheckCircle2,
+  Clock3,
+  History,
+  Lock,
+  PencilLine,
+  PlusCircle,
+  Quote,
+  ShieldCheck,
+  Unlock,
+  UserRound,
+  XCircle,
+} from 'lucide-react'
 import {
   Badge,
   EmptyState,
@@ -13,7 +28,7 @@ import {
 import { extractErrorMessage } from '../../../api/client'
 import { formatDateTime } from '../../catalog/format'
 import { useAttendanceAuditLogs, useAttendanceOptions, useDebouncedValue } from '../hooks/useAttendanceQueries'
-import { FilterActions, Pagination, StatusBadge, statusLabel } from '../components/shared'
+import { FilterActions, Pagination, statusLabel } from '../components/shared'
 import type { AttendanceAuditLog } from '../types'
 
 interface Filters {
@@ -106,16 +121,24 @@ const FIELD_LABELS: Record<string, string> = {
 const DATE_KEYS = new Set(['work_date', 'start_date', 'end_date', 'holiday_date'])
 const MINUTE_KEYS = new Set(['late_minutes', 'early_leave_minutes', 'total_late_minutes', 'total_overtime_minutes'])
 const DAY_KEYS = new Set(['entitled_days', 'used_days', 'remaining_days', 'days_requested', 'total_leave_days', 'total_absent_days', 'total_work_days'])
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+/** Removes raw IDs / enum separators so the audit UI never leaks machine values. */
+function cleanText(value: string): string {
+  return value.replace(UUID_PATTERN, '').replace(/_/g, ' ').replace(/\s{2,}/g, ' ').trim()
+}
 
 function formatFieldValue(key: string, value: unknown): string {
   if (value === null || value === undefined || value === '') return '-'
   if (typeof value === 'boolean') return value ? 'Ya' : 'Tidak'
+  if (typeof value === 'object') return '-'
   if (typeof value === 'number') {
     if (MINUTE_KEYS.has(key)) return `${new Intl.NumberFormat('id-ID').format(value)} menit`
     if (DAY_KEYS.has(key)) return `${new Intl.NumberFormat('id-ID').format(value)} hari`
     return new Intl.NumberFormat('id-ID').format(value)
   }
   const text = String(value)
+  if (UUID_PATTERN.test(text)) return '-'
   if (DATE_KEYS.has(key) && /^\d{4}-\d{2}-\d{2}/.test(text)) {
     const date = new Date(text)
     if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(date)
@@ -123,20 +146,106 @@ function formatFieldValue(key: string, value: unknown): string {
   if (key === 'status' || key === 'correction_type' || key === 'entity_type' || key === 'action') {
     return statusLabel(text)
   }
-  return text
+  return cleanText(text)
+}
+
+interface ActionStyle {
+  badge: string
+  accent: string
+  icon: ComponentType<{ className?: string }>
+}
+
+const ACTION_STYLES: Record<string, ActionStyle> = {
+  CREATED: {
+    badge: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/30',
+    accent: 'border-l-sky-500',
+    icon: PlusCircle,
+  },
+  UPDATED: {
+    badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30',
+    accent: 'border-l-amber-500',
+    icon: PencilLine,
+  },
+  SHIFT_CHANGED: {
+    badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30',
+    accent: 'border-l-amber-500',
+    icon: PencilLine,
+  },
+  APPROVED: {
+    badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+    accent: 'border-l-emerald-500',
+    icon: CheckCircle2,
+  },
+  VERIFIED: {
+    badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+    accent: 'border-l-emerald-500',
+    icon: CheckCircle2,
+  },
+  REJECTED: {
+    badge: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30',
+    accent: 'border-l-rose-500',
+    icon: XCircle,
+  },
+  CANCELLED: {
+    badge: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30',
+    accent: 'border-l-rose-500',
+    icon: XCircle,
+  },
+  LOCKED: {
+    badge: 'bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/30',
+    accent: 'border-l-violet-500',
+    icon: Lock,
+  },
+  UNLOCKED: {
+    badge: 'bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/30',
+    accent: 'border-l-violet-500',
+    icon: Unlock,
+  },
+}
+
+const DEFAULT_ACTION_STYLE: ActionStyle = {
+  badge: 'bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/30',
+  accent: 'border-l-slate-400',
+  icon: History,
+}
+
+interface EntityCategory {
+  label: string
+  className: string
+}
+
+const ENTITY_CATEGORIES: Record<string, EntityCategory> = {
+  WORK_SCHEDULE: { label: 'Jadwal & Shift', className: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20' },
+  SHIFT: { label: 'Jadwal & Shift', className: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20' },
+  SHIFT_PATTERN: { label: 'Jadwal & Shift', className: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20' },
+  WORK_LOCATION: { label: 'Jadwal & Shift', className: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20' },
+  HOLIDAY_CALENDAR: { label: 'Jadwal & Shift', className: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20' },
+  DAILY_ATTENDANCE: { label: 'Presensi Harian', className: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
+  OVERTIME: { label: 'Presensi Harian', className: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
+  OFFICIAL_DUTY: { label: 'Presensi Harian', className: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
+  SHIFT_SWAP: { label: 'Presensi Harian', className: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
+  LEAVE_REQUEST: { label: 'Cuti & Izin', className: 'bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/20' },
+  LEAVE_TYPE: { label: 'Cuti & Izin', className: 'bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/20' },
+  CORRECTION: { label: 'Koreksi Absensi', className: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20' },
+  MONTHLY_SUMMARY: { label: 'Rekap Bulanan', className: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20' },
+}
+
+const DEFAULT_ENTITY_CATEGORY: EntityCategory = {
+  label: 'Lainnya',
+  className: 'bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20',
 }
 
 function ComparisonRows({ log }: { log: AttendanceAuditLog }) {
   const oldValues = log.old_values ?? {}
   const newValues = log.new_values ?? {}
   const keys = Array.from(new Set([...Object.keys(newValues), ...Object.keys(oldValues)])).filter(
-    (key) => key !== 'reason' && key !== 'entity_type',
+    (key) => key !== 'reason' && key !== 'entity_type' && key !== 'id' && !key.endsWith('_id'),
   )
   if (keys.length === 0) {
     return <p className="text-[11px] text-[var(--text-secondary)]">Tidak ada detail nilai yang dicatat.</p>
   }
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {keys.map((key) => {
         const before = oldValues[key]
         const after = newValues[key]
@@ -144,24 +253,103 @@ function ComparisonRows({ log }: { log: AttendanceAuditLog }) {
         const hasAfter = after !== undefined && after !== null && after !== ''
         if (!hasBefore && !hasAfter) return null
         return (
-          <div key={key} className="flex flex-wrap items-start gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
-            <span className="w-40 shrink-0 font-semibold text-[var(--text-secondary)]">{FIELD_LABELS[key] ?? statusLabel(key)}</span>
-            {hasBefore && (
-              <span className="text-[var(--text-primary)]">
-                <span className="text-[var(--text-secondary)]">Sebelum: </span>
-                {formatFieldValue(key, before)}
+          <div key={key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              {FIELD_LABELS[key] ?? statusLabel(key)}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span
+                className={`rounded-lg border px-2 py-1 ${
+                  hasBefore
+                    ? 'border-rose-500/20 bg-rose-500/5 text-rose-700 dark:text-rose-300'
+                    : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] text-[var(--text-secondary)]'
+                }`}
+              >
+                <span className="font-semibold">Sebelum: </span>
+                {hasBefore ? formatFieldValue(key, before) : '-'}
               </span>
-            )}
-            {hasBefore && hasAfter && <ArrowRight className="mt-0.5 h-3 w-3 shrink-0 text-[var(--text-secondary)]" />}
-            {hasAfter && (
-              <span className="font-semibold text-[var(--text-primary)]">
-                <span className="font-normal text-[var(--text-secondary)]">{hasBefore ? 'Sesudah: ' : ''}</span>
-                {formatFieldValue(key, after)}
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden />
+              <span
+                className={`rounded-lg border px-2 py-1 ${
+                  hasAfter
+                    ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] text-[var(--text-secondary)]'
+                }`}
+              >
+                <span className="font-semibold">Sesudah: </span>
+                {hasAfter ? formatFieldValue(key, after) : '-'}
               </span>
-            )}
+            </div>
           </div>
         )
       })}
+    </div>
+  )
+}
+
+function AuditCard({ log }: { log: AttendanceAuditLog }) {
+  const action = ACTION_STYLES[log.action] ?? DEFAULT_ACTION_STYLE
+  const entity = ENTITY_CATEGORIES[log.entity_type] ?? DEFAULT_ENTITY_CATEGORY
+  const ActionIcon = action.icon
+  return (
+    <div
+      className={`rounded-xl border border-[var(--border-card)] border-l-4 ${action.accent} bg-[var(--bg-app-alt)] p-4`}
+      data-testid="attendance-audit-card"
+      data-action={log.action}
+      data-entity={log.entity_type}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${entity.className}`}>
+              {entity.label} · {statusLabel(log.entity_type)}
+            </span>
+            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${action.badge}`}>
+              <ActionIcon className="h-3 w-3" /> {statusLabel(log.action)}
+            </span>
+          </div>
+          <p className="mt-2 text-sm font-semibold text-[var(--text-primary)]">
+            {log.employee_name ?? log.actor_name ?? 'Perubahan data master'}
+          </p>
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            {log.employee_number ? `${log.employee_number} • ` : ''}
+            {log.outlet_name ?? 'Seluruh cabang'}
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+          <CalendarClock className="h-3 w-3" /> {formatDateTime(log.created_at)}
+        </span>
+      </div>
+
+      <div className="mt-3">
+        <ComparisonRows log={log} />
+      </div>
+
+      {log.reason && (
+        <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-[11px] text-[var(--text-primary)]">
+          <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <p>
+            <span className="font-semibold">Alasan / Catatan: </span>
+            {cleanText(log.reason)}
+          </p>
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+          <UserRound className="h-3 w-3" />
+          <span className="font-semibold text-[var(--text-primary)]">{log.actor_name ?? 'Sistem'}</span>
+          {log.actor_position && <span>• {log.actor_position}</span>}
+        </span>
+        {log.outlet_name && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+            <Building2 className="h-3 w-3" /> {log.outlet_name}
+          </span>
+        )}
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+          <Clock3 className="h-3 w-3" /> Waktu approval
+        </span>
+      </div>
     </div>
   )
 }
@@ -213,7 +401,11 @@ export function AttendanceAuditLogsPage() {
             </SelectInput>
           </Field>
           <Field label="Aksi">
-            <SelectInput value={draft.action} onChange={(e) => setDraft({ ...draft, action: e.target.value })}>
+            <SelectInput
+              value={draft.action}
+              onChange={(e) => setDraft({ ...draft, action: e.target.value })}
+              data-testid="attendance-audit-action"
+            >
               <option value="">Semua Aksi</option>
               {ACTIONS.map((action) => (
                 <option key={action} value={action}>{statusLabel(action)}</option>
@@ -254,41 +446,7 @@ export function AttendanceAuditLogsPage() {
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {rows.map((row) => (
-                <div key={row.id} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge value={row.entity_type} />
-                        <StatusBadge value={row.action} />
-                      </div>
-                      <p className="mt-2 text-sm font-semibold text-[var(--text-primary)]">
-                        {row.employee_name ?? row.actor_name ?? 'Perubahan data master'}
-                      </p>
-                      <p className="text-[11px] text-[var(--text-secondary)]">
-                        {row.employee_number ? `${row.employee_number} • ` : ''}
-                        {row.outlet_name ?? 'Seluruh cabang'}
-                      </p>
-                    </div>
-                    <p className="text-[11px] text-[var(--text-secondary)]">{formatDateTime(row.created_at)}</p>
-                  </div>
-
-                  <div className="mt-3">
-                    <ComparisonRows log={row} />
-                  </div>
-
-                  {row.reason && (
-                    <p className="mt-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
-                      <span className="font-semibold text-[var(--text-primary)]">Alasan: </span>
-                      {row.reason}
-                    </p>
-                  )}
-
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    Oleh <span className="font-semibold text-[var(--text-primary)]">{row.actor_name ?? 'Sistem'}</span>
-                    {row.actor_position && <span>• {row.actor_position}</span>}
-                  </div>
-                </div>
+                <AuditCard key={row.id} log={row} />
               ))}
             </div>
             {meta && <Pagination page={meta.page} totalPages={meta.total_pages} totalItems={meta.total_items} onChange={setPage} />}

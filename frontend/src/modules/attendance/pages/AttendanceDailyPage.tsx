@@ -30,6 +30,8 @@ import type { DailyAttendance } from '../types'
 
 interface Filters {
   period: string
+  date_from: string
+  date_to: string
   outlet_id: string
   shift_id: string
   status: string
@@ -39,6 +41,8 @@ interface Filters {
 
 const DEFAULT_FILTERS: Filters = {
   period: currentPeriod(),
+  date_from: '',
+  date_to: '',
   outlet_id: '',
   shift_id: '',
   status: '',
@@ -63,7 +67,10 @@ export function AttendanceDailyPage() {
 
   const params = useMemo(
     () => ({
-      period: applied.period || undefined,
+      // An explicit date range overrides the month period on the backend.
+      period: !applied.date_from && !applied.date_to ? applied.period || undefined : undefined,
+      date_from: applied.date_from || undefined,
+      date_to: applied.date_to || undefined,
       outlet_id: applied.outlet_id ? Number(applied.outlet_id) : undefined,
       shift_id: applied.shift_id ? Number(applied.shift_id) : undefined,
       status: applied.status || undefined,
@@ -75,6 +82,13 @@ export function AttendanceDailyPage() {
     [applied, debouncedSearch, page],
   )
   const daily = useDailySummaries(params)
+  const dateRangeError = useMemo(
+    () =>
+      draft.date_from && draft.date_to && draft.date_to < draft.date_from
+        ? 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.'
+        : null,
+    [draft.date_from, draft.date_to],
+  )
 
   const editShift = useMutation({
     mutationFn: () => attendanceApi.editDailyShift(editing!.id, Number(shiftId), reason.trim()),
@@ -120,8 +134,26 @@ export function AttendanceDailyPage() {
 
       <SectionCard title="Filter Rekap Harian">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-          <Field label="Periode Bulan">
+          <Field label="Periode Bulan" hint="Diabaikan bila rentang tanggal diisi.">
             <TextInput type="month" value={draft.period} onChange={(e) => setDraft({ ...draft, period: e.target.value })} />
+          </Field>
+          <Field label="Tanggal Mulai">
+            <TextInput
+              type="date"
+              value={draft.date_from}
+              max={draft.date_to || undefined}
+              onChange={(e) => setDraft({ ...draft, date_from: e.target.value })}
+              data-testid="attendance-daily-date-from"
+            />
+          </Field>
+          <Field label="Tanggal Selesai" error={dateRangeError}>
+            <TextInput
+              type="date"
+              value={draft.date_to}
+              min={draft.date_from || undefined}
+              onChange={(e) => setDraft({ ...draft, date_to: e.target.value })}
+              data-testid="attendance-daily-date-to"
+            />
           </Field>
           <Field label="Cabang / Outlet">
             <SelectInput value={draft.outlet_id} onChange={(e) => setDraft({ ...draft, outlet_id: e.target.value })}>
@@ -167,6 +199,11 @@ export function AttendanceDailyPage() {
         <div className="mt-4">
           <FilterActions
             onApply={() => {
+              if (dateRangeError) {
+                setError(dateRangeError)
+                return
+              }
+              setError(null)
               setApplied(draft)
               setPage(1)
             }}
@@ -174,6 +211,7 @@ export function AttendanceDailyPage() {
               setDraft(DEFAULT_FILTERS)
               setApplied(DEFAULT_FILTERS)
               setPage(1)
+              setError(null)
             }}
           />
         </div>

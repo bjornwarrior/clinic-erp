@@ -85,12 +85,12 @@ type GenerateScheduleRequest struct {
 // -----------------------------------------------------------------------------
 
 type ClockRequest struct {
-	OutletID       *int
-	WorkLocationID *int
-	Latitude       *float64
-	Longitude      *float64
-	PhotoURL       *string
-	LoggedAt       *string
+	OutletID       *int     `json:"outlet_id" form:"outlet_id"`
+	WorkLocationID *int     `json:"work_location_id" form:"work_location_id"`
+	Latitude       *float64 `json:"latitude" form:"latitude"`
+	Longitude      *float64 `json:"longitude" form:"longitude"`
+	PhotoURL       *string  `json:"photo_url" form:"photo_url"`
+	LoggedAt       *string  `json:"logged_at" form:"logged_at"`
 }
 
 // -----------------------------------------------------------------------------

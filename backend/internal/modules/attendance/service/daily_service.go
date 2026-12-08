@@ -12,7 +12,9 @@ import (
 )
 
 func (s *Service) ListDailySummaries(ctx context.Context, f attdomain.DailySummaryFilter) ([]attdomain.DailyAttendance, int64, error) {
-	if strings.TrimSpace(f.Period) != "" {
+	// An explicit date range always wins over the month period so the two
+	// filters can be combined predictably in the UI.
+	if strings.TrimSpace(f.Period) != "" && strings.TrimSpace(f.DateFrom) == "" && strings.TrimSpace(f.DateTo) == "" {
 		first, last, err := PeriodRange(f.Period)
 		if err != nil {
 			return nil, 0, err

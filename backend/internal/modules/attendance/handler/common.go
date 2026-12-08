@@ -35,6 +35,31 @@ func (h *Handler) withActor(c echo.Context) (attdomain.Actor, error) {
 	return h.svc.ResolveActor(c.Request().Context(), actorFrom(c))
 }
 
+// errDateRangeInverted is returned when date_to is earlier than date_from.
+var errDateRangeInverted = errors.New("tanggal selesai sebelum tanggal mulai")
+
+// parseDateRangeQuery reads the optional date_from / date_to query params,
+// validates their ISO format, and guarantees date_to >= date_from.
+func parseDateRangeQuery(c echo.Context) (string, string, error) {
+	from := strings.TrimSpace(c.QueryParam("date_from"))
+	to := strings.TrimSpace(c.QueryParam("date_to"))
+	const layout = "2006-01-02"
+	if from != "" {
+		if _, err := time.Parse(layout, from); err != nil {
+			return "", "", err
+		}
+	}
+	if to != "" {
+		if _, err := time.Parse(layout, to); err != nil {
+			return "", "", err
+		}
+	}
+	if from != "" && to != "" && to < from {
+		return "", "", errDateRangeInverted
+	}
+	return from, to, nil
+}
+
 func selfScoped(c echo.Context) bool {
 	auth, ok := iam.GetAuthContext(c)
 	if !ok {

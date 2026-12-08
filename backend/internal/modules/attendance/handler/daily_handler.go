@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -31,8 +32,14 @@ func (h *Handler) ListWorkSchedules(c echo.Context) error {
 	if employeeID != nil {
 		empID = *employeeID
 	}
-	dateFrom := c.QueryParam("date_from")
-	dateTo := c.QueryParam("date_to")
+	dateFrom, dateTo, err := parseDateRangeQuery(c)
+	if err != nil {
+		message := "Parameter tanggal tidak valid (format YYYY-MM-DD)"
+		if errors.Is(err, errDateRangeInverted) {
+			message = "Tanggal selesai tidak boleh lebih awal dari tanggal mulai"
+		}
+		return response.Error(c, http.StatusBadRequest, message, "INVALID_FILTER")
+	}
 	if period := c.QueryParam("period"); period != "" && dateFrom == "" && dateTo == "" {
 		if first, last, perr := attsvc.PeriodRange(period); perr == nil {
 			dateFrom, dateTo = first, last
@@ -214,6 +221,14 @@ func (h *Handler) ListDailySummaries(c echo.Context) error {
 	if employeeID != nil {
 		empID = *employeeID
 	}
+	dateFrom, dateTo, err := parseDateRangeQuery(c)
+	if err != nil {
+		message := "Parameter tanggal tidak valid (format YYYY-MM-DD)"
+		if errors.Is(err, errDateRangeInverted) {
+			message = "Tanggal selesai tidak boleh lebih awal dari tanggal mulai"
+		}
+		return response.Error(c, http.StatusBadRequest, message, "INVALID_FILTER")
+	}
 	// SELF scope users only see their own rows.
 	if selfScoped(c) {
 		actor, aerr := h.withActor(c)
@@ -224,8 +239,8 @@ func (h *Handler) ListDailySummaries(c echo.Context) error {
 	}
 	items, total, err := h.svc.ListDailySummaries(c.Request().Context(), attdomain.DailySummaryFilter{
 		Period:     c.QueryParam("period"),
-		DateFrom:   c.QueryParam("date_from"),
-		DateTo:     c.QueryParam("date_to"),
+		DateFrom:   dateFrom,
+		DateTo:     dateTo,
 		OutletID:   outletID,
 		PositionID: positionID,
 		JobLevelID: jobLevelID,
