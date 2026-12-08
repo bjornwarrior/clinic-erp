@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
+	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/logs"
@@ -117,6 +118,7 @@ func main() {
 	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
+	attendhandler.RegisterRoutes(v1, dbPool, iamService)
 
 	// Static files for HR uploads (avatars, documents). Served read-only.
 	e.Static("/uploads", "uploads")

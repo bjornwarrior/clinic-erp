@@ -8,14 +8,11 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/iam"
 )
 
-// RegisterRoutes wires all HR (22 tables) and Attendance (18 tables) endpoints under /api/v1.
+// RegisterRoutes wires all HR endpoints under /api/v1. Attendance lives in its own package.
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	empRepo := repository.NewEmployeeRepository(db)
 	medRepo := repository.NewMedicalRepository(db)
 	schedRepo := repository.NewScheduleRepository(db)
-	attRepo := repository.NewAttendanceRepository(db)
-	leaveRepo := repository.NewLeaveRepository(db)
-	otRepo := repository.NewOvertimeRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	workExpRepo := repository.NewWorkExperienceRepository(db)
 	empSchedRepo := repository.NewEmployeeScheduleConfigRepository(db)
@@ -23,19 +20,12 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	auditWriter := service.NewAuditService(db)
 	empSvc := service.NewEmployeeService(empRepo, medRepo, auditWriter).WithExtras(workExpRepo, empSchedRepo)
 	medSvc := service.NewMedicalService(medRepo, empRepo, schedRepo).WithAudit(auditWriter)
-	schedSvc := service.NewScheduleService(schedRepo)
-	attSvc := service.NewAttendanceService(attRepo)
-	leaveSvc := service.NewLeaveService(leaveRepo)
-	otSvc := service.NewOvertimeService(otRepo)
 	auditSvc := service.NewAuditQueryService(auditRepo)
 	workExpSvc := service.NewWorkExperienceService(workExpRepo, auditWriter)
 	empSchedSvc := service.NewEmployeeScheduleConfigService(empSchedRepo, auditWriter)
 
 	empH := NewEmployeeHandler(empSvc)
 	medH := NewMedicalHandler(medSvc)
-	schedH := NewScheduleHandler(schedSvc)
-	attH := NewAttendanceHandler(attSvc)
-	loH := NewLeaveOvertimeHandler(leaveSvc, otSvc)
 	auditH := NewAuditHandler(auditSvc)
 	workExpH := NewWorkExperienceHandler(workExpSvc)
 	empSchedH := NewEmployeeScheduleConfigHandler(empSchedSvc)
@@ -145,54 +135,4 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	hrG.GET("/audit-logs", auditH.List, mw.RequirePermission("hr:employee:read"))
 	hrG.GET("/employees/:id/audit-logs", auditH.ListByEmployee, mw.RequirePermission("hr:employee:read"))
 
-	// -------------------------------------------------------------------------
-	// ATTENDANCE MODULE (/api/v1/attendance)
-	// -------------------------------------------------------------------------
-	attG := v1.Group("/attendance", mw.Authenticate)
-
-	attG.GET("/shifts", schedH.ListShifts, mw.RequirePermission("attendance:schedule:read"))
-	attG.POST("/shifts", schedH.CreateShift, mw.RequirePermission("attendance:schedule:create"))
-	attG.GET("/shift-patterns", schedH.ListShiftPatterns, mw.RequirePermission("attendance:schedule:read"))
-	attG.POST("/shift-patterns", schedH.CreateShiftPattern, mw.RequirePermission("attendance:schedule:create"))
-	attG.GET("/work-locations", schedH.ListWorkLocations, mw.RequirePermission("attendance:schedule:read"))
-	attG.POST("/work-locations", schedH.CreateWorkLocation, mw.RequirePermission("attendance:schedule:create"))
-	attG.GET("/holidays", schedH.ListHolidays, mw.RequirePermission("attendance:schedule:read"))
-	attG.POST("/holidays", schedH.CreateHoliday, mw.RequirePermission("attendance:schedule:create"))
-
-	attG.GET("/schedules", schedH.ListWorkSchedules, mw.RequirePermission("attendance:schedule:read"))
-	attG.POST("/schedules", schedH.CreateWorkSchedule, mw.RequirePermission("attendance:schedule:create"))
-	attG.PATCH("/schedules/:id/status", schedH.UpdateWorkScheduleStatus, mw.RequirePermission("attendance:schedule:update"))
-	attG.GET("/shift-swaps", schedH.ListShiftSwaps, mw.RequirePermission("attendance:schedule:read"))
-	attG.POST("/shift-swaps", schedH.CreateShiftSwap, mw.RequirePermission("attendance:schedule:create"))
-	attG.POST("/shift-swaps/:id/decide", schedH.DecideShiftSwap, mw.RequirePermission("attendance:schedule:update"))
-
-	attG.POST("/clock", attH.Clock, mw.RequirePermission("attendance:clock:create"))
-	attG.GET("/daily", attH.ListDailyAttendances, mw.RequirePermission("attendance:clock:read"))
-	attG.GET("/corrections", attH.ListCorrections, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/corrections", attH.CreateCorrection, mw.RequirePermission("attendance:clock:create"))
-	attG.POST("/corrections/:id/decide", attH.DecideCorrection, mw.RequirePermission("attendance:clock:approve"))
-	attG.GET("/official-duties", attH.ListOfficialDuties, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/official-duties", attH.CreateOfficialDuty, mw.RequirePermission("attendance:clock:create"))
-	attG.POST("/official-duties/:id/decide", attH.DecideOfficialDuty, mw.RequirePermission("attendance:clock:approve"))
-
-	attG.GET("/monthly-summaries", attH.ListMonthlySummaries, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/monthly-summaries/generate", attH.GenerateMonthlySummaries, mw.RequirePermission("attendance:clock:approve"))
-	attG.POST("/monthly-summaries/lock", attH.SetMonthlySummaryLock, mw.RequirePermission("attendance:clock:approve"))
-	attG.GET("/audit-logs", attH.ListAuditLogs, mw.RequirePermission("attendance:clock:read"))
-
-	// Leave & Overtime
-	attG.GET("/leave-types", loH.ListLeaveTypes, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/leave-types", loH.CreateLeaveType, mw.RequirePermission("attendance:clock:approve"))
-	attG.GET("/leave-balances", loH.ListLeaveBalances, mw.RequirePermission("attendance:clock:read"))
-	attG.PUT("/leave-balances", loH.UpsertLeaveBalance, mw.RequirePermission("attendance:clock:approve"))
-	attG.GET("/leave-requests", loH.ListLeaveRequests, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/leave-requests", loH.CreateLeaveRequest, mw.RequirePermission("attendance:clock:create"))
-	attG.POST("/leave-requests/:id/decide", loH.DecideLeaveRequest, mw.RequirePermission("attendance:clock:approve"))
-
-	attG.GET("/overtime-requests", loH.ListOvertimeRequests, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/overtime-requests", loH.CreateOvertimeRequest, mw.RequirePermission("attendance:clock:create"))
-	attG.POST("/overtime-requests/:id/decide", loH.DecideOvertimeRequest, mw.RequirePermission("attendance:clock:approve"))
-	attG.GET("/overtime-logs", loH.ListOvertimeLogs, mw.RequirePermission("attendance:clock:read"))
-	attG.POST("/overtime-logs", loH.LogOvertime, mw.RequirePermission("attendance:clock:create"))
-	attG.POST("/overtime-logs/:id/verify", loH.VerifyOvertimeLog, mw.RequirePermission("attendance:clock:approve"))
 }
