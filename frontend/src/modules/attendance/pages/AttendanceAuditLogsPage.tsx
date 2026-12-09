@@ -125,13 +125,67 @@ const FIELD_LABELS: Record<string, string> = {
 }
 
 const DATE_KEYS = new Set(['work_date', 'start_date', 'end_date', 'holiday_date'])
-const MINUTE_KEYS = new Set(['late_minutes', 'early_leave_minutes', 'total_late_minutes', 'total_overtime_minutes'])
-const DAY_KEYS = new Set(['entitled_days', 'used_days', 'remaining_days', 'days_requested', 'total_leave_days', 'total_absent_days', 'total_work_days'])
+const DATETIME_KEYS = new Set([
+  'clock_in_at',
+  'clock_out_at',
+  'logged_at',
+  'proposed_clock_in_at',
+  'proposed_clock_out_at',
+  'decided_at',
+  'verified_at',
+  'processed_at',
+  'created_at',
+  'updated_at',
+])
+const MINUTE_KEYS = new Set([
+  'late_minutes',
+  'early_leave_minutes',
+  'excused_late_minutes',
+  'excused_early_leave_minutes',
+  'approved_minutes',
+  'grace_minutes',
+  'total_work_minutes',
+  'total_late_minutes',
+  'total_early_leave_minutes',
+  'total_excused_late_minutes',
+  'total_excused_early_leave_minutes',
+  'total_overtime_minutes',
+])
+const DAY_KEYS = new Set([
+  'entitled_days',
+  'used_days',
+  'remaining_days',
+  'days_requested',
+  'total_leave_days',
+  'total_absent_days',
+  'total_work_days',
+  'total_official_duty_days',
+])
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+const ISO_DATETIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/
+const TIME_ONLY_PATTERN = /^(\d{2}):(\d{2})(?::\d{2})?$/
 
 /** Removes raw IDs / enum separators so the audit UI never leaks machine values. */
 function cleanText(value: string): string {
   return value.replace(UUID_PATTERN, '').replace(/_/g, ' ').replace(/\s{2,}/g, ' ').trim()
+}
+
+function formatAuditDateTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return cleanText(value)
+
+  const parts = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? ''
+  return `${get('day')} ${get('month')} ${get('year')}, ${get('hour')}:${get('minute')} WIB`
 }
 
 function formatFieldValue(key: string, value: unknown): string {
@@ -143,15 +197,33 @@ function formatFieldValue(key: string, value: unknown): string {
     if (DAY_KEYS.has(key)) return `${new Intl.NumberFormat('id-ID').format(value)} hari`
     return new Intl.NumberFormat('id-ID').format(value)
   }
-  const text = String(value)
+
+  const text = String(value).trim()
   if (UUID_PATTERN.test(text)) return '-'
+
+  // Format ISO DateTime (mis. "2026-12-09T00:30:24+07:00" -> "09 Des 2026, 00:30 WIB")
+  if ((DATETIME_KEYS.has(key) || key.endsWith('_at') || ISO_DATETIME_PATTERN.test(text)) && ISO_DATETIME_PATTERN.test(text)) {
+    return formatAuditDateTime(text)
+  }
+
+  // Format Tanggal saja (mis. "2026-12-09" -> "9 Des 2026")
   if (DATE_KEYS.has(key) && /^\d{4}-\d{2}-\d{2}/.test(text)) {
     const date = new Date(text)
-    if (!Number.isNaN(date.getTime())) return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(date)
+    if (!Number.isNaN(date.getTime())) {
+      return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(date)
+    }
   }
+
+  // Format Jam saja (mis. "08:30:00" -> "08:30 WIB")
+  const timeMatch = text.match(TIME_ONLY_PATTERN)
+  if (timeMatch) {
+    return `${timeMatch[1]}:${timeMatch[2]} WIB`
+  }
+
   if (key === 'status' || key === 'correction_type' || key === 'entity_type' || key === 'action' || key === 'permit_type') {
     return statusLabel(text)
   }
+
   return cleanText(text)
 }
 
@@ -245,51 +317,60 @@ const DEFAULT_ENTITY_CATEGORY: EntityCategory = {
 function ComparisonRows({ log }: { log: AttendanceAuditLog }) {
   const oldValues = log.old_values ?? {}
   const newValues = log.new_values ?? {}
-  const keys = Array.from(new Set([...Object.keys(newValues), ...Object.keys(oldValues)])).filter(
-    (key) => key !== 'reason' && key !== 'entity_type' && key !== 'id' && !key.endsWith('_id'),
-  )
-  if (keys.length === 0) {
+
+  const items = Array.from(new Set([...Object.keys(newValues), ...Object.keys(oldValues)]))
+    .filter((key) => key !== 'reason' && key !== 'entity_type' && key !== 'id' && !key.endsWith('_id'))
+    .map((key) => {
+      const before = oldValues[key]
+      const after = newValues[key]
+      const hasBefore = before !== undefined && before !== null && before !== ''
+      const hasAfter = after !== undefined && after !== null && after !== ''
+      return { key, before, after, hasBefore, hasAfter }
+    })
+    .filter((item) => item.hasBefore || item.hasAfter)
+
+  if (items.length === 0) {
     return <p className="text-[11px] text-[var(--text-secondary)]">Tidak ada detail nilai yang dicatat.</p>
   }
+
   return (
-    <div className="space-y-2">
-      {keys.map((key) => {
-        const before = oldValues[key]
-        const after = newValues[key]
-        const hasBefore = before !== undefined && before !== null && before !== ''
-        const hasAfter = after !== undefined && after !== null && after !== ''
-        if (!hasBefore && !hasAfter) return null
-        return (
-          <div key={key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
-            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              {FIELD_LABELS[key] ?? statusLabel(key)}
-            </p>
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <span
-                className={`rounded-lg border px-2 py-1 ${
-                  hasBefore
-                    ? 'border-rose-500/20 bg-rose-500/5 text-rose-700 dark:text-rose-300'
-                    : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] text-[var(--text-secondary)]'
-                }`}
-              >
-                <span className="font-semibold">Sebelum: </span>
-                {hasBefore ? formatFieldValue(key, before) : '-'}
-              </span>
-              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden />
-              <span
-                className={`rounded-lg border px-2 py-1 ${
-                  hasAfter
-                    ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
-                    : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] text-[var(--text-secondary)]'
-                }`}
-              >
-                <span className="font-semibold">Sesudah: </span>
-                {hasAfter ? formatFieldValue(key, after) : '-'}
-              </span>
-            </div>
+    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map(({ key, before, after, hasBefore, hasAfter }) => (
+        <div
+          key={key}
+          className="min-w-0 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1.5"
+        >
+          <p className="mb-1 truncate text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+            {FIELD_LABELS[key] ?? statusLabel(key)}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-1 text-[11px] leading-tight">
+            <span
+              className={`min-w-0 break-words rounded-md border px-1.5 py-0.5 ${
+                hasBefore
+                  ? 'border-rose-500/20 bg-rose-500/5 text-rose-700 dark:text-rose-300'
+                  : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <span className="text-[10px] font-medium opacity-75">Sebelum: </span>
+              <span className="font-medium">{hasBefore ? formatFieldValue(key, before) : '-'}</span>
+            </span>
+
+            <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" aria-hidden />
+
+            <span
+              className={`min-w-0 break-words rounded-md border px-1.5 py-0.5 ${
+                hasAfter
+                  ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <span className="text-[10px] font-medium opacity-75">Sesudah: </span>
+              <span className="font-medium">{hasAfter ? formatFieldValue(key, after) : '-'}</span>
+            </span>
           </div>
-        )
-      })}
+        </div>
+      ))}
     </div>
   )
 }
@@ -298,63 +379,84 @@ function AuditCard({ log }: { log: AttendanceAuditLog }) {
   const action = ACTION_STYLES[log.action] ?? DEFAULT_ACTION_STYLE
   const entity = ENTITY_CATEGORIES[log.entity_type] ?? DEFAULT_ENTITY_CATEGORY
   const ActionIcon = action.icon
+
   return (
     <div
-      className={`rounded-xl border border-[var(--border-card)] border-l-4 ${action.accent} bg-[var(--bg-app-alt)] p-4`}
+      className={`w-full min-w-0 rounded-xl border border-[var(--border-card)] border-l-4 ${action.accent} bg-[var(--bg-app-alt)] p-3 sm:p-4 transition-colors`}
       data-testid="attendance-audit-card"
       data-action={log.action}
       data-entity={log.entity_type}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
+      {/* Header: Badge kategori/aksi + Nama & Cabang (kiri) + Timestamp (kanan di desktop, atas/bawah rapi di mobile) */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${entity.className}`}>
-              {entity.label} · {statusLabel(log.entity_type)}
+            <span
+              className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight ${entity.className}`}
+            >
+              <span className="truncate">
+                {entity.label} · {statusLabel(log.entity_type)}
+              </span>
             </span>
-            <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${action.badge}`}>
-              <ActionIcon className="h-3 w-3" /> {statusLabel(log.action)}
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-tight ${action.badge}`}
+            >
+              <ActionIcon className="h-3 w-3 shrink-0" />
+              <span>{statusLabel(log.action)}</span>
             </span>
           </div>
-          <p className="mt-2 text-sm font-semibold text-[var(--text-primary)]">
+
+          <p className="mt-2 break-words text-sm font-semibold leading-snug text-[var(--text-primary)]">
             {log.employee_name ?? log.actor_name ?? 'Perubahan data master'}
           </p>
-          <p className="text-[11px] text-[var(--text-secondary)]">
+          <p className="mt-0.5 break-words text-[11px] text-[var(--text-secondary)]">
             {log.employee_number ? `${log.employee_number} • ` : ''}
             {log.outlet_name ?? 'Seluruh cabang'}
           </p>
         </div>
-        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-          <CalendarClock className="h-3 w-3" /> {formatDateTime(log.created_at)}
+
+        <span className="inline-flex w-fit max-w-full shrink-0 items-center gap-1.5 self-start rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+          <CalendarClock className="h-3 w-3 shrink-0" />
+          <span className="truncate">{formatDateTime(log.created_at)}</span>
         </span>
       </div>
 
-      <div className="mt-3">
+      {/* Konten Perbandingan Sebelum -> Sesudah */}
+      <div className="mt-3 w-full min-w-0 overflow-x-auto">
         <ComparisonRows log={log} />
       </div>
 
+      {/* Kotak Alasan / Catatan */}
       {log.reason && (
-        <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-[11px] text-[var(--text-primary)]">
+        <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-primary)]">
           <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <p>
+          <p className="min-w-0 flex-1 break-words">
             <span className="font-semibold">Alasan / Catatan: </span>
             {cleanText(log.reason)}
           </p>
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
-        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
-          <UserRound className="h-3 w-3" />
-          <span className="font-semibold text-[var(--text-primary)]">{log.actor_name ?? 'Sistem'}</span>
-          {log.actor_position && <span>• {log.actor_position}</span>}
+      {/* Footer Metadata: Stack rapi di mobile (<640px), inline pill di tablet/desktop */}
+      <div className="mt-3 grid grid-cols-1 gap-1.5 text-[11px] sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+        <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1 text-[var(--text-secondary)] sm:rounded-full sm:py-0.5">
+          <UserRound className="h-3 w-3 shrink-0" />
+          <span className="truncate">
+            <span className="font-semibold text-[var(--text-primary)]">{log.actor_name ?? 'Sistem'}</span>
+            {log.actor_position && <span> • {log.actor_position}</span>}
+          </span>
         </span>
+
         {log.outlet_name && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
-            <Building2 className="h-3 w-3" /> {log.outlet_name}
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1 text-[var(--text-secondary)] sm:rounded-full sm:py-0.5">
+            <Building2 className="h-3 w-3 shrink-0" />
+            <span className="truncate">{log.outlet_name}</span>
           </span>
         )}
-        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
-          <Clock3 className="h-3 w-3" /> Waktu approval
+
+        <span className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1 text-[var(--text-secondary)] sm:rounded-full sm:py-0.5">
+          <Clock3 className="h-3 w-3 shrink-0" />
+          <span>Waktu approval</span>
         </span>
       </div>
     </div>
@@ -455,7 +557,7 @@ export function AttendanceAuditLogsPage() {
           <EmptyState icon={History} title="Belum ada audit log" description="Ubah filter atau lakukan perubahan data untuk menghasilkan jejak audit." />
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 ">
               {rows.map((row) => (
                 <AuditCard key={row.id} log={row} />
               ))}
