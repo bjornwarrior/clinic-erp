@@ -16,6 +16,19 @@ import {
   TreatmentListPage,
   TreatmentWorkspace,
 } from './modules/catalog'
+import {
+  AttendanceAuditLogsPage,
+  AttendanceClockPage,
+  AttendanceCorrectionsPage,
+  AttendanceDailyPage,
+  AttendanceLeavesPage,
+  AttendanceLogsPage,
+  AttendanceMasterPage,
+  AttendanceMonthlyPage,
+  AttendancePermitsPage,
+  AttendanceSchedulesPage,
+} from './modules/attendance'
+import { EmployeeDirectoryPage, MasterHRPage, MedicalCompliancePage } from './modules/hr'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
@@ -85,6 +98,140 @@ export function App() {
                   <ProtectedRoute permission="iam:user:read">
                     <DashboardLayout>
                       <UsersListPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* HR & Attendance (Sprint 2) */}
+              <Route
+                path="/hr/employees"
+                element={
+                  <ProtectedRoute permission="hr:employee:read">
+                    <DashboardLayout>
+                      <EmployeeDirectoryPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/hr/medical-compliance"
+                element={
+                  <ProtectedRoute permission="hr:medical:read">
+                    <DashboardLayout>
+                      <MedicalCompliancePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              {/* Attendance & Time Management */}
+              <Route
+                path="/attendance/clock"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendanceClockPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/daily"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendanceDailyPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/monthly"
+                element={
+                  <ProtectedRoute permission="attendance:monthly:read">
+                    <DashboardLayout>
+                      <AttendanceMonthlyPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/logs"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendanceLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/schedules"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendanceSchedulesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/leaves"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendanceLeavesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/permits"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendancePermitsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/corrections"
+                element={
+                  <ProtectedRoute permission="attendance:correction:request">
+                    <DashboardLayout>
+                      <AttendanceCorrectionsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/master"
+                element={
+                  <ProtectedRoute permission="attendance:self:read">
+                    <DashboardLayout>
+                      <AttendanceMasterPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/attendance/audit-logs"
+                element={
+                  <ProtectedRoute permission="attendance:audit:read">
+                    <DashboardLayout>
+                      <AttendanceAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/hr/master"
+                element={
+                  <ProtectedRoute permission="hr:organization:read">
+                    <DashboardLayout>
+                      <MasterHRPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

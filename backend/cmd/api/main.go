@@ -13,6 +13,8 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
+	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
+	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/logs"
 	"github.com/username/project-erp/backend/internal/modules/master"
@@ -115,6 +117,13 @@ func main() {
 
 	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
+	hrhandler.RegisterRoutes(v1, dbPool, iamService)
+	attendhandler.RegisterRoutes(v1, dbPool, iamService)
+
+	// Static files for HR & Attendance uploads (avatars, clock photos, attachments). Served read-only
+	// on both /uploads and /api/v1/uploads so Vite/nginx proxies and direct API URLs both work.
+	e.Static("/uploads", "uploads")
+	e.Static("/api/v1/uploads", "uploads")
 
 	go func() {
 		if err := e.Start(":" + cfg.AppPort); err != nil && err != http.ErrServerClosed {

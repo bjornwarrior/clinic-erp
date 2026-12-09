@@ -123,6 +123,14 @@ apiClient.interceptors.request.use((config) => {
     config.headers['X-Outlet-ID'] = activeOutletId
   }
 
+  // Let the browser set multipart boundary for FormData uploads. The axios
+  // default application/json header would break multipart parsing.
+  const isFormData = typeof FormData !== 'undefined' && config.data instanceof FormData
+  if (isFormData) {
+    delete config.headers['Content-Type']
+    delete config.headers['content-type']
+  }
+
   const method = config.method?.toUpperCase()
   if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
     if (!config.headers['X-Idempotency-Key']) {

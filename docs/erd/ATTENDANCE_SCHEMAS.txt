@@ -1,0 +1,45 @@
+RANGKUMAN TABEL SKEMA ATTENDANCE (18 TABEL)
+
+1. KONFIGURASI SHIFT, POLA KERJA & GEOFENCING (SHIFT & LOCATION MANAGEMENT)
+1. attendance.shifts - Master definisi jam kerja, shift, toleransi keterlambatan, dan jam istirahat.
+2. attendance.shift_patterns - Master pola rotasi shift berkala (5-2, 6-1, atau rotasi 3-shift).
+3. attendance.work_locations - Registrasi lokasi absensi berbasis koordinat GPS & radius geofencing per outlet.
+4. attendance.holiday_calendars - Master kalender hari libur nasional & cuti bersama resmi perusahaan.
+
+2. PENJADWALAN KERJA & ROSTER KARYAWAN (SCHEDULING & ROSTER)
+5. attendance.work_schedules - Jadwal kerja riil (roster) bulanan/mingguan per karyawan di outlet.
+6. attendance.shift_swaps - Catatan pengajuan dan persetujuan tukar shift antar karyawan.
+
+3. TRANSAKSI ABSENSI, LOG PRESENSI & VERIFIKASI (ATTENDANCE LOGS & TRACKING)
+7. attendance.attendance_logs - Log mentah (raw log) pemicu absensi dari perangkat, GPS, & foto.
+8. attendance.daily_attendances - Rekapitulasi presensi harian karyawan (clock_in, clock_out, total jam).
+9. attendance.attendance_corrections - Pengajuan koreksi/perbaikan data absensi oleh karyawan.
+
+4. TATA KELOLA CUTI, IZIN & KETIDAKHADIRAN (LEAVE & ABSENCE MANAGEMENT)
+10. attendance.leave_types - Master jenis cuti dan izin (Cuti Tahunan, Sakit, Cuti Melahirkan).
+11. attendance.leave_balances - Kuota dan sisa cuti bulanan/tahunan per karyawan.
+12. attendance.leave_requests - Transaksi pengajuan cuti/izin karyawan beserta lampiran.
+13. attendance.leave_approvals - Histori persetujuan (approval workflow) berjenjang pengajuan cuti/izin.
+
+5. MANAJEMEN LEMBUR & DUTY OUTSIDE (OVERTIME & OUT-OF-OFFICE)
+14. attendance.overtime_requests - Pengajuan Surat Perintah Kerja Lembur (SPKL).
+15. attendance.overtime_logs - Catatan realisasi jam lembur yang terverifikasi untuk acuan payroll.
+16. attendance.official_duties - Pengajuan dan verifikasi tugas luar kantor / dinas luar / booth event.
+
+6. REKAPITULASI & KESIAPAN AGREGAT PAYROLL (PAYROLL INTEGRATION READY)
+17. attendance.monthly_attendance_summaries - Agregat bulanan hasil pemrosesan presensi untuk diimpor payroll.
+18. attendance.attendance_audit_logs - Log jejak audit khusus perubahan status presensi oleh HR/Atasan.
+
+KUNCI DESAIN PERBANTUAN KARYAWAN:
+
+1. attendance.work_schedules
+   - employee_id (FK hr.employees)
+   - outlet_id   (FK master.outlets) --> Tempat bertugas riil (bisa beda dengan home_outlet_id)
+   - shift_id    (FK attendance.shifts)
+   - is_floating (BOOLEAN) --> Penanda bahwa ini shift perbantuan/dinas luar
+
+2. attendance.official_duties
+   - employee_id
+   - target_outlet_id
+   - reason / assignment_letter_no
+   - status (APPROVED/PENDING)

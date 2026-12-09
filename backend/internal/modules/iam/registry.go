@@ -158,6 +158,79 @@ var PermissionRegistry = []ModuleDef{
 			},
 		},
 	},
+	{
+		Module: "attendance",
+		Label:  "Attendance & Time Management",
+		Resources: []ResourceDef{
+			{
+				Resource: "self",
+				Label:    "Absensi Mandiri (Clock-In/Out)",
+				Permissions: []PermissionDef{
+					{Action: "clock", Name: "Absensi Mandiri (Clock-In/Out)", Description: "Melakukan clock-in & clock-out berbasis GPS dan foto"},
+					{Action: "read", Name: "Lihat Kehadiran Pribadi", Description: "Melihat jadwal, kehadiran, dan kuota cuti pribadi"},
+				},
+			},
+			{
+				Resource: "leave",
+				Label:    "Cuti, Izin & Sakit",
+				Permissions: []PermissionDef{
+					{Action: "request", Name: "Ajukan Cuti / Izin / Sakit", Description: "Mengajukan permohonan cuti, izin, atau sakit beserta lampiran"},
+					{Action: "approve", Name: "Setujui Cuti / Izin / Sakit", Description: "Menyetujui atau menolak pengajuan cuti, izin, dan sakit"},
+				},
+			},
+			{
+				Resource: "correction",
+				Label:    "Koreksi Absensi",
+				Permissions: []PermissionDef{
+					{Action: "request", Name: "Ajukan Koreksi Absensi", Description: "Mengajukan perbaikan data kehadiran (lupa clock-in/out)"},
+					{Action: "approve", Name: "Setujui Koreksi Absensi", Description: "Menyetujui atau menolak koreksi data kehadiran"},
+				},
+			},
+			{
+				Resource: "outlet",
+				Label:    "Monitoring Kehadiran Cabang",
+				Permissions: []PermissionDef{
+					{Action: "read", Name: "Pantau Kehadiran Cabang", Description: "Melihat rekap kehadiran karyawan pada cabang yang dikelola"},
+				},
+			},
+			{
+				Resource: "daily",
+				Label:    "Rekap Harian",
+				Permissions: []PermissionDef{
+					{Action: "edit_shift", Name: "Ubah Shift di Rekap Harian", Description: "Mengubah shift karyawan langsung dari Summary Daily beserta rekalkulasi otomatis"},
+				},
+			},
+			{
+				Resource: "master",
+				Label:    "Master Data Attendance",
+				Permissions: []PermissionDef{
+					{Action: "manage", Name: "Kelola Master Data Attendance", Description: "Mengelola master shift, pola shift, geofencing, kalender libur, dan jenis cuti"},
+				},
+			},
+			{
+				Resource: "roster",
+				Label:    "Roster Kerja",
+				Permissions: []PermissionDef{
+					{Action: "manage", Name: "Kelola Roster Kerja", Description: "Menyusun, mengubah, dan meng-generate roster kerja karyawan"},
+				},
+			},
+			{
+				Resource: "monthly",
+				Label:    "Rekap Bulanan Payroll",
+				Permissions: []PermissionDef{
+					{Action: "read", Name: "Lihat Rekap Bulanan", Description: "Melihat matriks rekap kehadiran bulanan siap payroll"},
+					{Action: "lock", Name: "Kunci Rekap Payroll Bulanan", Description: "Mengunci atau membuka kembali rekap kehadiran bulanan"},
+				},
+			},
+			{
+				Resource: "audit",
+				Label:    "Audit Attendance",
+				Permissions: []PermissionDef{
+					{Action: "read", Name: "Lihat Audit Attendance", Description: "Melihat jejak audit perubahan jadwal, shift, approval, dan penguncian periode"},
+				},
+			},
+		},
+	},
 }
 
 // RegisterGeneratedResources merges resources produced by backend/gen into the
