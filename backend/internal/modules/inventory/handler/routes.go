@@ -23,6 +23,9 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 
 	g.GET("/stocks", h.ListStocks, mw.RequirePermission("inventory:stock:read"))
 	g.POST("/stocks/opening-balance", h.OpeningBalance, mw.RequirePermission("inventory:stock:adjust"))
+	g.PATCH("/stocks/:id/reorder-point", h.SetReorderPoint, mw.RequirePermission("inventory:stock:adjust"))
+
+	g.GET("/items/search", h.SearchItems, mw.RequirePermission("inventory:stock:read"))
 
 	g.GET("/batches", h.ListBatches, mw.RequirePermission("inventory:batch:read"))
 	g.POST("/batches/:id/quarantine", h.SetBatchQuarantine, mw.RequirePermission("inventory:batch:manage"))

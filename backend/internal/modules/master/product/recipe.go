@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 )
 
 // DBTX is the minimal executor contract so recipe mutations and their audit
@@ -164,6 +165,9 @@ func (r *recipeRepository) Save(ctx context.Context, productID int, req SaveReci
 			return nil, fmt.Errorf("bahan %d tercantum lebih dari satu kali", req.Items[i].IngredientID)
 		}
 		seen[req.Items[i].IngredientID] = struct{}{}
+		if err := uomconv.ValidateUnit(ctx, tx, "INGREDIENT", req.Items[i].IngredientID, req.Items[i].UnitID); err != nil {
+			return nil, fmt.Errorf("satuan bahan %d belum memiliki rasio konversi: %w", req.Items[i].IngredientID, err)
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM master.product_recipe_items WHERE product_id = $1`, productID); err != nil {

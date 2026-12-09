@@ -171,6 +171,38 @@ func (h *Handler) Options(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "pilihan data inventory", res)
 }
 
+func (h *Handler) SearchItems(c echo.Context) error {
+	var f domain.ItemSearchFilter
+	if err := c.Bind(&f); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "parameter pencarian tidak valid", nil)
+	}
+	_, scope := h.actor(c)
+	res, err := h.service.SearchItems(c.Request().Context(), f, scope)
+	if err != nil {
+		return response.JSON(c, http.StatusInternalServerError, "gagal mencari item", nil)
+	}
+	return response.JSON(c, http.StatusOK, "hasil pencarian item", res)
+}
+
+func (h *Handler) SetReorderPoint(c echo.Context) error {
+	userID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var req domain.ReorderPointRequest
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format payload tidak valid", nil)
+	}
+	if err := c.Validate(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	res, err := h.service.SetReorderPoint(c.Request().Context(), c.Param("id"), req.ReorderPoint, req.Reason, userID)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memperbarui batas minimum")
+	}
+	return response.JSON(c, http.StatusOK, "batas minimum berhasil diperbarui", res)
+}
+
 func (h *Handler) OpeningBalance(c echo.Context) error {
 	userID, scope, err := h.actorUUID(c)
 	if err != nil {

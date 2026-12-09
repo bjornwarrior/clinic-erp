@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
+	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 )
 
 var (
@@ -43,11 +45,61 @@ func normalizePage(page, limit int) (int, int) {
 
 func (s *Service) ListStocks(ctx context.Context, f domain.StockFilter, outletScope *int) (*PageResult[domain.StockRow], error) {
 	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	if f.Consolidated {
+		items, total, err := s.repo.ListConsolidatedStocks(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		return &PageResult[domain.StockRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+	}
 	items, total, err := s.repo.ListStocks(ctx, f, outletScope)
 	if err != nil {
 		return nil, err
 	}
 	return &PageResult[domain.StockRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+}
+
+func (s *Service) SearchItems(ctx context.Context, f domain.ItemSearchFilter, outletScope *int) ([]domain.SearchItem, error) {
+	if f.OutletID == nil && outletScope != nil {
+		f.OutletID = outletScope
+	}
+	return s.repo.SearchItems(ctx, f)
+}
+
+// SetReorderPoint updates the per-outlet minimum stock threshold atomically
+// with its audit entry.
+func (s *Service) SetReorderPoint(ctx context.Context, stockID string, value float64, reason *string, actorID string) (*domain.StockRow, error) {
+	if value < 0 {
+		return nil, fmt.Errorf("%w: batas minimum tidak boleh negatif", ErrInvalidRequest)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row, err := s.repo.GetStockRow(ctx, tx, stockID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateReorderPoint(ctx, tx, stockID, value); err != nil {
+		return nil, err
+	}
+	oldValues := map[string]any{"reorder_point": row.ReorderPoint}
+	newValues := map[string]any{
+		"reorder_point": value,
+		"item_name":     row.ItemName,
+		"item_code":     row.ItemCode,
+		"outlet_name":   row.OutletName,
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "PRODUCT_STOCK", stockID, "UPDATED", &row.OutletID, actorID, trimmedPtr(reason), oldValues, newValues); err != nil {
+		return nil, err
+	}
+	row.ReorderPoint = value
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit batas minimum: %w", err)
+	}
+	return row, nil
 }
 
 func (s *Service) ListBatches(ctx context.Context, f domain.BatchFilter, outletScope *int) (*PageResult[domain.BatchRow], error) {
@@ -113,6 +165,38 @@ func resolveOutlet(requested *int, scope *int) (int, error) {
 		return *scope, nil
 	}
 	return 0, fmt.Errorf("%w: cabang wajib dipilih", ErrInvalidRequest)
+}
+
+func itemIDFor(itemType string, productID, ingredientID *int) int {
+	if itemType == "PRODUCT" && productID != nil {
+		return *productID
+	}
+	if ingredientID != nil {
+		return *ingredientID
+	}
+	return 0
+}
+
+// applyInputUnit converts a packaging quantity/cost into the item base unit in
+// place. A nil or base input unit is a no-op.
+func applyInputUnit(ctx context.Context, exec uomconv.DBTX, itemType string, productID, ingredientID *int, inputUnitID *int, qty *float64, unitCost **float64) error {
+	if inputUnitID == nil || *inputUnitID <= 0 {
+		return nil
+	}
+	id := itemIDFor(itemType, productID, ingredientID)
+	if id == 0 {
+		return fmt.Errorf("%w: item konversi tidak ditemukan", ErrInvalidRequest)
+	}
+	factor, err := uomconv.FactorFor(ctx, exec, itemType, id, inputUnitID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
+	*qty = decimal.NewFromFloat(*qty).Mul(factor).InexactFloat64()
+	if unitCost != nil && *unitCost != nil {
+		converted := decimal.NewFromFloat(**unitCost).Div(factor).InexactFloat64()
+		*unitCost = &converted
+	}
+	return nil
 }
 
 func strPtr(s string) *string { return &s }
@@ -205,6 +289,9 @@ func (s *Service) OpeningBalance(ctx context.Context, req domain.OpeningBalanceR
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if err := s.repo.ItemExists(ctx, tx, itemType, req.ProductID, req.IngredientID); err != nil {
+		return nil, err
+	}
+	if err := applyInputUnit(ctx, tx, itemType, req.ProductID, req.IngredientID, req.InputUnitID, &req.Quantity, &req.UnitCost); err != nil {
 		return nil, err
 	}
 	if err := s.repo.EnsureStockRow(ctx, tx, itemType, req.ProductID, req.IngredientID, outletID, location, req.ReorderPoint); err != nil {
@@ -309,6 +396,9 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 			return nil, fmt.Errorf("%w: kuantitas item harus lebih dari 0", ErrInvalidRequest)
 		}
 		if err := s.repo.ItemExists(ctx, tx, itemType, item.ProductID, item.IngredientID); err != nil {
+			return nil, err
+		}
+		if err := applyInputUnit(ctx, tx, itemType, item.ProductID, item.IngredientID, item.InputUnitID, &item.Quantity, &item.UnitCost); err != nil {
 			return nil, err
 		}
 		location := defaultLocation(item.LocationCode)

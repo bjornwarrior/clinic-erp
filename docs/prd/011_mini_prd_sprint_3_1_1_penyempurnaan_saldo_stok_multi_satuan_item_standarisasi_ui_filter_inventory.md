@@ -167,11 +167,11 @@ CREATE INDEX IF NOT EXISTS idx_item_uom_lookup
 - [x] Perbarui `backend/seeds/inventory_sprint_3_1_seed.sql` dengan contoh konversi satuan realistis (mis. `1 Box = 10 Vial` untuk `ING-FILLER-HA` dan `1 Botol = 30 ml` untuk serum) secara idempoten.
 
 ### Fase 2: Backend Go (Multi-UoM Service, Stocks Lot Expansion & Consolidated View, Async Item Search)
-- [ ] Implementasikan repository, service, dan handler `item_unit_conversions` pada modul `master` (untuk `products` dan `ingredients`) + helper konversi `ConvertToBaseUnit` dengan `shopspring/decimal`.
-- [ ] Perbarui endpoint `GET /api/v1/inventory/stocks` untuk menyertakan singkatan satuan (`unit_code`), hitungan batch kritis/kedaluwarsa, rincian `batches[]` per baris, serta mode konsolidasi lintas cabang saat filter `Semua Cabang` aktif.
-- [ ] Implementasikan `PATCH /api/v1/inventory/stocks/:id/reorder-point` dengan audit log atomik.
-- [ ] Implementasikan `GET /api/v1/inventory/items/search` dan dukung `input_unit_id` pada `opening-balance` serta `movements`.
-- [ ] Verifikasi `go build ./... && go vet ./...` serta unit/integration test lulus 100%.
+- [x] Implementasikan repository, service, dan handler `item_unit_conversions` pada modul `master` (untuk `products` dan `ingredients`) + helper konversi `ConvertToBaseUnit` dengan `shopspring/decimal`.
+- [x] Perbarui endpoint `GET /api/v1/inventory/stocks` untuk menyertakan singkatan satuan (`unit_code`), hitungan batch kritis/kedaluwarsa, rincian `batches[]` per baris, serta mode konsolidasi lintas cabang saat filter `Semua Cabang` aktif.
+- [x] Implementasikan `PATCH /api/v1/inventory/stocks/:id/reorder-point` dengan audit log atomik.
+- [x] Implementasikan `GET /api/v1/inventory/items/search` dan dukung `input_unit_id` pada `opening-balance` serta `movements`.
+- [x] Verifikasi `go build ./... && go vet ./...` serta unit/integration test lulus 100%.
 
 ### Fase 3: Frontend React (Saldo Stok, Tab Konversi Satuan, Filter Grid 12-Kolom & AJAX Picker)
 - [ ] **Halaman `/inventory/stocks`:**

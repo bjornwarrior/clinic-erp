@@ -3,14 +3,18 @@ package ingredient
 
 import (
 	"context"
+
+	"github.com/google/uuid"
+	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 )
 
 type IngredientService struct {
 	repo *Repository
+	uom  *uomconv.Service
 }
 
 func NewService(repo *Repository) *IngredientService {
-	return &IngredientService{repo: repo}
+	return &IngredientService{repo: repo, uom: uomconv.NewService(repo.db)}
 }
 
 func (s *IngredientService) Create(ctx context.Context, req CreateIngredientRequest) (*Ingredient, error) {
@@ -48,4 +52,16 @@ func (s *IngredientService) Update(ctx context.Context, id int, req UpdateIngred
 
 func (s *IngredientService) Delete(ctx context.Context, id int) error {
 	return s.repo.Delete(ctx, id)
+}
+
+func (s *IngredientService) GetUnitConversions(ctx context.Context, id int) (*uomconv.ItemConversionDetail, error) {
+	return s.uom.Get(ctx, "INGREDIENT", id)
+}
+
+func (s *IngredientService) CreateUnitConversion(ctx context.Context, id int, req uomconv.CreateConversionRequest, actorID uuid.UUID, outletID *int) (*uomconv.ItemConversionDetail, error) {
+	return s.uom.Create(ctx, "INGREDIENT", id, req, actorID, outletID)
+}
+
+func (s *IngredientService) DeleteUnitConversion(ctx context.Context, id, convID int, actorID uuid.UUID, outletID *int, reason *string) error {
+	return s.uom.Delete(ctx, "INGREDIENT", id, convID, actorID, outletID, reason)
 }

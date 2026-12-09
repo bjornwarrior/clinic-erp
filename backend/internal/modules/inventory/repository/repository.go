@@ -68,7 +68,8 @@ func (r *Repository) ListStocks(ctx context.Context, f domain.StockFilter, outle
 	base := `FROM inventory.product_stocks s
 JOIN master.outlets o ON o.id = s.outlet_id
 LEFT JOIN master.products p ON p.id = s.product_id
-LEFT JOIN master.ingredients i ON i.id = s.ingredient_id`
+LEFT JOIN master.ingredients i ON i.id = s.ingredient_id
+LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 
 	var total int64
 	if err := r.db.QueryRow(ctx, "SELECT COUNT(*) "+base+" "+where, args...).Scan(&total); err != nil {
@@ -113,7 +114,20 @@ LEFT JOIN master.ingredients i ON i.id = s.ingredient_id`
 			JOIN inventory.item_batches b ON b.id = bs.batch_id
 			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
 			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
-			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS batch_count
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date < CURRENT_DATE
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS expired_batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count,
+		COALESCE(u.code, ''), COALESCE(u.name, ''), COALESCE(p.unit_id, i.unit_id)
 		` + base + ` ` + where + fmt.Sprintf(" ORDER BY %s %s NULLS LAST, COALESCE(p.name, i.name) ASC LIMIT %s OFFSET %s", sortCol, dir, limitIdx, offsetIdx)
 
 	rows, err := r.db.Query(ctx, query, args...)
@@ -127,12 +141,320 @@ LEFT JOIN master.ingredients i ON i.id = s.ingredient_id`
 		var it domain.StockRow
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.OutletID, &it.OutletName, &it.LocationCode, &it.Quantity, &it.ReservedQty, &it.AvailableQty,
-			&it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock, &it.NearestExpiry, &it.BatchCount); err != nil {
+			&it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock, &it.NearestExpiry, &it.BatchCount,
+			&it.ExpiredBatchCount, &it.CriticalBatchCount, &it.UnitCode, &it.UnitName, &it.BaseUnitID); err != nil {
 			return nil, 0, err
 		}
+		it.Batches = []domain.StockBatch{}
+		it.OutletBreakdowns = []domain.StockOutletBreakdown{}
 		items = append(items, it)
 	}
+	if err := r.loadStockBatches(ctx, items); err != nil {
+		return nil, 0, err
+	}
 	return items, total, rows.Err()
+}
+
+// loadStockBatches attaches the active FEFO-ordered lots for each stock row.
+func (r *Repository) loadStockBatches(ctx context.Context, items []domain.StockRow) error {
+	if len(items) == 0 {
+		return nil
+	}
+	outletSet := map[int]struct{}{}
+	productSet := map[int]struct{}{}
+	ingredientSet := map[int]struct{}{}
+	for _, it := range items {
+		outletSet[it.OutletID] = struct{}{}
+		if it.ProductID != nil {
+			productSet[*it.ProductID] = struct{}{}
+		}
+		if it.IngredientID != nil {
+			ingredientSet[*it.IngredientID] = struct{}{}
+		}
+	}
+	outlets := keysToSlice(outletSet)
+	products := keysToSlice(productSet)
+	ingredients := keysToSlice(ingredientSet)
+
+	rows, err := r.db.Query(ctx, `SELECT bs.outlet_id, b.item_type, b.product_id, b.ingredient_id,
+		b.id::text, b.batch_number, bs.quantity::float8, b.expiry_date::text,
+		CASE WHEN b.expiry_date IS NULL THEN 'NO_EXPIRY'
+		     WHEN b.expiry_date < CURRENT_DATE THEN 'EXPIRED'
+		     WHEN b.expiry_date <= CURRENT_DATE + 30 THEN 'CRITICAL'
+		     WHEN b.expiry_date <= CURRENT_DATE + 60 THEN 'WARNING'
+		     WHEN b.expiry_date <= CURRENT_DATE + 90 THEN 'NEAR'
+		     ELSE 'SAFE' END
+		FROM inventory.batch_stocks bs
+		JOIN inventory.item_batches b ON b.id = bs.batch_id
+		WHERE bs.quantity > 0 AND b.is_active = true
+		  AND bs.outlet_id = ANY($1::int[])
+		  AND (b.product_id = ANY($2::int[]) OR b.ingredient_id = ANY($3::int[]))
+		ORDER BY b.expiry_date ASC NULLS LAST, b.created_at ASC`,
+		int32Slice(outlets), int32Slice(products), int32Slice(ingredients))
+	if err != nil {
+		return fmt.Errorf("load stock batches: %w", err)
+	}
+	defer rows.Close()
+
+	type key struct {
+		itemType string
+		itemID   int
+		outletID int
+	}
+	batches := map[key][]domain.StockBatch{}
+	for rows.Next() {
+		var outletID int
+		var itemType string
+		var productID, ingredientID *int
+		var batchID, batchNumber, expiryStatus string
+		var qty float64
+		var expiryDate *string
+		if err := rows.Scan(&outletID, &itemType, &productID, &ingredientID, &batchID, &batchNumber, &qty, &expiryDate, &expiryStatus); err != nil {
+			return err
+		}
+		itemID := 0
+		if productID != nil {
+			itemID = *productID
+		} else if ingredientID != nil {
+			itemID = *ingredientID
+		}
+		k := key{itemType: itemType, itemID: itemID, outletID: outletID}
+		batches[k] = append(batches[k], domain.StockBatch{
+			BatchID: batchID, BatchNumber: batchNumber, Quantity: qty,
+			ExpiryDate: expiryDate, ExpiryStatus: expiryStatus, Priority: len(batches[k]) + 1,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		itemID := 0
+		if items[i].ProductID != nil {
+			itemID = *items[i].ProductID
+		} else if items[i].IngredientID != nil {
+			itemID = *items[i].IngredientID
+		}
+		k := key{itemType: items[i].ItemType, itemID: itemID, outletID: items[i].OutletID}
+		if list, ok := batches[k]; ok {
+			items[i].Batches = list
+		}
+	}
+	return nil
+}
+
+// ListConsolidatedStocks aggregates every outlet into one row per unique item.
+func (r *Repository) ListConsolidatedStocks(ctx context.Context, f domain.StockFilter) ([]domain.StockRow, int64, error) {
+	conditions := []string{"s.is_active = true"}
+	var args []any
+	idx := 1
+	if strings.TrimSpace(f.ItemType) != "" {
+		conditions = append(conditions, "s.item_type = $"+strconv.Itoa(idx))
+		args = append(args, strings.TrimSpace(f.ItemType))
+		idx++
+	}
+	if strings.TrimSpace(f.Search) != "" {
+		p := "$" + strconv.Itoa(idx)
+		conditions = append(conditions, "(COALESCE(p.sku, i.code) ILIKE '%' || "+p+" || '%' OR COALESCE(p.name, i.name) ILIKE '%' || "+p+" || '%')")
+		args = append(args, strings.TrimSpace(f.Search))
+		idx++
+	}
+	where := "WHERE " + strings.Join(conditions, " AND ")
+	base := `FROM inventory.product_stocks s
+LEFT JOIN master.products p ON p.id = s.product_id
+LEFT JOIN master.ingredients i ON i.id = s.ingredient_id
+LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
+
+	groupBy := " GROUP BY s.item_type, s.product_id, s.ingredient_id, p.sku, i.code, p.name, i.name, u.code, u.name, p.unit_id, i.unit_id"
+	having := ""
+	if f.LowStock {
+		having = " HAVING SUM(s.available_quantity) <= SUM(GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)))"
+	}
+
+	countQuery := `SELECT COUNT(*) FROM (SELECT s.item_type ` + base + ` ` + where + groupBy + having + `) x`
+	var total int64
+	if err := r.db.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count consolidated stocks: %w", err)
+	}
+
+	limitIdx := "$" + strconv.Itoa(idx)
+	args = append(args, f.Limit)
+	idx++
+	offsetIdx := "$" + strconv.Itoa(idx)
+	args = append(args, (f.Page-1)*f.Limit)
+
+	query := `SELECT 'CONS-' || s.item_type || '-' || COALESCE(s.product_id, s.ingredient_id)::text,
+		s.item_type, s.product_id, s.ingredient_id,
+		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		SUM(s.quantity)::float8, SUM(s.reserved_quantity)::float8, SUM(s.available_quantity)::float8,
+		SUM(s.reorder_point)::float8, SUM(COALESCE(p.min_stock_alert, i.min_stock_alert, 0))::float8,
+		(SUM(s.available_quantity) <= SUM(GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)))) AS is_low_stock,
+		(SELECT MIN(b.expiry_date)::text FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.quantity > 0 AND b.is_active = true
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS nearest_expiry,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.quantity > 0 AND b.is_active = true
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date < CURRENT_DATE
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS expired_batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count,
+		COALESCE(u.code, ''), COALESCE(u.name, ''), COALESCE(p.unit_id, i.unit_id)
+		` + base + ` ` + where + groupBy + having + fmt.Sprintf(" ORDER BY COALESCE(p.name, i.name) ASC LIMIT %s OFFSET %s", limitIdx, offsetIdx)
+
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list consolidated stocks: %w", err)
+	}
+	defer rows.Close()
+	items := make([]domain.StockRow, 0)
+	for rows.Next() {
+		var it domain.StockRow
+		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
+			&it.Quantity, &it.ReservedQty, &it.AvailableQty, &it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock,
+			&it.NearestExpiry, &it.BatchCount, &it.ExpiredBatchCount, &it.CriticalBatchCount,
+			&it.UnitCode, &it.UnitName, &it.BaseUnitID); err != nil {
+			return nil, 0, err
+		}
+		it.Consolidated = true
+		it.Batches = []domain.StockBatch{}
+		it.OutletBreakdowns = []domain.StockOutletBreakdown{}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := r.loadOutletBreakdowns(ctx, items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+func (r *Repository) loadOutletBreakdowns(ctx context.Context, items []domain.StockRow) error {
+	if len(items) == 0 {
+		return nil
+	}
+	productSet := map[int]struct{}{}
+	ingredientSet := map[int]struct{}{}
+	for _, it := range items {
+		if it.ProductID != nil {
+			productSet[*it.ProductID] = struct{}{}
+		}
+		if it.IngredientID != nil {
+			ingredientSet[*it.IngredientID] = struct{}{}
+		}
+	}
+	rows, err := r.db.Query(ctx, `SELECT s.id::text, s.item_type, s.product_id, s.ingredient_id,
+		s.outlet_id, o.name, s.location_code,
+		s.quantity::float8, s.reserved_quantity::float8, s.available_quantity::float8,
+		s.reorder_point::float8, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)::float8,
+		(s.available_quantity <= GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0))) AS is_low_stock,
+		(SELECT MIN(b.expiry_date)::text FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS nearest_expiry,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date < CURRENT_DATE
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS expired_batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count
+		FROM inventory.product_stocks s
+		JOIN master.outlets o ON o.id = s.outlet_id
+		LEFT JOIN master.products p ON p.id = s.product_id
+		LEFT JOIN master.ingredients i ON i.id = s.ingredient_id
+		WHERE s.is_active = true
+		  AND (s.product_id = ANY($1::int[]) OR s.ingredient_id = ANY($2::int[]))
+		ORDER BY o.name ASC, s.location_code ASC`,
+		int32Slice(keysToSlice(productSet)), int32Slice(keysToSlice(ingredientSet)))
+	if err != nil {
+		return fmt.Errorf("load outlet breakdowns: %w", err)
+	}
+	defer rows.Close()
+
+	type key struct {
+		itemType string
+		itemID   int
+	}
+	grouped := map[key][]domain.StockOutletBreakdown{}
+	for rows.Next() {
+		var b domain.StockOutletBreakdown
+		var itemType string
+		var productID, ingredientID *int
+		if err := rows.Scan(&b.StockID, &itemType, &productID, &ingredientID,
+			&b.OutletID, &b.OutletName, &b.LocationCode, &b.Quantity, &b.ReservedQty, &b.AvailableQty,
+			&b.ReorderPoint, &b.MinStockAlert, &b.IsLowStock, &b.NearestExpiry, &b.BatchCount,
+			&b.ExpiredBatchCount, &b.CriticalBatchCount); err != nil {
+			return err
+		}
+		itemID := 0
+		if productID != nil {
+			itemID = *productID
+		} else if ingredientID != nil {
+			itemID = *ingredientID
+		}
+		k := key{itemType: itemType, itemID: itemID}
+		grouped[k] = append(grouped[k], b)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		itemID := 0
+		if items[i].ProductID != nil {
+			itemID = *items[i].ProductID
+		} else if items[i].IngredientID != nil {
+			itemID = *items[i].IngredientID
+		}
+		k := key{itemType: items[i].ItemType, itemID: itemID}
+		if list, ok := grouped[k]; ok {
+			items[i].OutletBreakdowns = list
+		}
+	}
+	return nil
+}
+
+func keysToSlice(set map[int]struct{}) []int {
+	out := make([]int, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	return out
+}
+
+func int32Slice(in []int) []int32 {
+	out := make([]int32, 0, len(in))
+	for _, v := range in {
+		out = append(out, int32(v))
+	}
+	if len(out) == 0 {
+		// Guard ANY() against an empty array while still matching nothing.
+		return []int32{-1}
+	}
+	return out
 }
 
 func (r *Repository) ListBatches(ctx context.Context, f domain.BatchFilter, outletScope *int) ([]domain.BatchRow, int64, error) {
@@ -564,6 +886,171 @@ func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
 }
 
 // --- Mutations --------------------------------------------------------------
+
+// SearchItems powers the AJAX debounced item picker. It searches both catalog
+// tables by name/code and returns the active packaging conversions plus the
+// current balance at the requested outlet.
+func (r *Repository) SearchItems(ctx context.Context, f domain.ItemSearchFilter) ([]domain.SearchItem, error) {
+	limit := f.Limit
+	if limit < 1 || limit > 50 {
+		limit = 20
+	}
+	outletID := 0
+	if f.OutletID != nil {
+		outletID = *f.OutletID
+	}
+	q := strings.TrimSpace(f.Query)
+	pattern := "%"
+	if q != "" {
+		pattern = "%" + q + "%"
+	}
+	itemType := strings.ToUpper(strings.TrimSpace(f.ItemType))
+	if itemType != "PRODUCT" && itemType != "INGREDIENT" {
+		itemType = ""
+	}
+
+	query := `SELECT * FROM (
+		SELECT 'PRODUCT' AS item_type, p.id AS product_id, NULL::int AS ingredient_id,
+			p.sku AS item_code, p.name AS item_name, u.id AS unit_id, u.code AS unit_code, u.name AS unit_name,
+			COALESCE(s.quantity, 0)::float8 AS quantity, COALESCE(s.available_quantity, 0)::float8 AS available_quantity
+		FROM master.products p
+		JOIN master.units u ON u.id = p.unit_id
+		LEFT JOIN inventory.product_stocks s ON s.product_id = p.id AND s.outlet_id = $2 AND s.location_code = 'MAIN'
+		WHERE p.is_active = true AND ($1 = '%' OR p.sku ILIKE $1 OR p.name ILIKE $1)
+		  AND ($3 = '' OR $3 = 'PRODUCT')
+		UNION ALL
+		SELECT 'INGREDIENT' AS item_type, NULL::int AS product_id, i.id AS ingredient_id,
+			i.code AS item_code, i.name AS item_name, u.id AS unit_id, u.code AS unit_code, u.name AS unit_name,
+			COALESCE(s.quantity, 0)::float8 AS quantity, COALESCE(s.available_quantity, 0)::float8 AS available_quantity
+		FROM master.ingredients i
+		JOIN master.units u ON u.id = i.unit_id
+		LEFT JOIN inventory.product_stocks s ON s.ingredient_id = i.id AND s.outlet_id = $2 AND s.location_code = 'MAIN'
+		WHERE i.is_active = true AND ($1 = '%' OR i.code ILIKE $1 OR i.name ILIKE $1)
+		  AND ($3 = '' OR $3 = 'INGREDIENT')
+	) t ORDER BY t.item_name ASC LIMIT $4`
+
+	rows, err := r.db.Query(ctx, query, pattern, outletID, itemType, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search items: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]domain.SearchItem, 0)
+	productSet := map[int]struct{}{}
+	ingredientSet := map[int]struct{}{}
+	for rows.Next() {
+		var it domain.SearchItem
+		if err := rows.Scan(&it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &it.UnitName,
+			&it.Quantity, &it.AvailableQty); err != nil {
+			return nil, err
+		}
+		it.Conversions = []domain.ItemUnitOption{{
+			UnitID: it.UnitID, UnitCode: it.UnitCode, UnitName: it.UnitName,
+			ConversionFactor: 1, IsBase: true,
+		}}
+		if it.ProductID != nil {
+			productSet[*it.ProductID] = struct{}{}
+		}
+		if it.IngredientID != nil {
+			ingredientSet[*it.IngredientID] = struct{}{}
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	type key struct {
+		itemType string
+		itemID   int
+	}
+	convs := map[key][]domain.ItemUnitOption{}
+	crows, err := r.db.Query(ctx, `SELECT c.product_id, c.ingredient_id, c.from_unit_id,
+		uf.code, uf.name, c.conversion_factor::float8, c.is_default_purchase, c.is_default_sales
+		FROM master.item_unit_conversions c
+		JOIN master.units uf ON uf.id = c.from_unit_id
+		WHERE c.is_active = true
+		  AND (c.product_id = ANY($1::int[]) OR c.ingredient_id = ANY($2::int[]))
+		ORDER BY uf.name ASC`,
+		int32Slice(keysToSlice(productSet)), int32Slice(keysToSlice(ingredientSet)))
+	if err != nil {
+		return nil, fmt.Errorf("search item conversions: %w", err)
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var productID, ingredientID *int
+		var opt domain.ItemUnitOption
+		if err := crows.Scan(&productID, &ingredientID, &opt.UnitID, &opt.UnitCode, &opt.UnitName,
+			&opt.ConversionFactor, &opt.IsDefaultPurchase, &opt.IsDefaultSales); err != nil {
+			return nil, err
+		}
+		if productID != nil {
+			k := key{itemType: "PRODUCT", itemID: *productID}
+			convs[k] = append(convs[k], opt)
+		} else if ingredientID != nil {
+			k := key{itemType: "INGREDIENT", itemID: *ingredientID}
+			convs[k] = append(convs[k], opt)
+		}
+	}
+	if err := crows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		itemID := 0
+		if items[i].ProductID != nil {
+			itemID = *items[i].ProductID
+		} else if items[i].IngredientID != nil {
+			itemID = *items[i].IngredientID
+		}
+		if list, ok := convs[key{itemType: items[i].ItemType, itemID: itemID}]; ok {
+			items[i].Conversions = append(items[i].Conversions, list...)
+		}
+	}
+	return items, nil
+}
+
+// GetStockRow loads one stock balance by row id using the supplied executor.
+func (r *Repository) GetStockRow(ctx context.Context, exec DBTX, id string) (*domain.StockRow, error) {
+	var it domain.StockRow
+	err := exec.QueryRow(ctx, `SELECT s.id::text, s.item_type, s.product_id, s.ingredient_id,
+		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		s.outlet_id, o.name, s.location_code,
+		s.quantity::float8, s.reserved_quantity::float8, s.available_quantity::float8,
+		s.reorder_point::float8, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)::float8,
+		COALESCE(u.code, ''), COALESCE(u.name, '')
+		FROM inventory.product_stocks s
+		JOIN master.outlets o ON o.id = s.outlet_id
+		LEFT JOIN master.products p ON p.id = s.product_id
+		LEFT JOIN master.ingredients i ON i.id = s.ingredient_id
+		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
+		WHERE s.id = $1::uuid FOR UPDATE OF s`, id).
+		Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
+			&it.OutletID, &it.OutletName, &it.LocationCode, &it.Quantity, &it.ReservedQty, &it.AvailableQty,
+			&it.ReorderPoint, &it.MinStockAlert, &it.UnitCode, &it.UnitName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get stock row: %w", err)
+	}
+	return &it, nil
+}
+
+func (r *Repository) UpdateReorderPoint(ctx context.Context, exec DBTX, id string, value float64) error {
+	tag, err := exec.Exec(ctx, `UPDATE inventory.product_stocks
+		SET reorder_point = $1, updated_at = NOW() WHERE id = $2::uuid`, value, id)
+	if err != nil {
+		return fmt.Errorf("update reorder point: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 
 func (r *Repository) ItemExists(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int) error {
 	var id int

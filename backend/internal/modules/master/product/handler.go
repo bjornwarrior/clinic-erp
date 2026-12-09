@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 	"github.com/username/project-erp/backend/internal/shared/response"
 	"net/http"
 	"strconv"
@@ -52,6 +53,9 @@ func (h *Handler) RegisterRoutes(v1 *echo.Group, mw *iam.Middleware) {
 	g.GET("/:id/recipe", h.GetRecipe, mw.RequirePermission("master:product:read"))
 	g.PUT("/:id/recipe", h.SaveRecipe, mw.RequirePermission("master:product:update"))
 	g.GET("/:id/recipe/history", h.RecipeHistory, mw.RequirePermission("master:product:read"))
+	g.GET("/:id/unit-conversions", h.GetUnitConversions, mw.RequirePermission("master:product:read"))
+	g.POST("/:id/unit-conversions", h.CreateUnitConversion, mw.RequirePermission("master:product:update"))
+	g.DELETE("/:id/unit-conversions/:convId", h.DeleteUnitConversion, mw.RequirePermission("master:product:update"))
 	g.PUT("/:id", h.Update, mw.RequirePermission("master:product:update"))
 	g.DELETE("/:id", h.Delete, mw.RequirePermission("master:product:delete"))
 }
@@ -227,4 +231,83 @@ func parseID(raw string) (int, error) {
 		return 0, errors.New("invalid id")
 	}
 	return id, nil
+}
+
+func (h *Handler) currentActor(c echo.Context) (uuid.UUID, *int, bool) {
+	if auth, ok := iam.GetAuthContext(c); ok && auth != nil {
+		if parsed, err := uuid.Parse(auth.UserID); err == nil {
+			return parsed, auth.OutletID, true
+		}
+	}
+	return uuid.Nil, nil, false
+}
+
+func (h *Handler) GetUnitConversions(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	res, err := h.service.GetUnitConversions(c.Request().Context(), id)
+	if err != nil {
+		if errors.Is(err, uomconv.ErrNotFound) {
+			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
+		}
+		return response.JSON(c, http.StatusInternalServerError, "gagal memuat konversi satuan", nil)
+	}
+	return response.JSON(c, http.StatusOK, "konversi satuan produk", res)
+}
+
+func (h *Handler) CreateUnitConversion(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	actorID, outletID, ok := h.currentActor(c)
+	if !ok {
+		return response.JSON(c, http.StatusUnauthorized, "sesi pengguna tidak ditemukan", nil)
+	}
+	var req uomconv.CreateConversionRequest
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format payload tidak valid", nil)
+	}
+	if err := c.Validate(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	res, err := h.service.CreateUnitConversion(c.Request().Context(), id, req, actorID, outletID)
+	if err != nil {
+		if errors.Is(err, uomconv.ErrNotFound) {
+			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
+		}
+		if errors.Is(err, uomconv.ErrInvalidItem) {
+			return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+		}
+		return response.JSON(c, http.StatusInternalServerError, "gagal menyimpan konversi satuan", nil)
+	}
+	return response.JSON(c, http.StatusCreated, "konversi satuan berhasil disimpan", res)
+}
+
+func (h *Handler) DeleteUnitConversion(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	convID, err := parseID(c.Param("convId"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id konversi tidak valid", nil)
+	}
+	actorID, outletID, ok := h.currentActor(c)
+	if !ok {
+		return response.JSON(c, http.StatusUnauthorized, "sesi pengguna tidak ditemukan", nil)
+	}
+	var reason *string
+	if raw := c.QueryParam("reason"); raw != "" {
+		reason = &raw
+	}
+	if err := h.service.DeleteUnitConversion(c.Request().Context(), id, convID, actorID, outletID, reason); err != nil {
+		if errors.Is(err, uomconv.ErrNotFound) {
+			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
+		}
+		return response.JSON(c, http.StatusInternalServerError, "gagal menonaktifkan konversi satuan", nil)
+	}
+	return response.JSON(c, http.StatusOK, "konversi satuan berhasil dinonaktifkan", nil)
 }
