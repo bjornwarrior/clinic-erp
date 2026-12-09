@@ -2,9 +2,9 @@ import { expect, request as apiRequest, test, type Page } from '@playwright/test
 import { execFileSync } from 'node:child_process'
 
 /**
- * E2E verification for Sprint 3.1 Inventory + Master Catalog BOM.
+ * E2E verification for Sprint 3.1 + Sprint 3.1.1 Inventory.
  *
- * Covers:
+ * Sprint 3.1 covers:
  *  1. Inventory navigation group and four workspace pages for the Inventory
  *     Manager account, with no failing /api/v1/inventory/* responses.
  *  2. Product list filters (RECIPE pill, "Tidak Dijual") and formula version badge.
@@ -16,11 +16,20 @@ import { execFileSync } from 'node:child_process'
  *  6. Batch quarantine and reactivation.
  *  7. Inventory audit log renders "Sebelum -> Sesudah" without raw JSON/UUIDs.
  *
+ * Sprint 3.1.1 adds:
+ *  8. Stock lot expansion (2 Batch Aktif), dual status, base-unit abbreviations,
+ *     inline reorder point edit, and the "Semua Cabang" consolidated view.
+ *  9. Unit conversion tab (1 Box = 10 Vial), AJAX item picker in the opening
+ *     balance dialog, and a verified +10 Vial stock increment.
+ * 10. Uniform 12-column filter grids on all four inventory pages, without
+ *     console errors, raw UUIDs, or underscore labels.
+ *
  * A dedicated RECIPE product with two batches is created in beforeAll and all
  * mutated rows are removed again in afterAll.
  */
 
 const ACCESS_TOKEN_KEY = 'access_token'
+const ACTIVE_OUTLET_KEY = 'active_outlet_id'
 const API_BASE_URL = process.env.E2E_API_BASE_URL || 'http://localhost:8080/api/v1'
 const LOGIN_IDENTIFIER = process.env.E2E_INVENTORY_IDENTIFIER || 'inventory.manager'
 const LOGIN_PASSWORD = process.env.E2E_INVENTORY_PASSWORD || 'Glory@2026'
@@ -34,13 +43,24 @@ const TEST_NAME = `E2E Racikan FEFO ${STAMP}`
 const BATCH_NEAR = `E2E-BATCH-A-${STAMP}`
 const BATCH_FAR = `E2E-BATCH-B-${STAMP}`
 const MOVEMENT_REF = `E2E-FEFO-${STAMP}`
+const UOM_BATCH = `E2E-UOM-${STAMP}`
+
+const FILLER_INGREDIENT_ID = 29
+const FILLER_ITEM_CODE = 'ING-FILLER-HA'
+const FILLER_SEED_BATCH = 'SEED-ING-FILLER'
 
 let token = ''
 let testProductId = 0
 let treatmentId = 0
 let unitId = 0
+let recipeUnitId = 0
+let boxUnitId = 0
 let ingredientId = 0
 let ingredientName = ''
+let fillerBaselineQuantity = 0
+let fillerOriginalReorderPoint = 0
+let fillerOriginalExpiry = ''
+let fillerOriginalConversion = { factor: 10, purchase: true, sales: false }
 
 function psql(sql: string): string {
   return execFileSync(
@@ -85,6 +105,62 @@ function cleanupTestData() {
   testProductId = 0
 }
 
+/** Removes the Sprint 3.1.1 opening-balance fixture and restores seed data. */
+function restoreFillerSeedData() {
+  if (!fillerOriginalExpiry) return
+  psql(`
+    DELETE FROM inventory.stock_movement_details
+     WHERE stock_movement_id IN (
+       SELECT id FROM inventory.stock_movements WHERE notes LIKE 'E2E konversi%'
+     );
+    DELETE FROM inventory.stock_deltas
+     WHERE batch_id IN (
+       SELECT id FROM inventory.item_batches
+        WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}'
+     );
+    DELETE FROM inventory.inventory_audit_logs
+     WHERE entity_id::text IN (
+       SELECT id::text FROM inventory.item_batches
+        WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}'
+     );
+    DELETE FROM inventory.stock_movements WHERE notes LIKE 'E2E konversi%';
+    DELETE FROM inventory.batch_stocks
+     WHERE batch_id IN (
+       SELECT id FROM inventory.item_batches
+        WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}'
+     );
+    DELETE FROM inventory.item_batches
+     WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}';
+
+    UPDATE inventory.product_stocks
+       SET quantity = ${fillerBaselineQuantity},
+           reorder_point = ${fillerOriginalReorderPoint},
+           updated_at = CURRENT_TIMESTAMP
+     WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID};
+
+    UPDATE inventory.item_batches
+       SET expiry_date = '${fillerOriginalExpiry}'
+     WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${FILLER_SEED_BATCH}';
+  `)
+
+  psql(`
+    INSERT INTO master.item_unit_conversions
+      (item_type, ingredient_id, from_unit_id, to_unit_id, conversion_factor,
+       is_default_purchase, is_default_sales, is_active)
+    SELECT 'INGREDIENT', ${FILLER_INGREDIENT_ID}, ${boxUnitId}, unit_id,
+           ${fillerOriginalConversion.factor}, ${fillerOriginalConversion.purchase},
+           ${fillerOriginalConversion.sales}, true
+      FROM master.ingredients WHERE id = ${FILLER_INGREDIENT_ID}
+    ON CONFLICT (ingredient_id, from_unit_id)
+      WHERE ingredient_id IS NOT NULL AND is_active = true
+    DO UPDATE SET conversion_factor = EXCLUDED.conversion_factor,
+                  is_default_purchase = EXCLUDED.is_default_purchase,
+                  is_default_sales = EXCLUDED.is_default_sales,
+                  is_active = true,
+                  updated_at = CURRENT_TIMESTAMP;
+  `)
+}
+
 async function signIn(page: Page) {
   if (!token) {
     const response = await page.request.post(`${API_BASE_URL}/auth/login`, {
@@ -99,8 +175,11 @@ async function signIn(page: Page) {
     token = accessToken as string
   }
   await page.addInitScript(
-    ([key, value]) => window.localStorage.setItem(key, value),
-    [ACCESS_TOKEN_KEY, token] as [string, string],
+    ([accessKey, outletKey, accessValue, outletValue]) => {
+      window.localStorage.setItem(accessKey, accessValue)
+      window.localStorage.setItem(outletKey, outletValue)
+    },
+    [ACCESS_TOKEN_KEY, ACTIVE_OUTLET_KEY, token, String(OUTLET_ID)] as [string, string, string, string],
   )
 }
 
@@ -126,12 +205,16 @@ test.beforeAll(async () => {
   expect(token, 'Inventory Manager harus dapat login').toBeTruthy()
 
   unitId = Number(psql(`SELECT id FROM master.units ORDER BY id LIMIT 1;`))
-  const ingredient = psql(`SELECT id || '|' || name FROM master.ingredients WHERE code = 'ING-SYRINGE-1CC' LIMIT 1;`)
-  const [rawIngredientId, name] = ingredient.split('|')
+  boxUnitId = Number(psql(`SELECT id FROM master.units WHERE code = 'BOX' LIMIT 1;`))
+  const ingredient = psql(`SELECT id || '|' || name || '|' || unit_id FROM master.ingredients WHERE code = 'ING-SYRINGE-1CC' LIMIT 1;`)
+  const [rawIngredientId, name, rawRecipeUnitId] = ingredient.split('|')
   ingredientId = Number(rawIngredientId)
   ingredientName = name ?? ''
+  recipeUnitId = Number(rawRecipeUnitId)
   treatmentId = Number(psql(`SELECT id FROM master.treatments WHERE code = 'TRT-HYDRA-FACIAL' LIMIT 1;`))
   expect(unitId).toBeGreaterThan(0)
+  expect(recipeUnitId).toBeGreaterThan(0)
+  expect(boxUnitId).toBeGreaterThan(0)
   expect(ingredientId).toBeGreaterThan(0)
   expect(treatmentId).toBeGreaterThan(0)
 
@@ -175,7 +258,7 @@ test.beforeAll(async () => {
         {
           ingredient_id: ingredientId,
           quantity: 1,
-          unit_id: unitId,
+          unit_id: recipeUnitId,
           wastage_percent: 0,
           is_mandatory: true,
           notes: 'Fixture E2E',
@@ -210,10 +293,39 @@ test.beforeAll(async () => {
   }
 
   await context.dispose()
+
+  // Snapshot and prepare seed data for the Sprint 3.1.1 checks. One FILLER
+  // batch is moved into the critical window (<30 days) so the dual status badge
+  // can be verified deterministically; everything is restored in afterAll.
+  fillerBaselineQuantity = Number(
+    psql(`SELECT quantity::text FROM inventory.product_stocks
+          WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID};`),
+  )
+  fillerOriginalReorderPoint = Number(
+    psql(`SELECT reorder_point::text FROM inventory.product_stocks
+          WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID};`),
+  )
+  fillerOriginalExpiry = psql(
+    `SELECT to_char(expiry_date, 'YYYY-MM-DD') FROM inventory.item_batches
+      WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${FILLER_SEED_BATCH}';`,
+  )
+  const conversionRow = psql(
+    `SELECT conversion_factor::text || '|' || is_default_purchase || '|' || is_default_sales
+       FROM master.item_unit_conversions
+      WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND from_unit_id = ${boxUnitId} AND is_active = true;`,
+  )
+  if (conversionRow) {
+    const [factor, purchase, sales] = conversionRow.split('|')
+    fillerOriginalConversion = { factor: Number(factor), purchase: purchase === 't', sales: sales === 't' }
+  }
+
+  psql(`UPDATE inventory.item_batches SET expiry_date = '${isoDate(15)}'
+        WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${FILLER_SEED_BATCH}';`)
 })
 
 test.afterAll(() => {
   cleanupTestData()
+  restoreFillerSeedData()
 })
 
 test.beforeEach(async ({ page }) => {
@@ -288,20 +400,167 @@ test('treatment BOM renders mixed ingredient and product rows', async ({ page })
   await expect(page.locator('span').filter({ hasText: /^Bahan Baku$/ }).first()).toBeVisible()
 })
 
+test('stock page expands active lots, shows dual status and edits the reorder point', async ({ page }) => {
+  await page.goto('/inventory/stocks')
+  await page.getByLabel('Cari stok').fill(FILLER_ITEM_CODE)
+  await page.waitForLoadState('networkidle')
+
+  const row = page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE }).first()
+  await expect(row).toBeVisible()
+  await expect(row).toContainText('2 Batch Aktif')
+  await expect(row).toContainText('18 VIAL')
+  await expect(row).toContainText('Aman')
+  await expect(row).toContainText('1 Batch Kritis ED')
+
+  await row.getByRole('button', { name: 'Buka rincian lot' }).click()
+  await expect(page.getByText('BTH-30910', { exact: true })).toBeVisible()
+  await expect(page.getByText(FILLER_SEED_BATCH, { exact: true })).toBeVisible()
+  await expect(page.getByText('#1', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('#2', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Kritis (< 30 hari)', { exact: true }).first()).toBeVisible()
+
+  await row.getByRole('button', { name: /Edit batas minimum/i }).click()
+  const dialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Edit Batas Minimum' })
+  await expect(dialog).toBeVisible()
+  await dialog.locator('input[type="number"]').first().fill('9')
+  await dialog.locator('textarea').fill('E2E batas minimum')
+  await dialog.getByRole('button', { name: 'Simpan Batas Minimum' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  const reorderPoint = psql(
+    `SELECT reorder_point::text FROM inventory.product_stocks
+      WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID};`,
+  )
+  expect(Number(reorderPoint)).toBe(9)
+
+  // Switching the outlet filter to "Semua Cabang" must render a consolidated
+  // row with an expandable per-outlet breakdown.
+  await page.getByLabel('Filter cabang').selectOption('')
+  await page.waitForLoadState('networkidle')
+  const consolidatedRow = page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE }).first()
+  await expect(consolidatedRow).toContainText('Semua Cabang')
+  await consolidatedRow.getByRole('button', { name: /Cabang$/ }).click()
+  await expect(page.getByRole('cell', { name: OUTLET_NAME, exact: true }).first()).toBeVisible()
+})
+
+test('unit conversion tab and opening balance picker convert 1 Box into 10 Vial', async ({ page }) => {
+  await page.goto(`/master/ingredients/${FILLER_INGREDIENT_ID}`)
+  await page.getByRole('button', { name: 'Konversi Satuan' }).click()
+
+  const conversionRow = page.getByRole('row').filter({ hasText: 'BOX' }).filter({ hasText: 'VIAL' }).first()
+  await expect(conversionRow).toBeVisible()
+  await conversionRow.getByRole('button', { name: 'Nonaktifkan' }).click()
+
+  const deleteDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Nonaktifkan Konversi Satuan' })
+  await expect(deleteDialog).toBeVisible()
+  await deleteDialog.locator('textarea').fill('E2E reset konversi satuan')
+  await deleteDialog.getByRole('button', { name: 'Nonaktifkan Konversi' }).click()
+  await expect(deleteDialog).toHaveCount(0)
+
+  const addSection = page
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: 'Tambah Konversi Satuan', exact: true }) })
+  await expect(addSection).toBeVisible()
+  await addSection.locator('select').first().selectOption(String(boxUnitId))
+  await addSection.locator('input[type="number"]').first().fill('10')
+  await addSection.getByRole('switch', { name: 'Default Pembelian' }).click()
+  await addSection.locator('textarea').fill('E2E 1 Box = 10 Vial')
+  await addSection.getByRole('button', { name: 'Tambah Konversi' }).click()
+
+  const recreatedRow = page.getByRole('row').filter({ hasText: 'BOX' }).filter({ hasText: '10' }).first()
+  await expect(recreatedRow).toBeVisible()
+  const factor = psql(
+    `SELECT conversion_factor::text FROM master.item_unit_conversions
+      WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND from_unit_id = ${boxUnitId} AND is_active = true;`,
+  )
+  expect(Number(factor)).toBe(10)
+
+  await page.goto('/inventory/stocks')
+  await page.getByRole('button', { name: 'Catat Saldo Awal' }).first().click()
+  const dialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Catat Saldo Awal' })
+  await expect(dialog).toBeVisible()
+  await dialog.locator('select').nth(0).selectOption(String(OUTLET_ID))
+  await dialog.locator('select').nth(1).selectOption('INGREDIENT')
+
+  await dialog.getByLabel('Cari item saldo awal').fill(FILLER_ITEM_CODE)
+  const option = page.getByRole('option').filter({ hasText: FILLER_ITEM_CODE }).first()
+  await expect(option).toBeVisible()
+  await option.click()
+
+  await dialog.locator('input[type="number"]').first().fill('1')
+  await dialog.locator('select').nth(2).selectOption(String(boxUnitId))
+  await expect(dialog.getByText('10 VIAL', { exact: true })).toBeVisible()
+  await dialog.getByPlaceholder('Contoh: BTH-2026-001').fill(UOM_BATCH)
+  await dialog.locator('textarea').fill('E2E konversi Box ke satuan dasar')
+  await dialog.getByRole('button', { name: 'Simpan Saldo Awal' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  const batchQuantity = psql(
+    `SELECT bs.quantity::text FROM inventory.batch_stocks bs
+       JOIN inventory.item_batches b ON b.id = bs.batch_id
+      WHERE b.ingredient_id = ${FILLER_INGREDIENT_ID} AND b.batch_number = '${UOM_BATCH}'
+        AND bs.outlet_id = ${OUTLET_ID};`,
+  )
+  expect(Number(batchQuantity)).toBe(10)
+
+  await page.getByLabel('Cari stok').fill(FILLER_ITEM_CODE)
+  await page.waitForLoadState('networkidle')
+  const row = page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE }).first()
+  await expect(row).toContainText('28 VIAL')
+})
+
+test('inventory filter grids are uniform and free of raw identifiers', async ({ page }) => {
+  const consoleErrors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text())
+  })
+
+  const pages: Array<{ path: string; labels: string[] }> = [
+    { path: '/inventory/stocks', labels: ['Cabang', 'Jenis Item', 'Cari Item', 'Status'] },
+    { path: '/inventory/batches', labels: ['Cabang', 'Jenis Item', 'Item Tertentu', 'Status Kedaluwarsa', 'Cari', 'Batch Nonaktif'] },
+    { path: '/inventory/movements', labels: ['Cabang', 'Jenis Mutasi', 'Dari Tanggal', 'Sampai Tanggal', 'Cari'] },
+    { path: '/inventory/audit-logs', labels: ['Cabang', 'Entitas', 'Aksi', 'Cari', 'Dari Tanggal', 'Sampai Tanggal'] },
+  ]
+
+  for (const entry of pages) {
+    await page.goto(entry.path)
+    await page.waitForLoadState('networkidle')
+    await expect(page.locator('div.grid.lg\\:grid-cols-12').first()).toBeVisible()
+
+    for (const label of entry.labels) {
+      await expect(page.locator('label').filter({ hasText: label }).first()).toBeVisible()
+    }
+
+    const labelTexts = await page.locator('label').allInnerTexts()
+    for (const text of labelTexts) {
+      expect(text, `label tidak boleh mengandung underscore: ${text}`).not.toContain('_')
+      expect(text, `label tidak boleh mengandung UUID: ${text}`).not.toMatch(UUID_PATTERN)
+    }
+
+    const bodyText = await page.locator('body').innerText()
+    expect(bodyText, `halaman ${entry.path} tidak boleh menampilkan UUID mentah`).not.toMatch(UUID_PATTERN)
+  }
+
+  expect(consoleErrors, 'tidak boleh ada error konsol pada halaman inventory').toEqual([])
+})
+
 test('FEFO preview and outbound movement consume the nearest-expiry batch', async ({ page }) => {
   await page.goto('/inventory/movements')
 
   const fefo = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Simulasi Alokasi FEFO', exact: true }) })
   await fefo.locator('select').nth(0).selectOption(String(OUTLET_ID))
   await fefo.locator('select').nth(1).selectOption('PRODUCT')
-  await fefo.locator('select').nth(2).selectOption(String(testProductId))
+  await fefo.getByLabel('Cari item simulasi FEFO').fill(TEST_SKU)
+  const fefoOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
+  await expect(fefoOption).toBeVisible()
+  await fefoOption.click()
   await fefo.locator('input[type="number"]').first().fill('6')
   await fefo.getByRole('button', { name: 'Hitung' }).click()
 
   await expect(fefo.getByText('Stok cukup', { exact: true })).toBeVisible()
   const firstAllocation = fefo.locator('tbody tr').first()
   await expect(firstAllocation).toContainText(BATCH_NEAR)
-  await expect(firstAllocation.locator('td').nth(2)).toHaveText('5')
+  await expect(firstAllocation.locator('td').nth(2)).toHaveText('5 PCS')
 
   await page.getByRole('button', { name: 'Catat Mutasi' }).click()
   const dialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Catat Mutasi Stok' })
@@ -309,7 +568,10 @@ test('FEFO preview and outbound movement consume the nearest-expiry batch', asyn
   await dialog.locator('select').nth(0).selectOption(String(OUTLET_ID))
   await dialog.locator('select').nth(1).selectOption('SALE')
   await dialog.getByPlaceholder('Contoh: PO-2026-001').fill(MOVEMENT_REF)
-  await dialog.locator('select').nth(4).selectOption(String(testProductId))
+  await dialog.getByLabel('Cari item baris 1').fill(TEST_SKU)
+  const movementOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
+  await expect(movementOption).toBeVisible()
+  await movementOption.click()
   await dialog.locator('input[type="number"]').first().fill('6')
   const textareas = dialog.locator('textarea')
   await textareas.nth(0).fill('E2E FEFO movement')
@@ -317,7 +579,7 @@ test('FEFO preview and outbound movement consume the nearest-expiry batch', asyn
   await dialog.getByRole('button', { name: 'Simpan Mutasi' }).click()
   await expect(dialog).toHaveCount(0)
 
-  await page.getByPlaceholder('Cari nomor mutasi atau referensi...').fill(MOVEMENT_REF)
+  await page.getByLabel('Cari mutasi').fill(MOVEMENT_REF)
   await expect(page.getByText(MOVEMENT_REF, { exact: true }).first()).toBeVisible()
 
   await page.goto('/inventory/batches')
@@ -373,4 +635,22 @@ test('inventory audit log shows a human-readable comparison without raw JSON', a
   const text = (await card.innerText()).replace(/\s+/g, ' ')
   expect(text).not.toMatch(UUID_PATTERN)
   expect(text).not.toContain('{"')
+})
+
+test('unit conversion audit renders readable unit names', async ({ page }) => {
+  await page.goto('/inventory/audit-logs')
+  await page.getByLabel('Filter entitas').selectOption('ITEM_UOM')
+  await page.getByLabel('Cari audit').fill('E2E')
+  await page.waitForLoadState('networkidle')
+
+  const card = page.locator('div.space-y-3 > div.rounded-2xl').first()
+  await expect(card).toBeVisible()
+  await card.getByRole('button').first().click()
+
+  await expect(card.getByText('Satuan Kemasan', { exact: true }).first()).toBeVisible()
+  await expect(card.getByText('Rasio Konversi', { exact: true }).first()).toBeVisible()
+  const text = (await card.innerText()).replace(/\s+/g, ' ')
+  expect(text).not.toMatch(UUID_PATTERN)
+  expect(text).not.toContain('from_unit_id')
+  expect(text).not.toContain('to_unit_id')
 })

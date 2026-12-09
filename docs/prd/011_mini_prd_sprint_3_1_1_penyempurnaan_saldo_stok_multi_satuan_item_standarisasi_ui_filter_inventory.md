@@ -189,8 +189,8 @@ CREATE INDEX IF NOT EXISTS idx_item_uom_lookup
 - [x] Verifikasi `npm run -s build` lulus tanpa error TypeScript.
 
 ### Fase 4: Verifikasi Playwright E2E & Dokumentasi
-- [ ] Perbarui/tambahkan skenario E2E Playwright untuk menguji:
+- [x] Perbarui/tambahkan skenario E2E Playwright untuk menguji:
   1. Ekspansi **`2 Batch Aktif`** pada `ING-FILLER-HA` di `/inventory/stocks`, status ganda kedaluwarsa, singkatan satuan pada Saldo/Tersedia, Edit Batas Minimum per baris, dan tampilan konsolidasi **Semua Cabang**.
   2. Tambah konversi satuan (`1 Box = 10 Vial`) di tab **Konversi Satuan** halaman detail `ING-FILLER-HA`, lalu input Saldo Awal `1 Box` lewat AJAX item picker dan verifikasi saldo bertambah `+10 Vial`.
   3. Verifikasi kerapian grid filter di seluruh halaman Inventory tanpa error konsol maupun kebocoran UUID/underscore.
-- [ ] Perbarui `docs/modules/INVENTORY_SPRINT_3_1.md`, `./CONTEXT.md`, dan `./MEMORY.md`.
+- [x] Perbarui `docs/modules/INVENTORY_SPRINT_3_1.md`, `./CONTEXT.md`, dan `./MEMORY.md`.

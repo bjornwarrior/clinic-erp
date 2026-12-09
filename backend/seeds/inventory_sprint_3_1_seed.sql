@@ -41,7 +41,7 @@ CROSS JOIN iam.permissions p
 WHERE r.code = 'INVENTORY_MGR'
   AND p.code IN (
     'master:product:read', 'master:product:create', 'master:product:update',
-    'master:ingredient:read', 'master:treatment:read',
+    'master:ingredient:read', 'master:ingredient:update', 'master:treatment:read',
     'master:treatment_ingredient:read', 'master:treatment_ingredient:create',
     'master:treatment_ingredient:update', 'master:treatment_ingredient:delete',
     'master:unit:read', 'master:outlet:read'

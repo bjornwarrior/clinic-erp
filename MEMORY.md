@@ -27,9 +27,15 @@
   * Manual OUT without `batch_id` allocates FEFO in the Go service (`expiry_date ASC NULLS LAST, created_at ASC`) and writes one `stock_movement_details` row per consumed batch.
   * `stock_movements.idempotency_key` is the replay guard; frontend `apiClient` injects `X-Idempotency-Key` automatically on POST/PUT/PATCH.
 * **Product Recipe Versioning:** the first save of `master.product_recipe_items` already yields `recipe_version = 2` (schema default 1 + increment), so UI/API tests must compute `next = current + 1` instead of hard-coding `v1 → v2`.
+* **Multi-UoM (Sprint 3.1.1):**
+  * `master.products.unit_id` / `master.ingredients.unit_id` remain the single stock **base unit**; `master.item_unit_conversions` only stores packaging ratios and the service locks `to_unit_id` to that base unit.
+  * One active conversion per `(item, from_unit_id)` is enforced by partial unique indexes, so create uses upsert with the same `WHERE ... IS NOT NULL AND is_active = true` predicate.
+  * `inventory.product_stocks.available_quantity` is a **generated column** (`quantity - reserved_quantity`); never include it in `UPDATE ... SET` (Postgres rejects it).
+  * `inventory.stock_deltas` has **no** `stock_movement_id`; to clean a movement fixture delete `stock_movement_details` by `stock_movement_id` first, then `stock_deltas` / `batch_stocks` by `batch_id`.
+  * `GET /inventory/stocks` enriches direct rows with `batches[]`, `critical_batch_count`, `expired_batch_count`, `unit_code`, and `base_unit_id`; `consolidated=true` returns synthetic `CONS-*` rows plus `outlet_breakdowns[]`.
+  * Persist human-readable unit codes/names (`from_unit_code`, `to_unit_name`, …) in the `ITEM_UOM` audit payload so the audit UI never has to resolve raw unit IDs.
 
 ## 3. Frontend & UX Lessons Learned (`DESIGN.md` & E2E)
-
 * **Zero Machine Leaks in UI:**
   * Never render raw underscores (`LATE_ARRIVAL`), raw JSON strings, or raw UUIDs in tables, cards, or audit diffs.
   * Format all ISO timestamps (`2026-12-09T00:30:24+07:00`) using `Asia/Jakarta` timezone into `09 Des 2026, 00:30 WIB` (`hourCycle: 'h23'`), and time-only strings (`10:00:00`) into `10:00 WIB`.
@@ -38,3 +44,6 @@
 * **Playwright E2E Hygiene:** Always verify image previews with `naturalWidth > 0`, assert zero `_` or UUID leaks in audit logs, and clean up all synthetic E2E database records inside `afterAll`.
 * **Auth Rate Limit in E2E:** the backend enforces an auth RPM limit, so sign in once (API token in `beforeAll`, injected via `localStorage`) instead of calling `/auth/login` in every `beforeEach`; otherwise later specs fail with `AUTH_RATE_LIMIT_EXCEEDED`.
 * **Visible-text selectors:** `<option>` labels count as `getByText` matches but are reported hidden. Scope assertions to visible badges/spans (`page.locator('span').filter(...)`) or table cells rather than generic `getByText(...).first()`.
+* **Permission-Gated Buttons in E2E:** `PermissionGuard` hides mutation buttons entirely when the role lacks the permission. If a flow needs to add/edit ingredients, ensure the seed grants `master:ingredient:update` to `INVENTORY_MGR` (or the relevant role), otherwise Playwright waits forever on a non-existent button.
+* **Unit Display Is Uppercase:** stock tables render the unit **code** (`18 VIAL`, `5 PCS`), not the title-cased unit name. E2E assertions must match the code casing.
+* **Static Seed Dates Age:** expiry-based badges (`Kritis < 30 hari`) depend on `CURRENT_DATE`. For deterministic E2E, snapshot and temporarily shift one seeded batch expiry in `beforeAll`, then restore it in `afterAll` instead of changing the permanent seed dates.
