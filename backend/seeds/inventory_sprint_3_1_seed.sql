@@ -372,4 +372,35 @@ BEGIN
     END LOOP;
 END $$;
 
+-- -----------------------------------------------------------------------------
+-- 5. KONVERSI SATUAN ITEM (MULTI-UOM) — SPRINT 3.1.1
+-- -----------------------------------------------------------------------------
+-- Satuan dasar ING-FILLER-HA diselaraskan ke Vial agar contoh 1 Box = 10 Vial
+-- konsisten dengan satuan dasar item.
+UPDATE master.ingredients
+   SET unit_id = (SELECT id FROM master.units WHERE code = 'VIAL'),
+       updated_at = CURRENT_TIMESTAMP
+ WHERE code = 'ING-FILLER-HA'
+   AND unit_id <> (SELECT id FROM master.units WHERE code = 'VIAL');
+
+INSERT INTO master.item_unit_conversions
+    (item_type, ingredient_id, from_unit_id, to_unit_id, conversion_factor,
+     is_default_purchase, is_default_sales, is_active)
+SELECT 'INGREDIENT', i.id, uf.id, ut.id, v.factor, true, false, true
+FROM (VALUES
+    ('ING-FILLER-HA',  'BOX',    'VIAL', 10.0),
+    ('ING-BOTOX-100',  'BOX',    'VIAL', 10.0),
+    ('ING-NACL-100',   'BOTTLE', 'ML',   30.0)
+) AS v(ingredient_code, from_code, to_code, factor)
+JOIN master.ingredients i ON i.code = v.ingredient_code
+JOIN master.units uf ON uf.code = v.from_code
+JOIN master.units ut ON ut.code = v.to_code
+ON CONFLICT (ingredient_id, from_unit_id) WHERE ingredient_id IS NOT NULL AND is_active = true
+DO UPDATE SET
+    to_unit_id = EXCLUDED.to_unit_id,
+    conversion_factor = EXCLUDED.conversion_factor,
+    is_default_purchase = EXCLUDED.is_default_purchase,
+    is_default_sales = EXCLUDED.is_default_sales,
+    updated_at = CURRENT_TIMESTAMP;
+
 COMMIT;
