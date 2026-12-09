@@ -12,6 +12,8 @@ export interface Product {
   is_tracked_serial: boolean
   is_tracked_batch: boolean
   is_recipe: boolean
+  is_sellable: boolean
+  recipe_version: number
   requires_prescription: boolean
   is_preorder: boolean
   preorder_lead_time_days: number | null
@@ -39,6 +41,7 @@ export interface CreateProductPayload {
   is_tracked_serial: boolean
   is_tracked_batch: boolean
   is_recipe: boolean
+  is_sellable: boolean
   requires_prescription: boolean
   is_preorder: boolean
   preorder_lead_time_days: number | null
@@ -47,6 +50,59 @@ export interface CreateProductPayload {
 }
 
 export type UpdateProductPayload = CreateProductPayload
+
+export interface RecipeItem {
+  id: string
+  product_id: number
+  ingredient_id: number
+  ingredient_code?: string | null
+  ingredient_name?: string | null
+  quantity: number
+  unit_id: number | null
+  unit_code?: string | null
+  unit_name?: string | null
+  wastage_percent: number
+  is_mandatory: boolean
+  notes: string | null
+  line_number: number
+}
+
+export interface ProductRecipe {
+  product_id: number
+  product_code: string
+  product_name: string
+  recipe_version: number
+  is_recipe: boolean
+  items: RecipeItem[]
+}
+
+export interface RecipeItemInput {
+  ingredient_id: number
+  quantity: number
+  unit_id: number | null
+  wastage_percent: number
+  is_mandatory: boolean
+  notes: string | null
+  line_number: number
+}
+
+export interface SaveProductRecipePayload {
+  reason: string | null
+  items: RecipeItemInput[]
+}
+
+export interface ProductRecipeHistory {
+  id: number
+  product_id: number
+  recipe_version: number
+  action: string
+  changed_by_user_id: string | null
+  changed_by_user_name?: string | null
+  reason: string | null
+  old_items: unknown
+  new_items: unknown
+  created_at: string
+}
 
 export interface ListProductFilter {
   search?: string
@@ -60,6 +116,8 @@ export interface ListProductFilter {
   is_tracked_serial?: boolean | ''
   is_tracked_batch?: boolean | ''
   is_recipe?: boolean | ''
+  is_sellable?: boolean | ''
+  product_type?: string
   requires_prescription?: boolean | ''
   is_preorder?: boolean | ''
   is_active?: boolean | ''

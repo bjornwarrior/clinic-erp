@@ -29,6 +29,12 @@ import {
   AttendanceSchedulesPage,
 } from './modules/attendance'
 import { EmployeeDirectoryPage, MasterHRPage, MedicalCompliancePage } from './modules/hr'
+import {
+  InventoryAuditLogsPage,
+  InventoryBatchesPage,
+  InventoryMovementsPage,
+  InventoryStocksPage,
+} from './modules/inventory'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
@@ -404,6 +410,46 @@ export function App() {
                   <ProtectedRoute permission="master:membership:read">
                     <DashboardLayout>
                       <MembershipWorkspace />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/stocks"
+                element={
+                  <ProtectedRoute permission="inventory:stock:read">
+                    <DashboardLayout>
+                      <InventoryStocksPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/batches"
+                element={
+                  <ProtectedRoute permission="inventory:batch:read">
+                    <DashboardLayout>
+                      <InventoryBatchesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/movements"
+                element={
+                  <ProtectedRoute permission="inventory:movement:read">
+                    <DashboardLayout>
+                      <InventoryMovementsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/audit-logs"
+                element={
+                  <ProtectedRoute permission="inventory:audit:read">
+                    <DashboardLayout>
+                      <InventoryAuditLogsPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

@@ -1,0 +1,129 @@
+import type { BadgeTone } from '../catalog/ui'
+
+export const MOVEMENT_TYPE_LABEL: Record<string, string> = {
+  PURCHASE_RECEIPT: 'Penerimaan Pembelian',
+  TRANSFER_IN: 'Transfer Masuk',
+  TRANSFER_OUT: 'Transfer Keluar',
+  RETURN_IN: 'Retur Masuk',
+  SALE: 'Penjualan',
+  WASTE: 'Barang Rusak / Waste',
+  RECIPE_DEDUCT: 'Pemakaian Racikan',
+  BOM_DEDUCT: 'Pemakaian BOM Tindakan',
+  ADJUSTMENT: 'Penyesuaian',
+  OPNAME: 'Stok Opname',
+}
+
+export const EXPIRY_STATUS_LABEL: Record<string, string> = {
+  EXPIRED: 'Kedaluwarsa',
+  CRITICAL: 'Kritis (< 30 hari)',
+  WARNING: 'Peringatan (31-60 hari)',
+  NEAR: 'Mendekati (61-90 hari)',
+  SAFE: 'Aman',
+  NO_EXPIRY: 'Tanpa Kedaluwarsa',
+}
+
+export function expiryTone(status: string): BadgeTone {
+  switch (status) {
+    case 'EXPIRED':
+      return 'danger'
+    case 'CRITICAL':
+      return 'danger'
+    case 'WARNING':
+      return 'warning'
+    case 'NEAR':
+      return 'warning'
+    case 'SAFE':
+      return 'success'
+    default:
+      return 'neutral'
+  }
+}
+
+export function itemTypeLabel(itemType: string): string {
+  return itemType === 'PRODUCT' ? 'Produk' : 'Bahan Baku'
+}
+
+export function movementTypeLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return MOVEMENT_TYPE_LABEL[value] ?? humanize(value)
+}
+
+export function expiryStatusLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return EXPIRY_STATUS_LABEL[value] ?? humanize(value)
+}
+
+export function humanize(value: string | null | undefined): string {
+  if (!value) return '-'
+  return value
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+const AUDIT_KEY_LABEL: Record<string, string> = {
+  item_type: 'Jenis Item',
+  product_id: 'Produk',
+  ingredient_id: 'Bahan Baku',
+  quantity: 'Jumlah',
+  batch_number: 'Nomor Batch',
+  expiry_date: 'Tanggal Kedaluwarsa',
+  expiry_days: 'Sisa Hari Kedaluwarsa',
+  manufactured_date: 'Tanggal Produksi',
+  location: 'Lokasi',
+  location_code: 'Lokasi',
+  movement_type: 'Jenis Mutasi',
+  movement_number: 'Nomor Mutasi',
+  direction: 'Arah',
+  reference: 'Referensi',
+  reason: 'Alasan',
+  is_active: 'Status Aktif',
+  reorder_point: 'Batas Minimum',
+  unit_cost: 'Harga Satuan',
+  fefo_allocations: 'Jumlah Batch FEFO',
+  items: 'Rincian Item',
+  supplier_id: 'Pemasok',
+  old_values: 'Sebelum',
+  new_values: 'Sesudah',
+}
+
+export function auditKeyLabel(key: string): string {
+  return AUDIT_KEY_LABEL[key] ?? humanize(key)
+}
+
+export function formatAuditValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'boolean') return value ? 'Ya' : 'Tidak'
+  if (typeof value === 'number') {
+    return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 }).format(value)
+  }
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}T/.test(value)) {
+      const parsed = new Date(value)
+      if (!Number.isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+      }
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const parsed = new Date(`${value}T00:00:00`)
+      if (!Number.isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium' }).format(parsed)
+      }
+    }
+    return value
+  }
+  if (Array.isArray(value)) {
+    return `${value.length} baris`
+  }
+  if (typeof value === 'object') {
+    return `${Object.keys(value as Record<string, unknown>).length} atribut`
+  }
+  return String(value)
+}
+
+export function auditEntries(values: Record<string, unknown> | null | undefined): Array<[string, unknown]> {
+  if (!values) return []
+  return Object.entries(values).filter(([, value]) => value !== null && value !== undefined && value !== '')
+}

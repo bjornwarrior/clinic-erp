@@ -1,5 +1,7 @@
 import {
   AlarmClockCheck,
+  ArrowLeftRight,
+  Boxes,
   Building2,
   CalendarCheck2,
   CalendarClock,
@@ -12,6 +14,7 @@ import {
   Database,
   History,
   KeyRound,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -184,6 +187,17 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
           },
         ]
       : []),
+    {
+      id: 'inventory',
+      label: 'Inventory',
+      anyOf: ['inventory:stock:read', 'inventory:batch:read', 'inventory:movement:read', 'inventory:audit:read'],
+      items: [
+        { to: '/inventory/stocks', label: 'Saldo Stok', icon: Boxes, permission: 'inventory:stock:read' },
+        { to: '/inventory/batches', label: 'Batch & Kedaluwarsa', icon: Layers, permission: 'inventory:batch:read' },
+        { to: '/inventory/movements', label: 'Kartu Stok & Mutasi', icon: ArrowLeftRight, permission: 'inventory:movement:read' },
+        { to: '/inventory/audit-logs', label: 'Audit Inventory', icon: History, permission: 'inventory:audit:read' },
+      ],
+    },
     {
       id: 'operations',
       label: 'Operasional Klinik',

@@ -21,7 +21,7 @@ import {
   type BadgeTone,
 } from './ui'
 
-type CatalogFilter = 'all' | 'goods' | 'ingredients' | 'preorder'
+type CatalogFilter = 'all' | 'goods' | 'ingredients' | 'recipe' | 'sellable' | 'not_sellable' | 'preorder'
 
 interface GoodsRow {
   kind: 'goods'
@@ -34,6 +34,9 @@ interface GoodsRow {
   typeLabel: string
   isActive: boolean
   isPreorder: boolean
+  isRecipe: boolean
+  isSellable: boolean
+  recipeVersion: number
   preorderLead: number | null
   updatedAt: string
 }
@@ -49,6 +52,9 @@ interface IngredientRow {
   typeLabel: string
   isActive: boolean
   isPreorder: false
+  isRecipe: false
+  isSellable: false
+  recipeVersion: 0
   preorderLead: null
   updatedAt: string
 }
@@ -58,6 +64,7 @@ type CatalogRow = GoodsRow | IngredientRow
 const PRODUCT_TYPE_LABEL: Record<string, string> = {
   RETAIL: 'Retail',
   PHARMACY: 'Farmasi',
+  RECIPE: 'Racikan',
   COMPOUND_RECIPE: 'Racikan',
   DEVICE_RETAIL: 'Alat Kesehatan',
 }
@@ -83,6 +90,9 @@ function toGoodsRow(product: Product): GoodsRow {
     typeLabel: PRODUCT_TYPE_LABEL[product.product_type] ?? product.product_type,
     isActive: product.is_active,
     isPreorder: product.is_preorder,
+    isRecipe: product.is_recipe || product.product_type === 'RECIPE' || product.product_type === 'COMPOUND_RECIPE',
+    isSellable: product.is_sellable,
+    recipeVersion: product.recipe_version ?? 1,
     preorderLead: product.preorder_lead_time_days,
     updatedAt: product.updated_at,
   }
@@ -100,6 +110,9 @@ function toIngredientRow(ingredient: Ingredient): IngredientRow {
     typeLabel: INGREDIENT_TYPE_LABEL[ingredient.ingredient_type] ?? ingredient.ingredient_type,
     isActive: ingredient.is_active,
     isPreorder: false,
+    isRecipe: false,
+    isSellable: false,
+    recipeVersion: 0,
     preorderLead: null,
     updatedAt: ingredient.updated_at,
   }
@@ -155,6 +168,9 @@ export function ProductListPage({ initialFilter = 'all' }: { initialFilter?: Cat
       .filter((row) => {
         if (filter === 'goods' && row.kind !== 'goods') return false
         if (filter === 'ingredients' && row.kind !== 'ingredient') return false
+        if (filter === 'recipe' && (row.kind !== 'goods' || !row.isRecipe)) return false
+        if (filter === 'sellable' && (row.kind !== 'goods' || !row.isSellable)) return false
+        if (filter === 'not_sellable' && (row.kind !== 'goods' || row.isSellable)) return false
         if (filter === 'preorder' && (row.kind !== 'goods' || !row.isPreorder)) return false
         if (!term) return true
         return [row.name, row.code, row.categoryName ?? '', row.typeLabel]
@@ -176,6 +192,9 @@ export function ProductListPage({ initialFilter = 'all' }: { initialFilter?: Cat
     { id: 'all', label: 'Semua', icon: Boxes, count: (productsQuery.data?.data.length ?? 0) + (ingredientsQuery.data?.data.length ?? 0) },
     { id: 'goods', label: 'Produk Jual (Goods)', icon: Package, count: productsQuery.data?.data.length ?? 0 },
     { id: 'ingredients', label: 'Bahan Baku (Ingredients)', icon: FlaskConical, count: ingredientsQuery.data?.data.length ?? 0 },
+    { id: 'recipe', label: 'Produk Racikan (RECIPE)', icon: FlaskConical, count: (productsQuery.data?.data ?? []).filter((p) => p.is_recipe || p.product_type === 'RECIPE' || p.product_type === 'COMPOUND_RECIPE').length },
+    { id: 'sellable', label: 'Dapat Dijual', icon: Package, count: (productsQuery.data?.data ?? []).filter((p) => p.is_sellable).length },
+    { id: 'not_sellable', label: 'Tidak Dijual', icon: Package, count: (productsQuery.data?.data ?? []).filter((p) => !p.is_sellable).length },
     { id: 'preorder', label: 'Pre-Order Only', icon: Sparkles, count: (productsQuery.data?.data ?? []).filter((p) => p.is_preorder).length },
   ]
 
@@ -282,6 +301,10 @@ export function ProductListPage({ initialFilter = 'all' }: { initialFilter?: Cat
                           {row.kind === 'goods' && row.isPreorder && (
                             <Badge tone="warning">PO • {formatNumber(row.preorderLead ?? 0)} Hari</Badge>
                           )}
+                          {row.kind === 'goods' && row.isRecipe && (
+                            <Badge tone="primary">Racikan · Formula v{row.recipeVersion || 1}</Badge>
+                          )}
+                          {row.kind === 'goods' && !row.isSellable && <Badge tone="warning">Tidak Dijual</Badge>}
                           {row.kind === 'ingredient' && <Badge tone="info">Bahan Baku</Badge>}
                         </div>
                         <p className="mt-0.5 font-mono text-[11px] text-[var(--text-secondary)]">{row.code}</p>
