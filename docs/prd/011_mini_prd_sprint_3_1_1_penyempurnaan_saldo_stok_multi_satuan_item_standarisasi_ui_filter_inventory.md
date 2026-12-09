@@ -174,19 +174,19 @@ CREATE INDEX IF NOT EXISTS idx_item_uom_lookup
 - [x] Verifikasi `go build ./... && go vet ./...` serta unit/integration test lulus 100%.
 
 ### Fase 3: Frontend React (Saldo Stok, Tab Konversi Satuan, Filter Grid 12-Kolom & AJAX Picker)
-- [ ] **Halaman `/inventory/stocks`:**
-  - [ ] Tampilkan **`X Batch Aktif`** dengan baris ekspansi rincian lot (Nomor Batch, Sisa Stok + Unit, Exp Date, Prioritas FEFO).
-  - [ ] Tampilkan **Status Ganda** (Status Kuantitas + badge sekunder `X Batch Kritis ED` / `Kedaluwarsa`).
-  - [ ] Format kolom **Saldo** dan **Tersedia** dengan angka + singkatan satuan (`18 Vial`).
-  - [ ] Tambahkan **Aksi Cepat per Baris** (Edit Batas Minimum inline/modal, Pintasan Kartu Stok, Catat Mutasi Cepat).
-  - [ ] Implementasikan **Mode Konsolidasi Nasional** saat filter **Semua Cabang** dipilih (dengan ekspansi sebaran per cabang).
-- [ ] **Tab "Konversi Satuan" di Master Catalog:**
-  - [ ] Tambahkan tab **Konversi Satuan** pada `/master/products/:id` dan `/master/ingredients/:id`.
-- [ ] **Standarisasi UI Filter Inventory:**
-  - [ ] Rapikan grid filter 12-kolom seragam di `/inventory/stocks`, `/inventory/batches`, `/inventory/movements`, dan `/inventory/audit-logs`.
-- [ ] **Komponen `AsyncCatalogItemSelect` (AJAX Debounce 350ms):**
-  - [ ] Terapkan pada modal **Catat Saldo Awal**, dialog **Catat Mutasi**, dan kartu **Simulasi Alokasi FEFO** beserta pilihan **Satuan Input** & preview konversi ke *Base Unit*.
-- [ ] Verifikasi `npm run -s build` lulus tanpa error TypeScript.
+- [x] **Halaman `/inventory/stocks`:**
+  - [x] Tampilkan **`X Batch Aktif`** dengan baris ekspansi rincian lot (Nomor Batch, Sisa Stok + Unit, Exp Date, Prioritas FEFO).
+  - [x] Tampilkan **Status Ganda** (Status Kuantitas + badge sekunder `X Batch Kritis ED` / `Kedaluwarsa`).
+  - [x] Format kolom **Saldo** dan **Tersedia** dengan angka + singkatan satuan (`18 Vial`).
+  - [x] Tambahkan **Aksi Cepat per Baris** (Edit Batas Minimum inline/modal, Pintasan Kartu Stok, Catat Mutasi Cepat).
+  - [x] Implementasikan **Mode Konsolidasi Nasional** saat filter **Semua Cabang** dipilih (dengan ekspansi sebaran per cabang).
+- [x] **Tab "Konversi Satuan" di Master Catalog:**
+  - [x] Tambahkan tab **Konversi Satuan** pada `/master/products/:id` dan `/master/ingredients/:id`.
+- [x] **Standarisasi UI Filter Inventory:**
+  - [x] Rapikan grid filter 12-kolom seragam di `/inventory/stocks`, `/inventory/batches`, `/inventory/movements`, dan `/inventory/audit-logs`.
+- [x] **Komponen `AsyncCatalogItemSelect` (AJAX Debounce 350ms):**
+  - [x] Terapkan pada modal **Catat Saldo Awal**, dialog **Catat Mutasi**, dan kartu **Simulasi Alokasi FEFO** beserta pilihan **Satuan Input** & preview konversi ke *Base Unit*.
+- [x] Verifikasi `npm run -s build` lulus tanpa error TypeScript.
 
 ### Fase 4: Verifikasi Playwright E2E & Dokumentasi
 - [ ] Perbarui/tambahkan skenario E2E Playwright untuk menguji:

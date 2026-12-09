@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Boxes, FlaskConical, History, Info, Save, Wallet } from 'lucide-react'
+import { ArrowLeft, Boxes, FlaskConical, History, Info, Ruler, Save, Wallet } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
@@ -7,6 +7,7 @@ import { PermissionGuard } from '../../components/PermissionGuard'
 import { productApi } from '../master/product/api'
 import type { CreateProductPayload, Product } from '../master/product/types'
 import { AuditTimeline } from './AuditTimeline'
+import { ItemUnitConversionTab } from './ItemUnitConversionTab'
 import { PriceMatrixTab } from './PriceMatrixTab'
 import { ProductRecipeTab } from './ProductRecipeTab'
 import { formatOptionLabel, useBrands, useCatalogCategories, useUnits } from './hooks'
@@ -117,6 +118,7 @@ const TABS = [
   { id: 'general', label: 'General & Rules', icon: Info },
   { id: 'pricing', label: 'Pricing & Floor Price', icon: Wallet },
   { id: 'recipe', label: 'Prescription / Recipes (BOM)', icon: FlaskConical },
+  { id: 'uom', label: 'Konversi Satuan', icon: Ruler },
   { id: 'attributes', label: 'Atribut & Pelacakan', icon: Boxes },
   { id: 'audit', label: 'Audit History', icon: History },
 ]
@@ -183,7 +185,7 @@ export function ProductWorkspace() {
   const recipeVisible = form.isRecipe || form.productType === 'RECIPE' || form.productType === 'COMPOUND_RECIPE'
   const availableTabs = TABS.filter((item) => item.id !== 'recipe' || recipeVisible).map((item) => ({
     ...item,
-    disabled: isNew && (item.id === 'pricing' || item.id === 'audit' || item.id === 'recipe'),
+    disabled: isNew && (item.id === 'pricing' || item.id === 'audit' || item.id === 'recipe' || item.id === 'uom'),
   }))
 
   return (
@@ -448,6 +450,10 @@ export function ProductWorkspace() {
             setTab('general')
           }}
         />
+      )}
+
+      {tab === 'uom' && !isNew && (
+        <ItemUnitConversionTab itemType="PRODUCT" itemId={productId} itemLabel={form.name} />
       )}
 
       {tab === 'attributes' && (

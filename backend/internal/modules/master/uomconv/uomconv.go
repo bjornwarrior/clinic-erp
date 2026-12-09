@@ -309,9 +309,14 @@ func (s *Service) Create(ctx context.Context, itemType string, itemID int, req C
 		return nil, fmt.Errorf("simpan konversi satuan: %w", err)
 	}
 
+	var fromUnitCode, fromUnitName string
+	if err := tx.QueryRow(ctx, `SELECT code, name FROM master.units WHERE id = $1`, req.FromUnitID).Scan(&fromUnitCode, &fromUnitName); err != nil {
+		return nil, fmt.Errorf("load satuan kemasan: %w", err)
+	}
 	newValues := map[string]any{
 		"item_type": t, "item_name": name,
-		"from_unit_id": req.FromUnitID, "to_unit_id": base.ID,
+		"from_unit_id": req.FromUnitID, "from_unit_code": fromUnitCode, "from_unit_name": fromUnitName,
+		"to_unit_id": base.ID, "to_unit_code": base.Code, "to_unit_name": base.Name,
 		"conversion_factor":   req.ConversionFactor,
 		"is_default_purchase": req.IsDefaultPurchase, "is_default_sales": req.IsDefaultSales,
 	}
@@ -340,11 +345,16 @@ func (s *Service) Delete(ctx context.Context, itemType string, itemID, convID in
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var fromUnitID, toUnitID int
+	var fromUnitCode, fromUnitName, toUnitCode, toUnitName string
 	var factor float64
 	var isActive bool
-	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT from_unit_id, to_unit_id, conversion_factor::float8, is_active
-		FROM master.item_unit_conversions WHERE id = $1 AND %s = $2 FOR UPDATE`, col), convID, itemID).
-		Scan(&fromUnitID, &toUnitID, &factor, &isActive)
+	err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT c.from_unit_id, uf.code, uf.name,
+		c.to_unit_id, ut.code, ut.name, c.conversion_factor::float8, c.is_active
+		FROM master.item_unit_conversions c
+		JOIN master.units uf ON uf.id = c.from_unit_id
+		JOIN master.units ut ON ut.id = c.to_unit_id
+		WHERE c.id = $1 AND c.%s = $2 FOR UPDATE OF c`, col), convID, itemID).
+		Scan(&fromUnitID, &fromUnitCode, &fromUnitName, &toUnitID, &toUnitCode, &toUnitName, &factor, &isActive)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -358,8 +368,16 @@ func (s *Service) Delete(ctx context.Context, itemType string, itemID, convID in
 		SET is_active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1`, convID); err != nil {
 		return fmt.Errorf("nonaktifkan konversi satuan: %w", err)
 	}
-	oldValues := map[string]any{"from_unit_id": fromUnitID, "to_unit_id": toUnitID, "conversion_factor": factor, "is_active": true}
-	newValues := map[string]any{"from_unit_id": fromUnitID, "to_unit_id": toUnitID, "conversion_factor": factor, "is_active": false}
+	oldValues := map[string]any{
+		"from_unit_id": fromUnitID, "from_unit_code": fromUnitCode, "from_unit_name": fromUnitName,
+		"to_unit_id": toUnitID, "to_unit_code": toUnitCode, "to_unit_name": toUnitName,
+		"conversion_factor": factor, "is_active": true,
+	}
+	newValues := map[string]any{
+		"from_unit_id": fromUnitID, "from_unit_code": fromUnitCode, "from_unit_name": fromUnitName,
+		"to_unit_id": toUnitID, "to_unit_code": toUnitCode, "to_unit_name": toUnitName,
+		"conversion_factor": factor, "is_active": false,
+	}
 	if err := insertAudit(ctx, tx, auditEntityID(t, itemID, convID), "UPDATED", outletID, actorID, reason, oldValues, newValues); err != nil {
 		return err
 	}

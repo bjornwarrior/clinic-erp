@@ -9,6 +9,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  Field,
   LoadingBlock,
   PageHeader,
   SelectInput,
@@ -26,6 +27,7 @@ const ENTITY_LABEL: Record<string, string> = {
   STOCK_MOVEMENT: 'Mutasi Stok',
   PRODUCT_RECIPE: 'Formula Racikan',
   PRODUCT_STOCK: 'Saldo Stok',
+  ITEM_UOM: 'Konversi Satuan',
 }
 
 const ACTION_LABEL: Record<string, string> = {
@@ -102,90 +104,108 @@ export function InventoryAuditLogsPage() {
         description="Jejak audit persediaan dalam Bahasa Indonesia: batch, mutasi stok, dan formula racikan. Nilai sensitif disajikan sebagai perbandingan Sebelum → Sesudah."
       />
 
-      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <SelectInput
-            aria-label="Filter cabang"
-            value={outletId}
-            onChange={(event) => {
-              setOutletId(event.target.value === '' ? '' : Number(event.target.value))
-              setPage(1)
-            }}
-            className="w-auto"
-          >
-            <option value="">Semua cabang</option>
-            {(optionsQuery.data?.outlets ?? []).map((outlet) => (
-              <option key={outlet.id} value={outlet.id}>
-                {outlet.name}
-              </option>
-            ))}
-          </SelectInput>
-          <SelectInput
-            aria-label="Filter entitas"
-            value={entityType}
-            onChange={(event) => {
-              setEntityType(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          >
-            <option value="">Semua entitas</option>
-            {Object.entries(ENTITY_LABEL).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </SelectInput>
-          <SelectInput
-            aria-label="Filter aksi"
-            value={action}
-            onChange={(event) => {
-              setAction(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          >
-            <option value="">Semua aksi</option>
-            {Object.entries(ACTION_LABEL).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </SelectInput>
-          <TextInput
-            type="date"
-            aria-label="Tanggal awal"
-            value={startDate}
-            onChange={(event) => {
-              setStartDate(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          />
-          <span className="text-xs text-[var(--text-secondary)]">s.d.</span>
-          <TextInput
-            type="date"
-            aria-label="Tanggal akhir"
-            value={endDate}
-            onChange={(event) => {
-              setEndDate(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          />
-        </div>
-        <div className="relative w-full lg:max-w-sm">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
-          <TextInput
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value)
-              setPage(1)
-            }}
-            placeholder="Cari alasan atau pelaku..."
-            className="pl-10"
-            aria-label="Cari audit"
-          />
+      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-3">
+            <Field label="Cabang">
+              <SelectInput
+                aria-label="Filter cabang"
+                value={outletId}
+                onChange={(event) => {
+                  setOutletId(event.target.value === '' ? '' : Number(event.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua cabang</option>
+                {(optionsQuery.data?.outlets ?? []).map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>
+                    {outlet.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Entitas">
+              <SelectInput
+                aria-label="Filter entitas"
+                value={entityType}
+                onChange={(event) => {
+                  setEntityType(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua entitas</option>
+                {Object.entries(ENTITY_LABEL).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Aksi">
+              <SelectInput
+                aria-label="Filter aksi"
+                value={action}
+                onChange={(event) => {
+                  setAction(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua aksi</option>
+                {Object.entries(ACTION_LABEL).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Cari">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <TextInput
+                  value={search}
+                  onChange={(event) => {
+                    setSearch(event.target.value)
+                    setPage(1)
+                  }}
+                  placeholder="Cari alasan atau pelaku..."
+                  className="pl-10"
+                  aria-label="Cari audit"
+                />
+              </div>
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Dari Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Tanggal awal"
+                value={startDate}
+                onChange={(event) => {
+                  setStartDate(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Sampai Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Tanggal akhir"
+                value={endDate}
+                onChange={(event) => {
+                  setEndDate(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
         </div>
       </div>
 

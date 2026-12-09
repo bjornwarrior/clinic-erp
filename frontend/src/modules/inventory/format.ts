@@ -65,8 +65,18 @@ export function humanize(value: string | null | undefined): string {
 
 const AUDIT_KEY_LABEL: Record<string, string> = {
   item_type: 'Jenis Item',
+  item_name: 'Nama Item',
   product_id: 'Produk',
   ingredient_id: 'Bahan Baku',
+  from_unit_id: 'Satuan Kemasan',
+  from_unit_code: 'Kode Satuan Kemasan',
+  from_unit_name: 'Satuan Kemasan',
+  to_unit_id: 'Satuan Dasar',
+  to_unit_code: 'Kode Satuan Dasar',
+  to_unit_name: 'Satuan Dasar',
+  conversion_factor: 'Rasio Konversi',
+  is_default_purchase: 'Default Pembelian',
+  is_default_sales: 'Default Penjualan',
   quantity: 'Jumlah',
   batch_number: 'Nomor Batch',
   expiry_date: 'Tanggal Kedaluwarsa',
@@ -125,5 +135,11 @@ export function formatAuditValue(value: unknown): string {
 
 export function auditEntries(values: Record<string, unknown> | null | undefined): Array<[string, unknown]> {
   if (!values) return []
-  return Object.entries(values).filter(([, value]) => value !== null && value !== undefined && value !== '')
+  return Object.entries(values).filter(([key, value]) => {
+    if (value === null || value === undefined || value === '') return false
+    // Never surface raw foreign keys/UUIDs in the audit UI; resolved names and
+    // human-readable codes are stored alongside them when available.
+    if (key.endsWith('_id') || key === 'id') return false
+    return true
+  })
 }

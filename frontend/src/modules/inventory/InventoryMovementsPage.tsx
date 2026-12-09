@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, ChevronDown, ChevronRight, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -20,6 +21,8 @@ import {
 } from '../catalog/ui'
 import { inventoryApi } from './api'
 import { formatAuditValue, itemTypeLabel, movementTypeLabel } from './format'
+import { DebouncedItemSelect } from './ItemPicker'
+import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
 import type {
   FEFORequestPayload,
   FEFOResult,
@@ -28,6 +31,7 @@ import type {
   ManualMovementPayload,
   MovementFilter,
   MovementRow,
+  SearchItem,
 } from './types'
 
 const PAGE_SIZE = 20
@@ -64,13 +68,15 @@ function directionTone(direction: string): 'success' | 'danger' {
 
 export function InventoryMovementsPage() {
   const { activeOutletId } = useAuth()
+  const [searchParams] = useSearchParams()
+  const quickItem = searchParams.get('item')
   const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
   const [movementType, setMovementType] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(searchParams.get('search') ?? quickItem ?? '')
   const [page, setPage] = useState(1)
-  const [movementOpen, setMovementOpen] = useState(false)
+  const [movementOpen, setMovementOpen] = useState(Boolean(quickItem))
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
 
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
@@ -118,74 +124,89 @@ export function InventoryMovementsPage() {
         }
       />
 
-      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <SelectInput
-            aria-label="Filter cabang"
-            value={outletId}
-            onChange={(event) => {
-              setOutletId(event.target.value === '' ? '' : Number(event.target.value))
-              setPage(1)
-            }}
-            className="w-auto"
-          >
-            <option value="">Semua cabang</option>
-            {(optionsQuery.data?.outlets ?? []).map((outlet) => (
-              <option key={outlet.id} value={outlet.id}>
-                {outlet.name}
-              </option>
-            ))}
-          </SelectInput>
-          <SelectInput
-            aria-label="Filter jenis mutasi"
-            value={movementType}
-            onChange={(event) => {
-              setMovementType(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          >
-            <option value="">Semua jenis mutasi</option>
-            {MOVEMENT_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {movementTypeLabel(type)}
-              </option>
-            ))}
-          </SelectInput>
-          <TextInput
-            type="date"
-            aria-label="Tanggal awal"
-            value={startDate}
-            onChange={(event) => {
-              setStartDate(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          />
-          <span className="text-xs text-[var(--text-secondary)]">s.d.</span>
-          <TextInput
-            type="date"
-            aria-label="Tanggal akhir"
-            value={endDate}
-            onChange={(event) => {
-              setEndDate(event.target.value)
-              setPage(1)
-            }}
-            className="w-auto"
-          />
-        </div>
-        <div className="relative w-full lg:max-w-sm">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
-          <TextInput
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value)
-              setPage(1)
-            }}
-            placeholder="Cari nomor mutasi atau referensi..."
-            className="pl-10"
-            aria-label="Cari mutasi"
-          />
+      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-3">
+            <Field label="Cabang">
+              <SelectInput
+                aria-label="Filter cabang"
+                value={outletId}
+                onChange={(event) => {
+                  setOutletId(event.target.value === '' ? '' : Number(event.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua cabang</option>
+                {(optionsQuery.data?.outlets ?? []).map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>
+                    {outlet.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Jenis Mutasi">
+              <SelectInput
+                aria-label="Filter jenis mutasi"
+                value={movementType}
+                onChange={(event) => {
+                  setMovementType(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua jenis mutasi</option>
+                {MOVEMENT_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {movementTypeLabel(type)}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Dari Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Tanggal awal"
+                value={startDate}
+                onChange={(event) => {
+                  setStartDate(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Sampai Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Tanggal akhir"
+                value={endDate}
+                onChange={(event) => {
+                  setEndDate(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cari">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <TextInput
+                  value={search}
+                  onChange={(event) => {
+                    setSearch(event.target.value)
+                    setPage(1)
+                  }}
+                  placeholder="Nomor / referensi..."
+                  className="pl-10"
+                  aria-label="Cari mutasi"
+                />
+              </div>
+            </Field>
+          </div>
         </div>
       </div>
 
@@ -255,18 +276,11 @@ export function InventoryMovementsPage() {
         </div>
       )}
 
-      <FEFOPreviewCard
-        outletOptions={optionsQuery.data?.outlets ?? []}
-        productOptions={optionsQuery.data?.products ?? []}
-        ingredientOptions={optionsQuery.data?.ingredients ?? []}
-        defaultOutletId={outletId}
-      />
+      <FEFOPreviewCard outletOptions={optionsQuery.data?.outlets ?? []} defaultOutletId={outletId} />
 
       {movementOpen && (
         <MovementDialog
           outletOptions={optionsQuery.data?.outlets ?? []}
-          productOptions={optionsQuery.data?.products ?? []}
-          ingredientOptions={optionsQuery.data?.ingredients ?? []}
           defaultOutletId={outletId}
           onClose={() => setMovementOpen(false)}
         />
@@ -361,32 +375,31 @@ function directionFromType(type: string): 'IN' | 'OUT' {
 
 function FEFOPreviewCard({
   outletOptions,
-  productOptions,
-  ingredientOptions,
   defaultOutletId,
 }: {
   outletOptions: Array<{ id: number; name: string }>
-  productOptions: Array<{ id: number; code: string; name: string }>
-  ingredientOptions: Array<{ id: number; code: string; name: string }>
   defaultOutletId: number | ''
 }) {
   const [outletId, setOutletId] = useState<number | ''>(defaultOutletId)
   const [itemType, setItemType] = useState<InventoryItemType>('PRODUCT')
-  const [itemId, setItemId] = useState<number | ''>('')
+  const [item, setItem] = useState<SearchItem | null>(null)
+  const [unitId, setUnitId] = useState<number | ''>('')
   const [quantity, setQuantity] = useState('')
   const [result, setResult] = useState<FEFOResult | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const options = itemType === 'PRODUCT' ? productOptions : ingredientOptions
+  const convertedQty = baseQuantity(item, unitId, quantity)
+  const factor = unitFactor(item, unitId)
 
   const mutation = useMutation({
     mutationFn: () => {
+      if (!item) throw new Error('Item belum dipilih')
       const payload: FEFORequestPayload = {
         outlet_id: outletId === '' ? null : Number(outletId),
-        item_type: itemType,
-        product_id: itemType === 'PRODUCT' ? Number(itemId) : null,
-        ingredient_id: itemType === 'INGREDIENT' ? Number(itemId) : null,
-        quantity: Number(quantity),
+        item_type: item.item_type,
+        product_id: item.product_id,
+        ingredient_id: item.ingredient_id,
+        quantity: convertedQty,
       }
       return inventoryApi.previewFEFO(payload)
     },
@@ -421,7 +434,8 @@ function FEFOPreviewCard({
               value={itemType}
               onChange={(event) => {
                 setItemType(event.target.value as InventoryItemType)
-                setItemId('')
+                setItem(null)
+                setUnitId('')
                 setResult(null)
               }}
             >
@@ -432,33 +446,49 @@ function FEFOPreviewCard({
         </div>
         <div className="lg:col-span-4">
           <Field label="Item">
-            <SelectInput
-              value={itemId}
-              onChange={(event) => {
-                setItemId(event.target.value === '' ? '' : Number(event.target.value))
+            <DebouncedItemSelect
+              outletId={outletId}
+              itemType={itemType}
+              value={item}
+              onChange={(next) => {
+                setItem(next)
+                setUnitId(next ? defaultUnitForItem(next) : '')
                 setResult(null)
               }}
+              ariaLabel="Cari item simulasi FEFO"
+            />
+          </Field>
+        </div>
+        <div className="lg:col-span-3">
+          <Field label="Kuantitas">
+            <TextInput type="number" min="0" step="0.0001" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
+          </Field>
+        </div>
+        <div className="lg:col-span-3">
+          <Field label="Satuan Input">
+            <SelectInput
+              value={unitId}
+              onChange={(event) => {
+                setUnitId(event.target.value === '' ? '' : Number(event.target.value))
+                setResult(null)
+              }}
+              disabled={!item}
             >
-              <option value="">Pilih item...</option>
-              {options.map((item) => (
-                <option key={item.id} value={item.id}>
-                  [{item.code}] {item.name}
+              <option value="">Pilih satuan...</option>
+              {(item?.conversions ?? []).map((conversion) => (
+                <option key={conversion.unit_id} value={conversion.unit_id}>
+                  {conversion.unit_name} ({conversion.unit_code})
                 </option>
               ))}
             </SelectInput>
           </Field>
         </div>
         <div className="lg:col-span-2">
-          <Field label="Kuantitas">
-            <TextInput type="number" min="0" step="0.0001" value={quantity} onChange={(event) => setQuantity(event.target.value)} />
-          </Field>
-        </div>
-        <div className="lg:col-span-1">
           <Button
             variant="secondary"
             disabled={mutation.isPending}
             onClick={() => {
-              if (itemId === '' || Number(quantity) <= 0) {
+              if (!item || convertedQty <= 0) {
                 setError('Pilih item dan isi kuantitas lebih dari 0.')
                 return
               }
@@ -468,6 +498,17 @@ function FEFOPreviewCard({
             <Sparkles className="h-3.5 w-3.5" />
             Hitung
           </Button>
+        </div>
+        <div className="lg:col-span-7 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5 text-[11px] text-[var(--text-secondary)]">
+          {item ? (
+            <p>
+              Konversi: <span className="font-semibold text-[var(--text-primary)]">{formatNumber(Number(quantity) || 0)} {item.conversions.find((conversion) => conversion.unit_id === unitId)?.unit_code ?? item.unit_code}</span>{' '}
+              setara <span className="font-semibold text-[var(--text-primary)]">{formatNumber(convertedQty)} {item.unit_code}</span>{' '}
+              (rasio ×{formatNumber(factor)}). Simulasi dihitung dalam satuan dasar.
+            </p>
+          ) : (
+            <p>Pilih item untuk melihat preview konversi ke satuan dasar.</p>
+          )}
         </div>
       </div>
 
@@ -485,8 +526,8 @@ function FEFOPreviewCard({
             <Badge tone={result.shortage > 0 ? 'danger' : 'success'}>
               {result.shortage > 0 ? 'Stok kurang' : 'Stok cukup'}
             </Badge>
-            <span>Diminta {formatNumber(result.requested)}</span>
-            <span>· Teralokasi {formatNumber(result.allocated)}</span>
+            <span>Diminta {formatNumber(result.requested)} {item?.unit_code ?? ''}</span>
+            <span>· Teralokasi {formatNumber(result.allocated)} {item?.unit_code ?? ''}</span>
             {result.shortage > 0 && <span className="font-semibold text-rose-500">· Kurang {formatNumber(result.shortage)}</span>}
           </div>
           <div className="overflow-hidden rounded-xl border border-[var(--border-card)]">
@@ -504,7 +545,9 @@ function FEFOPreviewCard({
                   <tr key={allocation.batch_id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-primary)]">{allocation.batch_number}</td>
                     <td className="px-3 py-2 text-[var(--text-secondary)]">{formatDate(allocation.expiry_date)}</td>
-                    <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">{formatNumber(allocation.quantity)}</td>
+                    <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
+                      {formatNumber(allocation.quantity)} {item?.unit_code ?? ''}
+                    </td>
                     <td className="px-3 py-2 text-right text-[var(--text-secondary)]">{formatNumber(allocation.remaining)}</td>
                   </tr>
                 ))}
@@ -520,7 +563,8 @@ function FEFOPreviewCard({
 interface MovementRowForm {
   key: string
   itemType: InventoryItemType
-  itemId: number | ''
+  item: SearchItem | null
+  unitId: number | ''
   quantity: string
   unitCost: string
   batchNumber: string
@@ -531,7 +575,8 @@ function emptyMovementRow(index: number): MovementRowForm {
   return {
     key: `row-${Date.now()}-${index}`,
     itemType: 'PRODUCT',
-    itemId: '',
+    item: null,
+    unitId: '',
     quantity: '',
     unitCost: '',
     batchNumber: '',
@@ -541,14 +586,10 @@ function emptyMovementRow(index: number): MovementRowForm {
 
 function MovementDialog({
   outletOptions,
-  productOptions,
-  ingredientOptions,
   defaultOutletId,
   onClose,
 }: {
   outletOptions: Array<{ id: number; name: string }>
-  productOptions: Array<{ id: number; code: string; name: string }>
-  ingredientOptions: Array<{ id: number; code: string; name: string }>
   defaultOutletId: number | ''
   onClose: () => void
 }) {
@@ -565,11 +606,12 @@ function MovementDialog({
   const mutation = useMutation({
     mutationFn: () => {
       const items: ManualMovementItemPayload[] = rows.map((row) => ({
-        item_type: row.itemType,
-        product_id: row.itemType === 'PRODUCT' ? Number(row.itemId) : null,
-        ingredient_id: row.itemType === 'INGREDIENT' ? Number(row.itemId) : null,
+        item_type: row.item?.item_type ?? row.itemType,
+        product_id: row.item?.product_id ?? null,
+        ingredient_id: row.item?.ingredient_id ?? null,
         quantity: Number(row.quantity),
         unit_cost: row.unitCost.trim() ? Number(row.unitCost) : null,
+        input_unit_id: row.unitId === '' ? null : Number(row.unitId),
         batch_number: direction === 'IN' && row.batchNumber.trim() ? row.batchNumber.trim() : null,
         expiry_date: direction === 'IN' && row.expiryDate ? row.expiryDate : null,
       }))
@@ -591,6 +633,7 @@ function MovementDialog({
       void queryClient.invalidateQueries({ queryKey: ['inventory-batches'] })
       void queryClient.invalidateQueries({ queryKey: ['inventory-batches-near'] })
       void queryClient.invalidateQueries({ queryKey: ['inventory-audit'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-item-search'] })
       onClose()
     },
     onError: (err) => setError(extractErrorMessage(err, 'Gagal mencatat mutasi stok')),
@@ -600,7 +643,7 @@ function MovementDialog({
     if (outletId === '') return 'Cabang wajib dipilih.'
     if (rows.length === 0) return 'Minimal satu item mutasi.'
     for (let i = 0; i < rows.length; i += 1) {
-      if (rows[i].itemId === '') return `Item pada baris ${i + 1} belum dipilih.`
+      if (!rows[i].item) return `Item pada baris ${i + 1} belum dipilih.`
       if (Number(rows[i].quantity) <= 0) return `Kuantitas pada baris ${i + 1} harus lebih besar dari 0.`
     }
     return null
@@ -617,7 +660,7 @@ function MovementDialog({
           <div>
             <h2 className="text-lg font-bold text-[var(--text-primary)]">Catat Mutasi Stok</h2>
             <p className="text-xs text-[var(--text-secondary)]">
-              Mutasi keluar tanpa batch otomatis dialokasikan FEFO. Setiap permintaan memakai kunci idempotensi unik.
+              Pilih item lewat pencarian AJAX, masukkan kuantitas dalam satuan kemasan, dan konversi ke satuan dasar dihitung otomatis.
             </p>
           </div>
           <Button variant="ghost" onClick={onClose} aria-label="Tutup">
@@ -681,7 +724,12 @@ function MovementDialog({
 
         <div className="mt-4 space-y-3">
           {rows.map((row, index) => {
-            const itemOptions = row.itemType === 'PRODUCT' ? productOptions : ingredientOptions
+            const baseQty = baseQuantity(row.item, row.unitId, row.quantity)
+            const factor = unitFactor(row.item, row.unitId)
+            const unitCode =
+              row.item?.conversions.find((conversion) => conversion.unit_id === row.unitId)?.unit_code ??
+              row.item?.unit_code ??
+              ''
             return (
               <div key={row.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3.5">
                 <div className="grid gap-3 lg:grid-cols-12 lg:items-end">
@@ -692,7 +740,8 @@ function MovementDialog({
                         onChange={(event) =>
                           updateRow(row.key, {
                             itemType: event.target.value as InventoryItemType,
-                            itemId: '',
+                            item: null,
+                            unitId: '',
                           })
                         }
                       >
@@ -701,21 +750,20 @@ function MovementDialog({
                       </SelectInput>
                     </Field>
                   </div>
-                  <div className="lg:col-span-4">
+                  <div className="lg:col-span-5">
                     <Field label="Item" required>
-                      <SelectInput
-                        value={row.itemId}
-                        onChange={(event) =>
-                          updateRow(row.key, { itemId: event.target.value === '' ? '' : Number(event.target.value) })
+                      <DebouncedItemSelect
+                        outletId={outletId}
+                        itemType={row.itemType}
+                        value={row.item}
+                        onChange={(next) =>
+                          updateRow(row.key, {
+                            item: next,
+                            unitId: next ? defaultUnitForItem(next) : '',
+                          })
                         }
-                      >
-                        <option value="">Pilih item...</option>
-                        {itemOptions.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            [{item.code}] {item.name}
-                          </option>
-                        ))}
-                      </SelectInput>
+                        ariaLabel={`Cari item baris ${index + 1}`}
+                      />
                     </Field>
                   </div>
                   <div className="lg:col-span-2">
@@ -730,6 +778,33 @@ function MovementDialog({
                     </Field>
                   </div>
                   <div className="lg:col-span-2">
+                    <Field label="Satuan Input">
+                      <SelectInput
+                        value={row.unitId}
+                        onChange={(event) => updateRow(row.key, { unitId: event.target.value === '' ? '' : Number(event.target.value) })}
+                        disabled={!row.item}
+                      >
+                        <option value="">Satuan...</option>
+                        {(row.item?.conversions ?? []).map((conversion) => (
+                          <option key={conversion.unit_id} value={conversion.unit_id}>
+                            {conversion.unit_code}
+                          </option>
+                        ))}
+                      </SelectInput>
+                    </Field>
+                  </div>
+                  <div className="flex justify-end lg:col-span-1">
+                    <Button
+                      variant="danger"
+                      aria-label="Hapus baris"
+                      onClick={() => setRows((prev) => prev.filter((item) => item.key !== row.key))}
+                      disabled={rows.length === 1}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+
+                  <div className="lg:col-span-2">
                     <Field label="Harga Satuan">
                       <TextInput
                         type="number"
@@ -742,7 +817,7 @@ function MovementDialog({
                   </div>
                   {direction === 'IN' ? (
                     <>
-                      <div className="lg:col-span-2">
+                      <div className="lg:col-span-3">
                         <Field label="Nomor Batch">
                           <TextInput
                             value={row.batchNumber}
@@ -751,7 +826,7 @@ function MovementDialog({
                           />
                         </Field>
                       </div>
-                      <div className="lg:col-span-2">
+                      <div className="lg:col-span-3">
                         <Field label="Kedaluwarsa">
                           <TextInput
                             type="date"
@@ -761,20 +836,19 @@ function MovementDialog({
                         </Field>
                       </div>
                     </>
-                  ) : (
-                    <div className="lg:col-span-4 rounded-xl border border-dashed border-[var(--border-card)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                      Batch dipotong otomatis mengikuti FEFO.
+                  ) : null}
+                  <div className={direction === 'IN' ? 'lg:col-span-4' : 'lg:col-span-10'}>
+                    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+                      {row.item ? (
+                        <p>
+                          Konversi: <span className="font-semibold text-[var(--text-primary)]">{formatNumber(Number(row.quantity) || 0)} {unitCode}</span>{' '}
+                          → <span className="font-semibold text-[var(--text-primary)]">{formatNumber(baseQty)} {row.item.unit_code}</span>{' '}
+                          (rasio ×{formatNumber(factor)}).{direction === 'OUT' ? ' Batch dipotong otomatis mengikuti FEFO.' : ''}
+                        </p>
+                      ) : (
+                        <p>{direction === 'OUT' ? 'Pilih item; batch keluar dipotong otomatis mengikuti FEFO.' : 'Pilih item untuk melihat konversi satuan.'}</p>
+                      )}
                     </div>
-                  )}
-                  <div className="flex justify-end lg:col-span-1">
-                    <Button
-                      variant="danger"
-                      aria-label="Hapus baris"
-                      onClick={() => setRows((prev) => prev.filter((item) => item.key !== row.key))}
-                      disabled={rows.length === 1}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
                   </div>
                 </div>
               </div>

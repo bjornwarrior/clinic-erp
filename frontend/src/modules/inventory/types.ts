@@ -16,6 +16,32 @@ export interface InventoryOptions {
   ingredients: InventoryOption[]
 }
 
+export interface StockBatch {
+  batch_id: string
+  batch_number: string
+  quantity: number
+  expiry_date: string | null
+  expiry_status: string
+  priority: number
+}
+
+export interface StockOutletBreakdown {
+  stock_id: string
+  outlet_id: number
+  outlet_name: string
+  location_code: string
+  quantity: number
+  reserved_quantity: number
+  available_quantity: number
+  reorder_point: number
+  min_stock_alert: number
+  is_low_stock: boolean
+  nearest_expiry: string | null
+  batch_count: number
+  critical_batch_count: number
+  expired_batch_count: number
+}
+
 export interface StockRow {
   id: string
   item_type: InventoryItemType
@@ -34,6 +60,83 @@ export interface StockRow {
   is_low_stock: boolean
   nearest_expiry: string | null
   batch_count: number
+  critical_batch_count: number
+  expired_batch_count: number
+  unit_code: string
+  unit_name: string
+  base_unit_id: number | null
+  consolidated: boolean
+  batches: StockBatch[]
+  outlet_breakdowns: StockOutletBreakdown[]
+}
+
+/** One selectable unit for an item: the base unit or a registered packaging ratio. */
+export interface ItemUnitOption {
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  conversion_factor: number
+  is_base: boolean
+  is_default_purchase: boolean
+  is_default_sales: boolean
+}
+
+/** Result of the AJAX item picker endpoint. */
+export interface SearchItem {
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  quantity: number
+  available_quantity: number
+  conversions: ItemUnitOption[]
+}
+
+export interface ItemUnitConversion {
+  id: number
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  from_unit_id: number
+  from_unit_code: string
+  from_unit_name: string
+  to_unit_id: number
+  to_unit_code: string
+  to_unit_name: string
+  conversion_factor: number
+  is_default_purchase: boolean
+  is_default_sales: boolean
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface UnitOption {
+  id: number
+  code: string
+  name: string
+}
+
+export interface ItemUnitConversionDetail {
+  item_type: InventoryItemType
+  item_id: number
+  item_code: string
+  item_name: string
+  base_unit: UnitOption
+  conversions: ItemUnitConversion[]
+  available_units: UnitOption[]
+}
+
+export interface CreateUnitConversionPayload {
+  from_unit_id: number
+  conversion_factor: number
+  is_default_purchase: boolean
+  is_default_sales: boolean
+  reason?: string | null
 }
 
 export interface BatchRow {
@@ -122,10 +225,23 @@ export interface StockFilter {
   outlet_id?: number | ''
   item_type?: InventoryItemType | ''
   low_stock?: boolean
+  consolidated?: boolean
   page?: number
   limit?: number
   sort_by?: string
   sort_order?: 'asc' | 'desc'
+}
+
+export interface ItemSearchFilter {
+  q?: string
+  outlet_id?: number | ''
+  item_type?: InventoryItemType | ''
+  limit?: number
+}
+
+export interface ReorderPointPayload {
+  reorder_point: number
+  reason?: string | null
 }
 
 export interface BatchFilter {
@@ -177,6 +293,7 @@ export interface OpeningBalancePayload {
   location_code?: string | null
   reorder_point?: number | null
   reason?: string | null
+  input_unit_id?: number | null
 }
 
 export interface ManualMovementItemPayload {
@@ -191,6 +308,7 @@ export interface ManualMovementItemPayload {
   expiry_date?: string | null
   supplier_id?: number | null
   location_code?: string | null
+  input_unit_id?: number | null
 }
 
 export interface ManualMovementPayload {

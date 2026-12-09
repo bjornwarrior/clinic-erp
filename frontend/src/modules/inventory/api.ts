@@ -7,10 +7,13 @@ import type {
   FEFOResult,
   InventoryAuditRow,
   InventoryOptions,
+  ItemSearchFilter,
   ManualMovementPayload,
   MovementFilter,
   MovementRow,
   OpeningBalancePayload,
+  ReorderPointPayload,
+  SearchItem,
   StockFilter,
   StockRow,
 } from './types'
@@ -40,6 +43,16 @@ export const inventoryApi = {
   openingBalance: async (payload: OpeningBalancePayload) => {
     const res = await apiClient.post<ApiEnvelope<MovementRow>>('/inventory/stocks/opening-balance', payload)
     return res.data.data
+  },
+  setReorderPoint: async (stockId: string, payload: ReorderPointPayload) => {
+    const res = await apiClient.patch<ApiEnvelope<StockRow>>(`/inventory/stocks/${stockId}/reorder-point`, payload)
+    return res.data.data
+  },
+  searchItems: async (filter: ItemSearchFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<SearchItem[]>>('/inventory/items/search', {
+      params: cleanParams({ limit: 20, ...filter }),
+    })
+    return res.data.data ?? []
   },
   listBatches: async (filter: BatchFilter = {}) => {
     const res = await apiClient.get<ApiEnvelope<BatchRow[]>>('/inventory/batches', {
