@@ -1,39 +1,35 @@
-# CONTEXT.md — Status Proyek ERP Klinik
+# CONTEXT.md — Glory Clinic ERP
 
-## Ringkasan
-- **Proyek:** Enterprise Aesthetic & Health Clinic ERP (Go + Echo, React + TS + Vite, PostgreSQL 15+).
-- **Branch aktif:** `feat/attendance-module`.
-- **Workspace:** `/home/farras/project-erp`; stack Docker: `erp_postgres`, `erp_backend` (:8080), `erp_frontend` (:5173).
+## 1. Current Sprint & Tracking Point
+- **Active Branch:** `feat/inventory-module` (create from `main` / latest `feat/attendance-module`)
+- **Completed Modules:**
+  - `iam`: JWT auth, multi-outlet RBAC, outlet switcher, user-employee linking.
+  - `master` (42 tables) & `logs`: Organization, outlets, rooms, devices, couriers, clinical, finance, and Unified Catalog (`products`, `ingredients`, `treatments` + Service BOM vX, `packages`, `memberships`, `catalog_prices`).
+  - `hr` (22 tables): Employees, multi-outlet placement, practitioner STR/SIP expiry tracking.
+  - `attendance` (19 tables): Shifts, patterns, geofences, roster generator, webcam selfie + GPS clock-in/out, daily attendance (*write-through* + inline shift edit), time permits (`LATE_ARRIVAL`/`EARLY_LEAVE`), leave, corrections, locked monthly summaries, and human-readable audit logs.
+- **Current Target (`docs/prd/010_prd_sprint_3_1_modul_inventory_penyempurnaan_master_catalog_bom.md`):**
+  - **Sprint 3.1:** `inventory` schema (17 tabel aktual) + `master` BOM updates (`products.is_sellable`, `product_recipe_items` + `logs.product_recipe_histories`, `treatment_ingredients` supporting `INGREDIENT` & `PRODUCT`) + Core UI (`/inventory/stocks`, `/inventory/batches`, `/inventory/movements`, `/inventory/audit-logs`).
+  - **Progres Sprint 3.1:** Layer 1 (Database) SELESAI — migrasi `20261209120000_sprint_3_1_inventory_module` up/down/up bersih, skema `inventory` + RBAC terpasang. Berikutnya: Layer 2 (Backend Go).
+  - **Sprint 3.2:** Inter-branch transfers (`/inventory/transfers`), Stock Opname (`/inventory/opname`), Valuation & Landed Cost (`/inventory/valuation`), reservations, serial numbers, and idempotent delta sync.
+- **Deferred Modules:** `purchasing`, `delivery`, `customer_accounts`, `appointments`, `emr`, `sales`, `commission`, `payroll`, `taxation`, `accounting`.
 
-## Modul Attendance & Time Management
-- **Status:** SELESAI (migrasi, backend, frontend, seeder, dokumentasi, E2E).
-- **Skema inti:** master INT identity (shift, pola, lokasi, libur, jenis cuti), transaksi UUID
-  (roster, log, rekap harian, izin waktu, cuti, koreksi, rekap bulanan), audit BIGINT identity.
-- **Presensi mandiri:** selfie webcam langsung (`getUserMedia`) + GPS, tanpa input file.
-- **Izin waktu (PRD 008):** `attendance_permits` (`LATE_ARRIVAL` / `EARLY_LEAVE`) dengan
-  rekalkulasi `daily_attendances` (menit terizin vs tanpa izin) dan agregat bulanan siap payroll.
-- **Rekap harian:** filter tanggal, badge izin, perbandingan menit terizin/tanpa izin.
-- **Rekap bulanan:** kolom pulang cepat, telat terizin, pulang cepat terizin, jumlah izin waktu,
-  hitung ulang, serta lock/unlock periode.
-- **Roster:** filter tanggal, generator otomatis, sinkronisasi ke rekap harian.
-- **Audit log:** nama entitas manusia, perbandingan Sebelum → Sesudah, badge aksi berwarna,
-  tanpa underscore/UUID mentah.
-- **Viewer bukti foto:** `resolveFileUrl` + proxy Vite `/uploads`, fallback `onError`.
-- **Halaman frontend (10):** clock, daily, monthly, logs, schedules, leaves, permits,
-  corrections, master, audit-logs.
-- **Permission attendance:** 15 izin, termasuk `attendance:permit:request` dan
-  `attendance:permit:approve`.
+## 2. Hard Architecture & Database Rules
+- **Stack:** Go (Echo) + PostgreSQL 15+ (`erp_db`) + React TypeScript (Vite, Tailwind, TanStack Query) + Docker Compose.
+- **No Stored Procedures / Calculation Triggers:** All business logic (FEFO allocation, FIFO/Moving Average COGS, BOM/Recipe explosion, variance math) MUST run in the Go Service Layer.
+- **Hybrid ID Standard:**
+  - Master/Lookup tables (`master.outlets`, `master.units`, `master.couriers`): `INT GENERATED ALWAYS AS IDENTITY`.
+  - Core/Transactional tables (`inventory.*`): `UUID DEFAULT gen_random_uuid()`.
+  - Audit tables (`inventory.inventory_audit_logs`, `logs.*`): `BIGINT GENERATED ALWAYS AS IDENTITY`.
+- **Same-Transaction Atomicity (`DBTX`):** Stock balance updates (`product_stocks`, `batch_stocks`), ledger entries (`stock_movements`), and `inventory_audit_logs` MUST commit inside a single Go `DBTX` transaction.
+- **Dual Catalog Reference:** `inventory` tracks both `master.products` and `master.ingredients` via `item_type ('PRODUCT' | 'INGREDIENT')` with mutually exclusive FK checks.
+- **File Uploads:** Stored under `/storage/uploads/<module>/YYYY-MM/` and served statically on both `/uploads` and `/api/v1/uploads`.
 
-## Verifikasi Terakhir
-- `go build ./...` dan `go vet ./...`: PASS.
-- `go test ./internal/modules/attendance/...` (dengan `DATABASE_URL`): PASS, termasuk
-  pra-absen/retroaktif `LATE_ARRIVAL` & `EARLY_LEAVE`, periode terkunci, dan agregasi bulanan.
-- `npm run -s build`: PASS.
-- Playwright: `attendance-module.spec.ts` (5), `attendance-improvements.spec.ts` (4),
-  `attendance-permits-and-photo.spec.ts` (2) — PASS saat dijalankan per spec
-  (login dibatasi 5 permintaan/menit sehingga spec dijalankan bergantian).
-
-## Catatan
-- Zona waktu operasional: `Asia/Jakarta`.
-- File upload dilayani pada `/uploads` dan `/api/v1/uploads`.
-- Tanpa stored procedure/trigger; kalkulasi di Go service layer dalam satu transaksi.
+## 3. UI/UX & Engineering Conventions (`DESIGN.md`)
+- **Language:** Clean formal Indonesian across all UI labels, status badges, and audit logs.
+- **Zero Machine Artifacts in UI:** NEVER display raw underscores (`_`), raw JSON payloads, or raw UUIDs/IDs in tables, cards, or audit comparisons. Format timestamps as `DD MMM YYYY, HH:mm WIB`.
+- **Compound Recipes Placement:** Keep product recipe BOM & version history inside `/master/products/:id` (tab `Prescription / Recipes (BOM)`) and filterable on `/master/products` — do NOT add a separate Recipes menu under Inventory.
+- **Strict Verification Gate per Task:**
+  1. Migration cycle `.up.sql` → `.down.sql` → `.up.sql` passes cleanly.
+  2. `cd backend && go build ./... && go vet ./...` and `go test -v ./internal/modules/...` pass.
+  3. `cd frontend && npm run -s build` passes with zero TS errors.
+  4. Rebuild `docker compose up -d --build backend frontend` and verify end-to-end flows with headless **Playwright** (cleaning up test records in `afterAll`).

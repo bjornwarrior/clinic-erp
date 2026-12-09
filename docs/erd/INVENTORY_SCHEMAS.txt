@@ -1,0 +1,187 @@
+DOKUMENTASI SKEMA DATABASE POS: INVENTORY SCHEMA
+================================================================================
+
+1. DAFTAR TABEL DALAM SKEMA (SUMMARY)
+--------------------------------------------------------------------------------
+- inventory.product_stocks
+- inventory.stock_deltas
+- inventory.stock_reservations
+- inventory.stock_movements
+- inventory.stock_movement_details
+- inventory.item_batches
+- inventory.item_serial_numbers
+- inventory.batch_stocks
+- inventory.stock_transfers
+- inventory.stock_transfer_items
+- inventory.stock_transfer_shipments
+- inventory.stock_counts
+- inventory.stock_count_items
+- inventory.stock_adjustments
+- inventory.valuation_layers
+- inventory.cost_adjustments
+- inventory.recipes
+- inventory.recipe_items
+
+
+2. PENJELASAN TABEL
+--------------------------------------------------------------------------------
+1. inventory.product_stocks
+   Mencatat saldo stok real-time saat ini per produk, per varian, per outlet/gudang, 
+   dan lokasi rak. Tabel ini dirancang read-heavy dan menjadi acuan cepat bagi kasir 
+   untuk melihat ketersediaan barang.
+
+2. inventory.stock_deltas
+   Tabel inti Delta Buffering untuk arsitektur offline-first. Mencatat nilai perubahan 
+   stok relatif (+/- quantity) dari transaksi kasir offline, retur, atau sync batch 
+   tanpa melakukan overwrite nilai absolut secara langsung, menghindari race condition.
+
+3. inventory.stock_reservations
+   Mencatat alokasi stok yang dikunci/direservasi sementara untuk pesanan pending, 
+   order e-commerce/online, keranjang ditahan (Hold Order), atau pesanan Pre-Order 
+   agar tidak terpakai oleh transaksi lain.
+
+4. inventory.stock_movements
+   Header buku besar (ledger) mutasi persediaan yang menghubungkan setiap pergerakan 
+   stok dengan dokumen sumbernya (Penjualan, Purchase Order, Stock Opname, Transfer, 
+   atau Adjustment).
+
+5. inventory.stock_movement_details
+   Rincian barang, jumlah delta mutasi, unit cost/HPP pada saat pergerakan terjadi, 
+   serta referensi lot/batch jika applicable.
+
+6. inventory.item_batches
+   Mencatat identitas lot/batch number, supplier origin, serta tanggal kadaluarsa 
+   (expiry date) untuk produk yang membutuhkan kontrol masa kedaluwarsa (F&B, Farmasi).
+
+7. inventory.item_serial_numbers
+   Mencatat nomor seri unik (Serial Number / IMEI) per unit barang untuk melacak 
+   riwayat garansi dan keberadaan fisik barang (Ritel Elektronik & Gadget).
+
+8. inventory.batch_stocks
+   Mencatat saldo stok agregat khusus berbasis lot/batch number per outlet atau gudang.
+
+9. inventory.stock_transfers
+   Header dokumen pengiriman atau permintaan mutasi barang antar-cabang/outlet 
+   maupun dari Gudang Pusat (Central Warehouse).
+
+10. inventory.stock_transfer_items
+    Rincian produk dan kuantitas barang yang diminta, dikirim, dan diterima pada 
+    proses transfer antar-cabang.
+
+11. inventory.stock_transfer_shipments
+    Pencatatan logistik dan ekspedisi pengiriman transfer barang, mencatat nomor 
+    resi, kurir, pengirim, serta pelacakan barang dalam perjalanan (In-Transit Inventory).
+
+12. inventory.stock_counts
+    Header pelaksanaan kegiatan stock opname (perhitungan fisik persediaan) periodik 
+    atau acak (cycle count) di lokasi outlet/gudang.
+
+13. inventory.stock_count_items
+    Rincian hasil penghitungan fisik barang dibanding angka stok sistem untuk 
+    mencatat selisih (variance) kuantitas dan nilai finansial.
+
+14. inventory.stock_adjustments
+    Pencatatan otorisasi/persetujuan penyesuaian stok resmi (pemutihan selisih opname, 
+    penambahan barang tak terduga, atau pembuangan persediaan).
+
+15. inventory.valuation_layers
+    Lapisan pencatatan persediaan berbasis metode penilaian HPP/COGS (FIFO, LIFO, 
+    atau Moving Average) untuk mencatat harga beli asal dari persediaan yang masih tersisa.
+
+16. inventory.cost_adjustments
+    Pencatatan penyesuaian nilai HPP persediaan akibat fluktuasi biaya tambahan 
+    (Freight/Ongkir Masuk, Bea Cukai/Impor, Biaya Penanganan).
+
+17. inventory.recipes
+    Header formula/resep untuk produk rakitan, makanan, atau minuman (Bill of Materials / BOM).
+
+18. inventory.recipe_items
+    Rincian bahan baku dan takaran (kuantitas & satuan) yang akan dipotong secara 
+    otomatis dari stok saat produk jadi terjual (Auto-Deduction / Recipe Explosion).
+
+
+3. DOKUMENTASI CASE BY CASE
+--------------------------------------------------------------------------------
+
+[CASE 1: Skenario Penjualan Offline Multi-Kasir (Delta Buffering & Auto Deduct)]
+--------------------------------------------------------------------------------
+Konteks: 3 Kasir bertransaksi secara offline bersamaan menjual Produk A (Stok Awal = 10 Pcs).
+- Kasir 1 menjual 2 Pcs.
+- Kasir 2 menjual 1 Pcs.
+- Kasir 3 menjual 3 Pcs.
+
+Langkah-langkah Eksekusi Database:
+1. Sisi Aplikasi Kasir (Offline / SQLite):
+   - Masing-masing kasir memotong stok lokal dan mencatat delta perubahan:
+     * Kasir 1: delta = -2
+     * Kasir 2: delta = -1
+     * Kasir 3: delta = -3
+
+2. Sisi Sync Server Engine (Elixir Engine ke PostgreSQL):
+   - Masing-masing kasir mengirim batch transaksi beserta log deltanya.
+   - Insert ke `inventory.stock_deltas`:
+     * Entry 1: delta_quantity = -2, transaction_id = UUID_TX_KASIR1
+     * Entry 2: delta_quantity = -1, transaction_id = UUID_TX_KASIR2
+     * Entry 3: delta_quantity = -3, transaction_id = UUID_TX_KASIR3
+   - Elixir Worker memproses delta secara asynchronous:
+     * Update `inventory.product_stocks`: `quantity = quantity + (-2 + -1 + -3)` (Saldo berkurang menjadi 4).
+     * Insert ledger ke `inventory.stock_movements` & `inventory.stock_movement_details` 
+       sebagai rekaman audit trail resmi.
+   - Hasil: Tidak terjadi konflik race condition atau overwrite nilai absolut.
+
+
+[CASE 2: Skenario Penjualan Produk Beresep / F&B (Recipe / BOM Deduct)]
+--------------------------------------------------------------------------------
+Konteks: Penjualan 1 Cangkir "Kopi Susu Gula Aren" yang membutuhkan bahan baku:
+- biji_kopi: 18 gram
+- susu_cair: 120 ml
+- sirup_aren: 20 ml
+
+Langkah-langkah Eksekusi Database:
+1. Pengecekan Formula (`inventory.recipes` & `inventory.recipe_items`):
+   - Sistem mengambil relasi resep untuk product_id = "Kopi Susu Gula Aren".
+
+2. Eksekusi Pemotongan Stok Bahan Baku:
+   - Saat transaksi `sales.transactions` terbuat, sistem membentuk 3 baris record 
+     di `inventory.stock_deltas` untuk bahan baku terkait:
+     * product_id = Biji Kopi, delta_quantity = -18 (Gram)
+     * product_id = Susu Cair, delta_quantity = -120 (ML)
+     * product_id = Sirup Aren, delta_quantity = -20 (ML)
+   - Worker meng-update saldo `inventory.product_stocks` masing-masing bahan baku.
+
+
+[CASE 3: Skenario Transfer Barang Antar-Cabang (In-Transit Inventory)]
+--------------------------------------------------------------------------------
+Konteks: Gudang Pusat mengirim 50 Pcs Sepatu ke Outlet Surabaya.
+
+Langkah-langkah Eksekusi Database:
+1. Pengajuan & Pengiriman (Gudang Pusat):
+   - Insert ke `inventory.stock_transfers` (status = 'in_transit', source_outlet_id = Pusat, target_outlet_id = Surabaya).
+   - Insert ke `inventory.stock_transfer_items` (product_id = Sepatu, qty_sent = 50).
+   - Insert ke `inventory.stock_transfer_shipments` (no_resi, nama_kurir).
+   - Potong stok Gudang Pusat via `inventory.stock_deltas` (delta = -50).
+
+2. Penerimaan & Rekonsiliasi (Outlet Surabaya):
+   - Outlet Surabaya melakukan verifikasi fisik (misal diterima 48 Pcs baik, 2 Pcs rusak).
+   - Update `inventory.stock_transfer_items` (qty_received = 48, qty_damaged = 2).
+   - Tambah stok Outlet Surabaya via `inventory.stock_deltas` (delta = +48).
+   - Jika 2 Pcs rusak, buat record otomatis ke skema `waste.waste_records` untuk dicatat 
+     sebagai kerugian/pembusukan barang.
+   - Update status `inventory.stock_transfers` = 'completed'.
+
+
+[CASE 4: Skenario Stock Opname & Penyesuaian HPP (Costing FIFO Valuation)]
+--------------------------------------------------------------------------------
+Konteks: Opname bulanan menemukan stok fisik Produk X adalah 8 Pcs, sedangkan 
+stok sistem tercatat 10 Pcs (selisih kurang 2 Pcs).
+
+Langkah-langkah Eksekusi Database:
+1. Pencatatan Hasil Opname (`inventory.stock_counts` & `inventory.stock_count_items`):
+   - system_qty = 10, physical_qty = 8, variance_qty = -2.
+
+2. Otomasi Penyesuaian & Valuation (`inventory.stock_adjustments` & `inventory.valuation_layers`):
+   - Manager menyetujui selisih -> Insert ke `inventory.stock_adjustments`.
+   - Mengurangi layer FIFO tertua di `inventory.valuation_layers` sebanyak 2 Pcs 
+     untuk menentukan nilai kerugian COGS/HPP yang tepat.
+   - Potong saldo persediaan di `inventory.product_stocks` via `inventory.stock_deltas` (delta = -2).
+   - Memicu pencatatan jurnal akuntansi di skema `accounting` (Debet: Beban Selisih Inventaris, Kredit: Persediaan Barang).

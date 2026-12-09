@@ -79,3 +79,16 @@ Simpan kedua file berikut agar Hermes langsung mengenal gaya kerja dan posisi pr
   - Selalu buat migrasi baru yang reversible daripada mengedit migrasi dasar.
   - Utamakan UX yang bersih, responsif, dan manusiawi dalam Bahasa Indonesia (tanpa istilah database mentah di antarmuka pengguna).
   - Selalu sertakan seeder idempoten, test terisolasi berbasis rollback transaksi, dan dokumentasi arsitektur Mermaid.js.
+
+## 7. CHECKPOINT & RESUME PROTOCOL (WAJIB)
+
+1. **Baca Cepat di Awal Sesi:** Selalu baca `./CONTEXT.md`, `./MEMORY.md`, dan file PRD aktif di `docs/prd/` sebelum menyentuh kode. Jangan memindai seluruh folder proyek jika informasi sudah ada di `CONTEXT.md`.
+2. **Tulis Checkpoint Bertahap (Jangan Tunggu Akhir Sprint):** Setiap kali menyelesaikan SATU lapisan berikut dan lulus verifikasinya:
+   - **Layer 1 (Database):** Migrasi SQL sukses dijalankan.
+   - **Layer 2 (Backend):** Handler/Service selesai + `go build ./...` & `go test` PASS.
+   - **Layer 3 (Frontend):** Halaman/komponen selesai + `npm run -s build` PASS.
+   - **Layer 4 (E2E & Docs):** Playwright E2E PASS + dokumentasi arsitektur diperbarui.
+   Agent **WAJIB** langsung:
+   a. Mengubah `[ ]` menjadi `[x]` pada bagian yang selesai di `docs/prd/` aktif.
+   b. Memperbarui `./CONTEXT.md` (tetap <= 80 baris) dengan status terkini dan langkah persis berikutnya.
+   c. Membuat *incremental git commit* agar progres tersimpan aman jika sesi terhenti.
