@@ -9,7 +9,7 @@
   - `attendance` (19 tables): Shifts, patterns, geofences, roster generator, webcam selfie + GPS clock-in/out, daily attendance (*write-through* + inline shift edit), time permits (`LATE_ARRIVAL`/`EARLY_LEAVE`), leave, corrections, locked monthly summaries, and human-readable audit logs.
 - **Current Target (`docs/prd/010_prd_sprint_3_1_modul_inventory_penyempurnaan_master_catalog_bom.md`):**
   - **Sprint 3.1:** `inventory` schema (17 tabel aktual) + `master` BOM updates (`products.is_sellable`, `product_recipe_items` + `logs.product_recipe_histories`, `treatment_ingredients` supporting `INGREDIENT` & `PRODUCT`) + Core UI (`/inventory/stocks`, `/inventory/batches`, `/inventory/movements`, `/inventory/audit-logs`).
-  - **Progres Sprint 3.1:** Layer 1 (Database) SELESAI — migrasi `20261209120000_sprint_3_1_inventory_module` up/down/up bersih, skema `inventory` + RBAC terpasang. Berikutnya: Layer 2 (Backend Go).
+  - **Progres Sprint 3.1:** Layer 1 (Database) SELESAI — migrasi `20261209120000_sprint_3_1_inventory_module` up/down/up bersih. Layer 2 (Backend) SELESAI — modul `inventory` (stok, batch/FEFO, mutasi + idempotency, audit), resep produk berversi, BOM treatment INGREDIENT+PRODUCT; `go build`, `go vet`, dan `go test ./internal/modules/...` PASS. Berikutnya: Layer 3 (Seeder idempoten).
   - **Sprint 3.2:** Inter-branch transfers (`/inventory/transfers`), Stock Opname (`/inventory/opname`), Valuation & Landed Cost (`/inventory/valuation`), reservations, serial numbers, and idempotent delta sync.
 - **Deferred Modules:** `purchasing`, `delivery`, `customer_accounts`, `appointments`, `emr`, `sales`, `commission`, `payroll`, `taxation`, `accounting`.
 

@@ -3,7 +3,12 @@ package treatmentingredient
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 )
+
+var ErrInvalidItem = errors.New("komposisi BOM tidak valid")
 
 type TreatmentIngredientService struct {
 	repo *Repository
@@ -13,7 +18,37 @@ func NewService(repo *Repository) *TreatmentIngredientService {
 	return &TreatmentIngredientService{repo: repo}
 }
 
+func normalizeItem(itemType *string, ingredientID **int, productID **int) error {
+	t := strings.ToUpper(strings.TrimSpace(*itemType))
+	if t == "" {
+		if *productID != nil {
+			t = "PRODUCT"
+		} else {
+			t = "INGREDIENT"
+		}
+	}
+	switch t {
+	case "PRODUCT":
+		if *productID == nil {
+			return fmt.Errorf("%w: produk wajib dipilih untuk tipe PRODUK", ErrInvalidItem)
+		}
+		*ingredientID = nil
+	case "INGREDIENT":
+		if *ingredientID == nil {
+			return fmt.Errorf("%w: bahan baku wajib dipilih untuk tipe BAHAN", ErrInvalidItem)
+		}
+		*productID = nil
+	default:
+		return fmt.Errorf("%w: tipe item harus BAHAN atau PRODUK", ErrInvalidItem)
+	}
+	*itemType = t
+	return nil
+}
+
 func (s *TreatmentIngredientService) Create(ctx context.Context, req CreateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
+	if err := normalizeItem(&req.ItemType, &req.IngredientID, &req.ProductID); err != nil {
+		return nil, err
+	}
 	return s.repo.Create(ctx, req)
 }
 
@@ -43,6 +78,9 @@ func (s *TreatmentIngredientService) List(ctx context.Context, filter ListTreatm
 }
 
 func (s *TreatmentIngredientService) Update(ctx context.Context, id int, req UpdateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
+	if err := normalizeItem(&req.ItemType, &req.IngredientID, &req.ProductID); err != nil {
+		return nil, err
+	}
 	return s.repo.Update(ctx, id, req)
 }
 

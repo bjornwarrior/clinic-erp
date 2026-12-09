@@ -1,0 +1,518 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
+	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
+)
+
+var (
+	ErrNotFound          = repository.ErrNotFound
+	ErrDuplicate         = repository.ErrDuplicate
+	ErrInsufficientStock = repository.ErrInsufficientStock
+	ErrInvalidRequest    = errors.New("permintaan inventory tidak valid")
+)
+
+type Service struct {
+	repo *repository.Repository
+}
+
+func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+
+type PageResult[T any] struct {
+	Items []T   `json:"items"`
+	Total int64 `json:"total"`
+	Page  int   `json:"page"`
+	Limit int   `json:"limit"`
+}
+
+func normalizePage(page, limit int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 || limit > 200 {
+		limit = 20
+	}
+	return page, limit
+}
+
+func (s *Service) ListStocks(ctx context.Context, f domain.StockFilter, outletScope *int) (*PageResult[domain.StockRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, err := s.repo.ListStocks(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.StockRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+}
+
+func (s *Service) ListBatches(ctx context.Context, f domain.BatchFilter, outletScope *int) (*PageResult[domain.BatchRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, err := s.repo.ListBatches(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.BatchRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+}
+
+func (s *Service) ListMovements(ctx context.Context, f domain.MovementFilter, outletScope *int) (*PageResult[domain.MovementRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, err := s.repo.ListMovements(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.MovementRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+}
+
+func (s *Service) ListAuditLogs(ctx context.Context, f domain.AuditFilter, outletScope *int) (*PageResult[domain.AuditRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, err := s.repo.ListAuditLogs(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.AuditRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+}
+
+func (s *Service) Options(ctx context.Context) (*domain.Options, error) { return s.repo.Options(ctx) }
+
+func normalizeItemRefs(itemType string, productID, ingredientID **int) (string, error) {
+	t := strings.ToUpper(strings.TrimSpace(itemType))
+	if t == "" {
+		if *productID != nil {
+			t = "PRODUCT"
+		} else {
+			t = "INGREDIENT"
+		}
+	}
+	switch t {
+	case "PRODUCT":
+		if *productID == nil {
+			return "", fmt.Errorf("%w: produk wajib dipilih", ErrInvalidRequest)
+		}
+		*ingredientID = nil
+	case "INGREDIENT":
+		if *ingredientID == nil {
+			return "", fmt.Errorf("%w: bahan baku wajib dipilih", ErrInvalidRequest)
+		}
+		*productID = nil
+	default:
+		return "", fmt.Errorf("%w: tipe item harus PRODUK atau BAHAN", ErrInvalidRequest)
+	}
+	return t, nil
+}
+
+func resolveOutlet(requested *int, scope *int) (int, error) {
+	if requested != nil && *requested > 0 {
+		return *requested, nil
+	}
+	if scope != nil && *scope > 0 {
+		return *scope, nil
+	}
+	return 0, fmt.Errorf("%w: cabang wajib dipilih", ErrInvalidRequest)
+}
+
+func strPtr(s string) *string { return &s }
+
+func trimmedPtr(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*s)
+	if t == "" {
+		return nil
+	}
+	return &t
+}
+
+func defaultLocation(loc *string) string {
+	if loc != nil && strings.TrimSpace(*loc) != "" {
+		return strings.ToUpper(strings.TrimSpace(*loc))
+	}
+	return "MAIN"
+}
+
+func movementNumber(prefix string) string {
+	return fmt.Sprintf("%s-%s-%06d", prefix, time.Now().Format("20060102"), time.Now().UnixNano()%1000000)
+}
+
+func deltaSourceType(movementType string) string {
+	switch movementType {
+	case "PURCHASE_RECEIPT":
+		return "PURCHASE"
+	case "RETURN_IN":
+		return "RETURN"
+	case "TRANSFER_IN":
+		return "TRANSFER_IN"
+	case "TRANSFER_OUT":
+		return "TRANSFER_OUT"
+	case "SALE":
+		return "SALE"
+	case "WASTE":
+		return "WASTE"
+	case "RECIPE_DEDUCT":
+		return "RECIPE_DEDUCT"
+	case "BOM_DEDUCT":
+		return "BOM_DEDUCT"
+	case "OPNAME":
+		return "OPNAME"
+	default:
+		return "ADJUSTMENT"
+	}
+}
+
+func validMovementType(movementType, direction string) bool {
+	inbound := map[string]bool{
+		"PURCHASE_RECEIPT": true, "TRANSFER_IN": true, "RETURN_IN": true,
+		"ADJUSTMENT": true, "OPNAME": true,
+	}
+	outbound := map[string]bool{
+		"TRANSFER_OUT": true, "SALE": true, "WASTE": true,
+		"RECIPE_DEDUCT": true, "BOM_DEDUCT": true, "ADJUSTMENT": true, "OPNAME": true,
+	}
+	if direction == "IN" {
+		return inbound[movementType]
+	}
+	return outbound[movementType]
+}
+
+// OpeningBalance records the first batch and stock balance for an item at an outlet.
+func (s *Service) OpeningBalance(ctx context.Context, req domain.OpeningBalanceRequest, actorID string, outletScope *int) (*domain.MovementRow, error) {
+	outletID, err := resolveOutlet(req.OutletID, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	itemType, err := normalizeItemRefs(req.ItemType, &req.ProductID, &req.IngredientID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Quantity <= 0 {
+		return nil, fmt.Errorf("%w: kuantitas saldo awal harus lebih dari 0", ErrInvalidRequest)
+	}
+	location := defaultLocation(req.LocationCode)
+	batchNumber := "OB-SALDO-AWAL"
+	if req.BatchNumber != nil && strings.TrimSpace(*req.BatchNumber) != "" {
+		batchNumber = strings.ToUpper(strings.TrimSpace(*req.BatchNumber))
+	}
+
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.repo.ItemExists(ctx, tx, itemType, req.ProductID, req.IngredientID); err != nil {
+		return nil, err
+	}
+	if err := s.repo.EnsureStockRow(ctx, tx, itemType, req.ProductID, req.IngredientID, outletID, location, req.ReorderPoint); err != nil {
+		return nil, err
+	}
+	batchID, err := s.repo.UpsertBatch(ctx, tx, itemType, req.ProductID, req.IngredientID, batchNumber, req.SupplierID, req.ManufacturedDate, req.ExpiryDate, req.Quantity)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.AddBatchStock(ctx, tx, batchID, outletID, req.Quantity); err != nil {
+		return nil, err
+	}
+	if err := s.repo.AddStock(ctx, tx, itemType, req.ProductID, req.IngredientID, outletID, location, req.Quantity); err != nil {
+		return nil, err
+	}
+
+	movementID, err := s.repo.InsertMovement(ctx, tx, movementNumber("OB"), nil, outletID, "ADJUSTMENT",
+		strPtr("OPENING_BALANCE"), nil, trimmedPtr(req.Reason), actorID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.InsertMovementDetail(ctx, tx, movementID, itemType, req.ProductID, req.IngredientID, req.Quantity, req.UnitCost, &batchID); err != nil {
+		return nil, err
+	}
+	if err := s.repo.InsertDelta(ctx, tx, movementID, itemType, req.ProductID, req.IngredientID, outletID, req.Quantity, "ADJUSTMENT", &batchID); err != nil {
+		return nil, err
+	}
+	newValues := map[string]any{
+		"batch_number":  batchNumber,
+		"quantity":      req.Quantity,
+		"expiry_date":   req.ExpiryDate,
+		"location":      location,
+		"movement_type": "SALDO_AWAL",
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", batchID, "CREATED", &outletID, actorID, trimmedPtr(req.Reason), nil, newValues); err != nil {
+		return nil, err
+	}
+
+	result, err := s.repo.GetMovement(ctx, tx, movementID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit saldo awal: %w", err)
+	}
+	return result, nil
+}
+
+// CreateManualMovement posts a manual stock-in or stock-out mutation. Stock-out
+// deductions always follow FEFO unless a specific batch is requested.
+func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMovementRequest, idempotencyKey string, actorID string, outletScope *int) (*domain.MovementRow, error) {
+	outletID, err := resolveOutlet(req.OutletID, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	req.MovementType = strings.ToUpper(strings.TrimSpace(req.MovementType))
+	req.Direction = strings.ToUpper(strings.TrimSpace(req.Direction))
+	if !validMovementType(req.MovementType, req.Direction) {
+		return nil, fmt.Errorf("%w: kombinasi jenis mutasi dan arah tidak valid", ErrInvalidRequest)
+	}
+	if len(req.Items) == 0 {
+		return nil, fmt.Errorf("%w: minimal satu item mutasi", ErrInvalidRequest)
+	}
+	if idempotencyKey != "" {
+		if existing, err := s.repo.FindMovementByIdempotencyKey(ctx, nil, idempotencyKey); err == nil {
+			return s.repo.GetMovement(ctx, nil, existing)
+		} else if !errors.Is(err, repository.ErrNotFound) {
+			return nil, err
+		}
+	}
+
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var keyPtr *string
+	if idempotencyKey != "" {
+		keyPtr = &idempotencyKey
+	}
+	movementID, err := s.repo.InsertMovement(ctx, tx, movementNumber("MV"), keyPtr, outletID, req.MovementType,
+		strPtr("MANUAL"), trimmedPtr(req.ReferenceNumber), trimmedPtr(req.Notes), actorID)
+	if err != nil {
+		if errors.Is(err, repository.ErrDuplicate) && idempotencyKey != "" {
+			_ = tx.Rollback(ctx)
+			if existing, findErr := s.repo.FindMovementByIdempotencyKey(ctx, nil, idempotencyKey); findErr == nil {
+				return s.repo.GetMovement(ctx, nil, existing)
+			}
+		}
+		return nil, err
+	}
+
+	auditItems := make([]map[string]any, 0, len(req.Items))
+	for _, raw := range req.Items {
+		item := raw
+		itemType, err := normalizeItemRefs(item.ItemType, &item.ProductID, &item.IngredientID)
+		if err != nil {
+			return nil, err
+		}
+		if item.Quantity <= 0 {
+			return nil, fmt.Errorf("%w: kuantitas item harus lebih dari 0", ErrInvalidRequest)
+		}
+		if err := s.repo.ItemExists(ctx, tx, itemType, item.ProductID, item.IngredientID); err != nil {
+			return nil, err
+		}
+		location := defaultLocation(item.LocationCode)
+		if err := s.repo.EnsureStockRow(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location, nil); err != nil {
+			return nil, err
+		}
+
+		if req.Direction == "IN" {
+			batchNumber := strings.ToUpper(strings.TrimSpace(valueOr(item.BatchNumber, movementNumber("BTH"))))
+			batchID, err := s.repo.UpsertBatch(ctx, tx, itemType, item.ProductID, item.IngredientID, batchNumber, item.SupplierID, item.ManufacturedDate, item.ExpiryDate, item.Quantity)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.repo.AddBatchStock(ctx, tx, batchID, outletID, item.Quantity); err != nil {
+				return nil, err
+			}
+			if err := s.repo.AddStock(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location, item.Quantity); err != nil {
+				return nil, err
+			}
+			if err := s.repo.InsertMovementDetail(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, item.Quantity, item.UnitCost, &batchID); err != nil {
+				return nil, err
+			}
+			if err := s.repo.InsertDelta(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, outletID, item.Quantity, deltaSourceType(req.MovementType), &batchID); err != nil {
+				return nil, err
+			}
+			auditItems = append(auditItems, map[string]any{
+				"item_type": itemType, "product_id": item.ProductID, "ingredient_id": item.IngredientID,
+				"quantity": item.Quantity, "batch_number": batchNumber, "direction": "IN",
+			})
+			continue
+		}
+
+		stockQty, err := s.repo.GetStockForUpdate(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location)
+		if err != nil {
+			return nil, err
+		}
+		if stockQty+1e-9 < item.Quantity {
+			return nil, fmt.Errorf("%w: stok %s hanya %.4f", ErrInsufficientStock, itemName(item), stockQty)
+		}
+
+		type allocation struct {
+			batchID  string
+			quantity float64
+		}
+		allocations := make([]allocation, 0)
+		remaining := item.Quantity
+		if item.BatchID != nil && strings.TrimSpace(*item.BatchID) != "" {
+			batchID := strings.TrimSpace(*item.BatchID)
+			available, err := s.repo.LockBatchStock(ctx, tx, batchID, outletID)
+			if err != nil {
+				return nil, err
+			}
+			if available+1e-9 < remaining {
+				return nil, fmt.Errorf("%w: batch terpilih hanya tersedia %.4f", ErrInsufficientStock, available)
+			}
+			allocations = append(allocations, allocation{batchID: batchID, quantity: remaining})
+			remaining = 0
+		} else {
+			lots, err := s.repo.LockFEFOLots(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location)
+			if err != nil {
+				return nil, err
+			}
+			for _, lot := range lots {
+				if remaining <= 1e-9 {
+					break
+				}
+				take := lot.Quantity
+				if take > remaining {
+					take = remaining
+				}
+				allocations = append(allocations, allocation{batchID: lot.BatchID, quantity: take})
+				remaining -= take
+			}
+		}
+		if remaining > 1e-9 {
+			return nil, fmt.Errorf("%w: kekurangan %.4f untuk %s", ErrInsufficientStock, remaining, itemName(item))
+		}
+
+		if err := s.repo.AddStock(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location, -item.Quantity); err != nil {
+			return nil, err
+		}
+		for _, a := range allocations {
+			if err := s.repo.AddBatchStock(ctx, tx, a.batchID, outletID, -a.quantity); err != nil {
+				return nil, fmt.Errorf("%w (batch %s, qty %.4f, lots %+v)", err, a.batchID, a.quantity, allocations)
+			}
+			if err := s.repo.InsertMovementDetail(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, a.quantity, item.UnitCost, &a.batchID); err != nil {
+				return nil, err
+			}
+			batchID := a.batchID
+			if err := s.repo.InsertDelta(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, outletID, -a.quantity, deltaSourceType(req.MovementType), &batchID); err != nil {
+				return nil, err
+			}
+		}
+		auditItems = append(auditItems, map[string]any{
+			"item_type": itemType, "product_id": item.ProductID, "ingredient_id": item.IngredientID,
+			"quantity": item.Quantity, "direction": "OUT", "fefo_allocations": len(allocations),
+		})
+	}
+
+	newValues := map[string]any{
+		"movement_type": req.MovementType,
+		"direction":     req.Direction,
+		"items":         auditItems,
+		"reference":     req.ReferenceNumber,
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "STOCK_MOVEMENT", movementID, "POSTED", &outletID, actorID, trimmedPtr(req.Reason), nil, newValues); err != nil {
+		return nil, err
+	}
+
+	result, err := s.repo.GetMovement(ctx, tx, movementID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit mutasi stok: %w", err)
+	}
+	return result, nil
+}
+
+// PreviewFEFO returns the batch allocation plan without mutating stock.
+func (s *Service) PreviewFEFO(ctx context.Context, req domain.FEFORequest, outletScope *int) (*domain.FEFOResult, error) {
+	outletID, err := resolveOutlet(req.OutletID, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	itemType, err := normalizeItemRefs(req.ItemType, &req.ProductID, &req.IngredientID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Quantity <= 0 {
+		return nil, fmt.Errorf("%w: kuantitas harus lebih dari 0", ErrInvalidRequest)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.repo.ItemExists(ctx, tx, itemType, req.ProductID, req.IngredientID); err != nil {
+		return nil, err
+	}
+	lots, err := s.repo.LockFEFOLots(ctx, tx, itemType, req.ProductID, req.IngredientID, outletID, "MAIN")
+	if err != nil {
+		return nil, err
+	}
+	result := &domain.FEFOResult{Requested: req.Quantity, Allocations: []domain.FEFOAllocation{}}
+	remaining := req.Quantity
+	for _, lot := range lots {
+		if remaining <= 1e-9 {
+			break
+		}
+		take := lot.Quantity
+		if take > remaining {
+			take = remaining
+		}
+		result.Allocations = append(result.Allocations, domain.FEFOAllocation{
+			BatchID: lot.BatchID, BatchNumber: lot.BatchNumber, ExpiryDate: lot.ExpiryDate,
+			Quantity: take, Remaining: lot.Quantity - take,
+		})
+		result.Allocated += take
+		remaining -= take
+	}
+	if remaining > 1e-9 {
+		result.Shortage = remaining
+	}
+	return result, nil
+}
+
+// SetBatchQuarantine activates or quarantines a batch.
+func (s *Service) SetBatchQuarantine(ctx context.Context, batchID string, active bool, reason *string, actorID string) error {
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	batch, err := s.repo.GetBatch(ctx, tx, batchID)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.SetBatchActive(ctx, tx, batchID, active); err != nil {
+		return err
+	}
+	action := "UPDATED"
+	oldValues := map[string]any{"is_active": batch.IsActive}
+	newValues := map[string]any{"is_active": active, "batch_number": batch.BatchNumber}
+	if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", batchID, action, nil, actorID, trimmedPtr(reason), oldValues, newValues); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func valueOr(v *string, fallback string) string {
+	if v != nil && strings.TrimSpace(*v) != "" {
+		return *v
+	}
+	return fallback
+}
+
+func itemName(item domain.ManualMovementItem) string {
+	if item.ProductID != nil {
+		return fmt.Sprintf("produk #%d", *item.ProductID)
+	}
+	if item.IngredientID != nil {
+		return fmt.Sprintf("bahan #%d", *item.IngredientID)
+	}
+	return "item"
+}

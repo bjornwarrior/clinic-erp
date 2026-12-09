@@ -18,6 +18,8 @@ type Product struct {
 	IsTrackedSerial      bool      `json:"is_tracked_serial"`
 	IsTrackedBatch       bool      `json:"is_tracked_batch"`
 	IsRecipe             bool      `json:"is_recipe"`
+	IsSellable           bool      `json:"is_sellable"`
+	RecipeVersion        int       `json:"recipe_version"`
 	RequiresPrescription bool      `json:"requires_prescription"`
 	IsPreorder           bool      `json:"is_preorder"`
 	PreorderLeadTimeDays *int      `json:"preorder_lead_time_days"`
@@ -45,6 +47,7 @@ type CreateProductRequest struct {
 	IsTrackedSerial      bool    `json:"is_tracked_serial" validate:"omitempty"`
 	IsTrackedBatch       bool    `json:"is_tracked_batch" validate:"omitempty"`
 	IsRecipe             bool    `json:"is_recipe" validate:"omitempty"`
+	IsSellable           *bool   `json:"is_sellable" validate:"omitempty"`
 	RequiresPrescription bool    `json:"requires_prescription" validate:"omitempty"`
 	IsPreorder           bool    `json:"is_preorder" validate:"omitempty"`
 	PreorderLeadTimeDays *int    `json:"preorder_lead_time_days" validate:"omitempty"`
@@ -64,6 +67,7 @@ type UpdateProductRequest struct {
 	IsTrackedSerial      bool    `json:"is_tracked_serial" validate:"omitempty"`
 	IsTrackedBatch       bool    `json:"is_tracked_batch" validate:"omitempty"`
 	IsRecipe             bool    `json:"is_recipe" validate:"omitempty"`
+	IsSellable           *bool   `json:"is_sellable" validate:"omitempty"`
 	RequiresPrescription bool    `json:"requires_prescription" validate:"omitempty"`
 	IsPreorder           bool    `json:"is_preorder" validate:"omitempty"`
 	PreorderLeadTimeDays *int    `json:"preorder_lead_time_days" validate:"omitempty"`
@@ -83,6 +87,8 @@ type ListProductFilter struct {
 	IsTrackedSerial      *bool  `query:"is_tracked_serial"`
 	IsTrackedBatch       *bool  `query:"is_tracked_batch"`
 	IsRecipe             *bool  `query:"is_recipe"`
+	IsSellable           *bool  `query:"is_sellable"`
+	ProductType          string `query:"product_type"`
 	RequiresPrescription *bool  `query:"requires_prescription"`
 	IsPreorder           *bool  `query:"is_preorder"`
 	IsActive             *bool  `query:"is_active"`

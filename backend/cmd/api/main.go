@@ -16,6 +16,7 @@ import (
 	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	inventoryhandler "github.com/username/project-erp/backend/internal/modules/inventory/handler"
 	"github.com/username/project-erp/backend/internal/modules/logs"
 	"github.com/username/project-erp/backend/internal/modules/master"
 	"github.com/username/project-erp/backend/internal/platform/database"
@@ -119,6 +120,7 @@ func main() {
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
+	inventoryhandler.RegisterRoutes(v1, dbPool, iamService)
 
 	// Static files for HR & Attendance uploads (avatars, clock photos, attachments). Served read-only
 	// on both /uploads and /api/v1/uploads so Vite/nginx proxies and direct API URLs both work.

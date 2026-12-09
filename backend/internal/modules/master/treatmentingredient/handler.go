@@ -73,6 +73,9 @@ func (h *Handler) Create(c echo.Context) error {
 		if errors.Is(err, ErrDuplicate) {
 			return response.JSON(c, http.StatusConflict, err.Error(), nil)
 		}
+		if errors.Is(err, ErrInvalidItem) {
+			return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+		}
 		return response.JSON(c, http.StatusInternalServerError, "gagal membuat data treatment ingredient", nil)
 	}
 
@@ -147,6 +150,9 @@ func (h *Handler) Update(c echo.Context) error {
 		}
 		if errors.Is(err, ErrDuplicate) {
 			return response.JSON(c, http.StatusConflict, err.Error(), nil)
+		}
+		if errors.Is(err, ErrInvalidItem) {
+			return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
 		}
 		return response.JSON(c, http.StatusInternalServerError, "gagal memperbarui treatment ingredient", nil)
 	}

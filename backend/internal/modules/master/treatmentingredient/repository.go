@@ -20,10 +20,11 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t."treatment_id", t."ingredient_id", t."unit_id", t."standard_quantity", t."is_mandatory", t."is_billable_extra", t."notes", t."change_reason", t."updated_by_user_id", t."is_active", t."created_at", t."updated_at", fk_treatment_id."code" AS "treatment_code", fk_treatment_id."name" AS "treatment_name", fk_ingredient_id."code" AS "ingredient_code", fk_ingredient_id."name" AS "ingredient_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name", fk_updated_by_user_id."full_name" AS "updated_by_user_name"`
+	selectColumnsSQL = `t."id", t."treatment_id", t."item_type", t."ingredient_id", t."product_id", t."unit_id", t."standard_quantity", t."is_mandatory", t."is_billable_extra", t."notes", t."change_reason", t."updated_by_user_id", t."is_active", t."created_at", t."updated_at", fk_treatment_id."code" AS "treatment_code", fk_treatment_id."name" AS "treatment_name", fk_ingredient_id."code" AS "ingredient_code", fk_ingredient_id."name" AS "ingredient_name", fk_product_id."sku" AS "product_code", fk_product_id."name" AS "product_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name", fk_updated_by_user_id."full_name" AS "updated_by_user_name"`
 	fromClauseSQL    = `"master"."treatment_ingredients" t
 LEFT JOIN "master"."treatments" fk_treatment_id ON t."treatment_id" = fk_treatment_id.id
 LEFT JOIN "master"."ingredients" fk_ingredient_id ON t."ingredient_id" = fk_ingredient_id.id
+LEFT JOIN "master"."products" fk_product_id ON t."product_id" = fk_product_id.id
 LEFT JOIN "master"."units" fk_unit_id ON t."unit_id" = fk_unit_id.id
 LEFT JOIN "iam"."users" fk_updated_by_user_id ON t."updated_by_user_id" = fk_updated_by_user_id.id`
 )
@@ -38,14 +39,16 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
 	query := `
-		INSERT INTO master.treatment_ingredients ("treatment_id", "ingredient_id", "unit_id", "standard_quantity", "is_mandatory", "is_billable_extra", "notes", "change_reason", "is_active", "updated_by_user_id")
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		INSERT INTO master.treatment_ingredients ("treatment_id", "item_type", "ingredient_id", "product_id", "unit_id", "standard_quantity", "is_mandatory", "is_billable_extra", "notes", "change_reason", "is_active", "updated_by_user_id")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id`
 
 	var id int
 	err := r.db.QueryRow(ctx, query,
 		req.TreatmentID,
+		req.ItemType,
 		req.IngredientID,
+		req.ProductID,
 		req.UnitID,
 		req.StandardQuantity,
 		req.IsMandatory,
@@ -71,7 +74,9 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*TreatmentIngredient,
 	err := r.db.QueryRow(ctx, query, id).Scan(
 		&item.ID,
 		&item.TreatmentID,
+		&item.ItemType,
 		&item.IngredientID,
+		&item.ProductID,
 		&item.UnitID,
 		&item.StandardQuantity,
 		&item.IsMandatory,
@@ -86,6 +91,8 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*TreatmentIngredient,
 		&item.TreatmentName,
 		&item.IngredientCode,
 		&item.IngredientName,
+		&item.ProductCode,
+		&item.ProductName,
 		&item.UnitCode,
 		&item.UnitName,
 		&item.UpdatedByUserName,
@@ -113,6 +120,8 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 			`fk_treatment_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_ingredient_id."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_ingredient_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`fk_product_id."sku" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`fk_product_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_unit_id."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_unit_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_updated_by_user_id."full_name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
@@ -129,6 +138,16 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 	if filter.IngredientID != nil {
 		conditions = append(conditions, `t.ingredient_id = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.IngredientID)
+		argIdx++
+	}
+	if strings.TrimSpace(filter.ItemType) != "" {
+		conditions = append(conditions, `t.item_type = $`+strconv.Itoa(argIdx))
+		args = append(args, strings.TrimSpace(filter.ItemType))
+		argIdx++
+	}
+	if filter.ProductID != nil {
+		conditions = append(conditions, `t.product_id = $`+strconv.Itoa(argIdx))
+		args = append(args, *filter.ProductID)
 		argIdx++
 	}
 	if filter.UnitID != nil {
@@ -163,7 +182,9 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 	allowedSort := map[string]string{
 		"id":                   `t."id"`,
 		"treatment_id":         `t."treatment_id"`,
+		"item_type":            `t."item_type"`,
 		"ingredient_id":        `t."ingredient_id"`,
+		"product_id":           `t."product_id"`,
 		"unit_id":              `t."unit_id"`,
 		"standard_quantity":    `t."standard_quantity"`,
 		"is_mandatory":         `t."is_mandatory"`,
@@ -178,6 +199,8 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 		"treatment_name":       `fk_treatment_id."name"`,
 		"ingredient_code":      `fk_ingredient_id."code"`,
 		"ingredient_name":      `fk_ingredient_id."name"`,
+		"product_code":         `fk_product_id."sku"`,
+		"product_name":         `fk_product_id."name"`,
 		"unit_code":            `fk_unit_id."code"`,
 		"unit_name":            `fk_unit_id."name"`,
 		"updated_by_user_name": `fk_updated_by_user_id."full_name"`,
@@ -203,7 +226,9 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 		if err := rows.Scan(
 			&item.ID,
 			&item.TreatmentID,
+			&item.ItemType,
 			&item.IngredientID,
+			&item.ProductID,
 			&item.UnitID,
 			&item.StandardQuantity,
 			&item.IsMandatory,
@@ -218,6 +243,8 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 			&item.TreatmentName,
 			&item.IngredientCode,
 			&item.IngredientName,
+			&item.ProductCode,
+			&item.ProductName,
 			&item.UnitCode,
 			&item.UnitName,
 			&item.UpdatedByUserName,
@@ -233,12 +260,14 @@ func (r *Repository) List(ctx context.Context, filter ListTreatmentIngredientFil
 func (r *Repository) Update(ctx context.Context, id int, req UpdateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
 	query := `
 		UPDATE master.treatment_ingredients
-		SET "treatment_id" = $1, "ingredient_id" = $2, "unit_id" = $3, "standard_quantity" = $4, "is_mandatory" = $5, "is_billable_extra" = $6, "notes" = $7, "change_reason" = $8, "is_active" = $9, "updated_by_user_id" = $10, updated_at = NOW()
-		WHERE id = $11`
+		SET "treatment_id" = $1, "item_type" = $2, "ingredient_id" = $3, "product_id" = $4, "unit_id" = $5, "standard_quantity" = $6, "is_mandatory" = $7, "is_billable_extra" = $8, "notes" = $9, "change_reason" = $10, "is_active" = $11, "updated_by_user_id" = $12, updated_at = NOW()
+		WHERE id = $13`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.TreatmentID,
+		req.ItemType,
 		req.IngredientID,
+		req.ProductID,
 		req.UnitID,
 		req.StandardQuantity,
 		req.IsMandatory,

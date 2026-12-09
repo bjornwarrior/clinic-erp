@@ -3,6 +3,7 @@ package product
 
 import (
 	"errors"
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/shared/response"
@@ -48,6 +49,9 @@ func (h *Handler) RegisterRoutes(v1 *echo.Group, mw *iam.Middleware) {
 	g.POST("", h.Create, mw.RequirePermission("master:product:create"))
 	g.GET("", h.List, mw.RequirePermission("master:product:read"))
 	g.GET("/:id", h.GetByID, mw.RequirePermission("master:product:read"))
+	g.GET("/:id/recipe", h.GetRecipe, mw.RequirePermission("master:product:read"))
+	g.PUT("/:id/recipe", h.SaveRecipe, mw.RequirePermission("master:product:update"))
+	g.GET("/:id/recipe/history", h.RecipeHistory, mw.RequirePermission("master:product:read"))
 	g.PUT("/:id", h.Update, mw.RequirePermission("master:product:update"))
 	g.DELETE("/:id", h.Delete, mw.RequirePermission("master:product:delete"))
 }
@@ -155,6 +159,66 @@ func (h *Handler) Delete(c echo.Context) error {
 	}
 
 	return response.JSON(c, http.StatusOK, "product berhasil dihapus", nil)
+}
+
+func (h *Handler) GetRecipe(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	res, err := h.service.GetRecipe(c.Request().Context(), id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
+		}
+		return response.JSON(c, http.StatusInternalServerError, "gagal memuat formula racikan", nil)
+	}
+	return response.JSON(c, http.StatusOK, "formula racikan", res)
+}
+
+func (h *Handler) SaveRecipe(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	var req SaveRecipeRequest
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format payload tidak valid", nil)
+	}
+	if err := c.Validate(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+
+	var actorID *uuid.UUID
+	if auth, ok := iam.GetAuthContext(c); ok && auth != nil {
+		if parsed, err := uuid.Parse(auth.UserID); err == nil {
+			actorID = &parsed
+		}
+	}
+
+	res, err := h.service.SaveRecipe(c.Request().Context(), id, req, actorID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
+		}
+		if errors.Is(err, ErrDuplicate) {
+			return response.JSON(c, http.StatusConflict, err.Error(), nil)
+		}
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	return response.JSON(c, http.StatusOK, "formula racikan berhasil disimpan", res)
+}
+
+func (h *Handler) RecipeHistory(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	res, err := h.service.ListRecipeHistory(c.Request().Context(), id)
+	if err != nil {
+		return response.JSON(c, http.StatusInternalServerError, "gagal memuat riwayat formula", nil)
+	}
+	return response.JSON(c, http.StatusOK, "riwayat formula racikan", res)
 }
 
 func parseID(raw string) (int, error) {

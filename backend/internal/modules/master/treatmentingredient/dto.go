@@ -9,7 +9,9 @@ import (
 type TreatmentIngredient struct {
 	ID                int        `json:"id"`
 	TreatmentID       int        `json:"treatment_id"`
-	IngredientID      int        `json:"ingredient_id"`
+	ItemType          string     `json:"item_type"`
+	IngredientID      *int       `json:"ingredient_id"`
+	ProductID         *int       `json:"product_id"`
 	UnitID            int        `json:"unit_id"`
 	StandardQuantity  float64    `json:"standard_quantity"`
 	IsMandatory       bool       `json:"is_mandatory"`
@@ -24,6 +26,8 @@ type TreatmentIngredient struct {
 	TreatmentName     *string    `json:"treatment_name,omitempty"`
 	IngredientCode    *string    `json:"ingredient_code,omitempty"`
 	IngredientName    *string    `json:"ingredient_name,omitempty"`
+	ProductCode       *string    `json:"product_code,omitempty"`
+	ProductName       *string    `json:"product_name,omitempty"`
 	UnitCode          *string    `json:"unit_code,omitempty"`
 	UnitName          *string    `json:"unit_name,omitempty"`
 	UpdatedByUserName *string    `json:"updated_by_user_name,omitempty"`
@@ -31,7 +35,9 @@ type TreatmentIngredient struct {
 
 type CreateTreatmentIngredientRequest struct {
 	TreatmentID      int        `json:"treatment_id" validate:"required,gt=0"`
-	IngredientID     int        `json:"ingredient_id" validate:"required,gt=0"`
+	ItemType         string     `json:"item_type" validate:"omitempty,oneof=INGREDIENT PRODUCT"`
+	IngredientID     *int       `json:"ingredient_id" validate:"omitempty,gt=0"`
+	ProductID        *int       `json:"product_id" validate:"omitempty,gt=0"`
 	UnitID           int        `json:"unit_id" validate:"required,gt=0"`
 	StandardQuantity float64    `json:"standard_quantity" validate:"required"`
 	IsMandatory      bool       `json:"is_mandatory" validate:"omitempty"`
@@ -44,7 +50,9 @@ type CreateTreatmentIngredientRequest struct {
 
 type UpdateTreatmentIngredientRequest struct {
 	TreatmentID      int        `json:"treatment_id" validate:"required,gt=0"`
-	IngredientID     int        `json:"ingredient_id" validate:"required,gt=0"`
+	ItemType         string     `json:"item_type" validate:"omitempty,oneof=INGREDIENT PRODUCT"`
+	IngredientID     *int       `json:"ingredient_id" validate:"omitempty,gt=0"`
+	ProductID        *int       `json:"product_id" validate:"omitempty,gt=0"`
 	UnitID           int        `json:"unit_id" validate:"required,gt=0"`
 	StandardQuantity float64    `json:"standard_quantity" validate:"required"`
 	IsMandatory      bool       `json:"is_mandatory" validate:"omitempty"`
@@ -62,7 +70,9 @@ type ListTreatmentIngredientFilter struct {
 	SortBy          string `query:"sort_by"`
 	SortOrder       string `query:"sort_order"`
 	TreatmentID     *int   `query:"treatment_id"`
+	ItemType        string `query:"item_type"`
 	IngredientID    *int   `query:"ingredient_id"`
+	ProductID       *int   `query:"product_id"`
 	UnitID          *int   `query:"unit_id"`
 	IsMandatory     *bool  `query:"is_mandatory"`
 	IsBillableExtra *bool  `query:"is_billable_extra"`
