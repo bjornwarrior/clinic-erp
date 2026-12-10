@@ -2,7 +2,7 @@
 
 Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real Available-to-Promise (ATP)** dan mesin reservasi, **transfer antar-cabang** lengkap dengan status *in-transit* dan barang rusak, **stock opname** + berita acara penyesuaian, **valuasi FIFO / Moving Average** dengan **landed cost**, **nomor seri & garansi**, serta **idempotent offline delta sync**.
 
-> **Status:** Sprint 3.2 **SELESAI ✅** — seluruh gate `go build`, `go vet`, `go test`, `npm run -s build`, dan **17 skenario Playwright** lulus. Referensi requirement: `docs/prd/012_prd_sprint_3_2_transfer_antar_cabang_stock_opname_valuasi_hpp_reservasi_stok.md`.
+> **Status:** Sprint 3.2 **SELESAI ✅** dan telah disempurnakan (filter/KPI/sort server-side, ongkos kirim transfer → landed cost otomatis, landed cost per batch) — seluruh gate `go build`, `go vet`, `go test`, `npm run -s build`, dan **17 skenario Playwright** lulus. Referensi requirement: `docs/prd/012_prd_sprint_3_2_transfer_antar_cabang_stock_opname_valuasi_hpp_reservasi_stok.md`.
 
 ---
 
@@ -10,16 +10,16 @@ Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real
 
 | Lapisan | Lokasi | Status |
 | --- | --- | --- |
-| Migrasi | `backend/migrations/20261210130000_sprint_3_2_inventory_ops.{up,down}.sql` | Selesai |
+| Migrasi awal | `backend/migrations/20261210130000_sprint_3_2_inventory_ops.{up,down}.sql` | Selesai |
+| Migrasi penyempurnaan | `backend/migrations/20261210140000_sprint_3_2_1_transfer_shipping_cost.{up,down}.sql` | Selesai |
 | Seed idempoten | `backend/seeds/inventory_sprint_3_2_seed.sql` | Selesai |
-| Domain DTO | `backend/internal/modules/inventory/domain/sprint32.go` | Selesai |
-| Repository | `backend/internal/modules/inventory/repository/sprint32_repository.go`, `sprint32_extra_repository.go` | Selesai |
-| Service reservasi & transfer | `backend/internal/modules/inventory/service/sprint32_service.go` | Selesai |
-| Service opname, valuasi, serial, sync | `backend/internal/modules/inventory/service/sprint32_ops_service.go` | Selesai |
-| Handler & route | `backend/internal/modules/inventory/handler/sprint32_handler.go`, `routes.go` | Selesai |
+| Domain DTO | `backend/internal/modules/inventory/domain/{transfer,opname,valuation,reservation,serial_number,delta_sync}.go` | Selesai |
+| Repository | `backend/internal/modules/inventory/repository/{transfer,opname,valuation,reservation,serial_number,delta_sync}_repository.go` | Selesai |
+| Service | `backend/internal/modules/inventory/service/{transfer,opname,valuation,reservation,serial_number,delta_sync}_service.go` | Selesai |
+| Handler & route | `backend/internal/modules/inventory/handler/{transfer,opname,valuation,reservation,serial_number,delta_sync}_handler.go`, `routes.go` | Selesai |
 | Background worker | `backend/cmd/api/main.go` (ticker auto-release 5 menit) | Selesai |
-| Integration test | `backend/internal/modules/inventory/service/sprint32_integration_test.go` | Selesai |
-| Frontend tipe & API | `frontend/src/modules/inventory/{types.ts,api.ts,format.ts}` | Selesai |
+| Integration test | `backend/internal/modules/inventory/service/inventory_ops_integration_test.go` | Selesai |
+| Frontend tipe & API | `frontend/src/modules/inventory/{types.ts,api.ts,format.ts,SortableHeader.tsx}` | Selesai |
 | Frontend saldo stok (Real ATP) | `frontend/src/modules/inventory/InventoryStocksPage.tsx` | Selesai |
 | Frontend transfer | `frontend/src/modules/inventory/InventoryTransfersPage.tsx` | Selesai |
 | Frontend opname | `frontend/src/modules/inventory/InventoryOpnamePage.tsx` | Selesai |
@@ -125,8 +125,11 @@ Catatan:
 
 - **FEFO** dipilih di service (`expiry_date ASC NULLS LAST, created_at ASC`), bukan trigger database.
 - Batch & tanggal kedaluwarsa **diwarisi** ke cabang tujuan saat penerimaan; lapisan valuasi baru dibuat dengan `unit_cost` dari baris transfer.
+- **Ongkos kirim otomatis:** `shipping_cost` pada `stock_transfer_shipments` dibagi proporsional ke baris yang diterima (bobot `quantity_received × unit_cost`, fallback `quantity_received`), lalu ditambahkan ke `valuation_layers.unit_cost` cabang tujuan dan dicatat sebagai `cost_adjustments` (`FREIGHT`, `source_document_type = 'STOCK_TRANSFER'`).
+- Distribusi ongkos kirim idempoten: bila `cost_adjustments` untuk transfer tersebut sudah ada, penerimaan ulang tidak membebankan biaya lagi.
 - `WASTE` hanya bersifat informasi (tidak mengurangi saldo tujuan) — kerusakan sudah tidak pernah masuk stok.
 - Pembatalan (`cancel`) hanya diizinkan pada status `REQUESTED`/`APPROVED` dan melepas reservasi terkait.
+- Daftar transfer mendukung `outlet_id` (asal **atau** tujuan), `source_outlet_id`, `target_outlet_id`, `status`, `date_from`/`date_to` (`requested_at::date`), `search`, serta `sort_by`/`sort_dir` whitelist. Objek `summary` (`pending_approval`, `in_transit`, `completed_this_month`) memakai klausa `WHERE` yang sama dengan daftar.
 
 ---
 
@@ -144,14 +147,20 @@ stateDiagram-v2
 - `system_qty` dibekukan saat sesi dibuat sehingga selisih tidak terpengaruh mutasi setelahnya.
 - `variance_qty` & `variance_value` adalah **generated column**; UI menghitung pratinjau selisih Rupiah dari `physical_qty − system_qty` × `unit_cost`.
 - `POST /adjustments/:id/post` memerlukan permission `inventory:opname:approve` dan memperbarui `batch_stocks`, `product_stocks`, `valuation_layers`, `stock_movements`, serta audit **dalam satu `DBTX`**.
+- Daftar opname & penyesuaian mendukung `date_from`/`date_to` (`scheduled_date` dan `created_at::date`), `search`, serta `sort_by`/`sort_dir` whitelist.
+- Objek `summary` opname (`total_sessions`, `in_progress_count`, `difference_found_count`, `total_variance_value`) memakai filter yang sama dengan daftar.
+- Setiap baris opname/penyesuaian mengembalikan `unit_variance_summary`, `surplus_qty`, `deficit_qty`, dan `net_variance_qty`; selisih kuantitas **tidak boleh** dijumlahkan lintas satuan. Contoh tampilan: `+2 VIAL`, `-3 VIAL`, `0 (Sesuai)`, `+1 BOX, -4 VIAL`.
 
 ---
 
 ## 6. Valuasi FIFO / Moving Average & Landed Cost
 
 - Setiap mutasi masuk membuat `valuation_layers`; mutasi keluar mengonsumsi lapisan tertua (FIFO) secara atomik.
-- `GET /api/v1/inventory/valuation` mengembalikan **laporan** `{ items[], total, page, limit, total_value, total_sku, landed_cost_this_month }` sehingga KPI frontend dapat langsung menghitung nilai aset.
+- `GET /api/v1/inventory/valuation` mengembalikan **laporan** `{ items[], total, page, limit, total_value, total_sku, landed_cost_period_total, landed_cost_this_month, landed_period }`. `landed_period` menerima `1w`, `2w`, `1m` (default), `3m`, `6m`, `1y`, atau `custom` + `landed_from`/`landed_to`; `landed_cost_this_month` dipertahankan untuk kompatibilitas.
+- `GET /api/v1/inventory/cost-adjustments` mengembalikan objek `{ items, total, page, limit }` dan mendukung filter `outlet_id`, `adjustment_type`, `date_from`/`date_to` (`posted_at::date`), `search` (nama/kode item, nomor batch, atau catatan), serta `sort_by`/`sort_dir` whitelist (`posted_at`, `item_name`, `outlet_name`, `adjustment_type`, `amount`). Setiap baris menyertakan `batch_number` dan `source_document_type`.
 - `POST /api/v1/inventory/cost-adjustments` membebankan biaya tambahan (`FREIGHT`, `DUTY_IMPORT`, `HANDLING`, `LANDED_COST`, `OTHER`) proporsional ke seluruh lapisan item pada cabang terpilih, sehingga total nilai aset naik tepat sebesar nominal biaya.
+- Bila `batch_id` dikirim, service memvalidasi batch milik item **dan** memiliki lapisan aktif (`quantity_remaining > 0`) pada cabang tersebut, lalu hanya mendistribusikan biaya ke lapisan batch itu. Batch yang tidak valid ditolak dengan pesan Bahasa Indonesia yang jelas.
+- Label sumber dokumen di UI memakai kamus `SOURCE_DOCUMENT_LABELS`, termasuk `STOCK_TRANSFER → "Transfer Antar-Cabang"`.
 
 ---
 
@@ -201,9 +210,9 @@ stateDiagram-v2
 | Halaman | Fitur utama |
 | --- | --- |
 | `/inventory/stocks` | Kolom **Tersedia** menampilkan **Real ATP**, indikator klikable **`N VIAL Terkunci`** dan **`M VIAL Karantina/ED`**, modal **Kunci Stok Aktif** dengan tombol **Lepas Kunci** dan rincian dokumen sumber. |
-| `/inventory/transfers` | 3 KPI card (menunggu persetujuan, dalam pengiriman, selesai bulan ini), grid filter 12 kolom, modal pengajuan dengan `DebouncedItemSelect` + input multi-satuan, modal detail dengan aksi **Setujui**, **Input Kurir & Kirim**, **Verifikasi Penerimaan** (baik vs rusak), dan **Batalkan**. |
-| `/inventory/opname` | Tab **Sesi Stock Opname** & **Berita Acara Penyesuaian**, modal mulai sesi, kertas kerja hitung fisik dengan selisih kuantitas & Rupiah otomatis, tombol **Setujui & Finalisasi Opname** dan **Setujui & Posting Penyesuaian**. |
-| `/inventory/valuation` | KPI total nilai aset, total item tervaluasi, landed cost bulan ini; tabel valuasi dengan ekspansi lapisan FIFO/Moving Average; modal **Catat Landed Cost**; riwayat landed cost. |
+| `/inventory/transfers` | 3 KPI card yang mengikuti cabang aktif + filter (menunggu persetujuan, dalam pengiriman, selesai bulan ini), grid filter 12 kolom dengan rentang tanggal + **Reset Filter**, header sortable, modal pengajuan dengan `DebouncedItemSelect` + input multi-satuan, modal detail dengan **Ongkos Kirim** saat mengirim, serta aksi **Setujui**, **Input Kurir & Kirim**, **Verifikasi Penerimaan** (baik vs rusak), dan **Batalkan**. |
+| `/inventory/opname` | 4 KPI card (total sesi, sedang dihitung, ditemukan selisih, total selisih nilai), grid filter 12 kolom + rentang tanggal + **Reset Filter** pada kedua tab, kolom **Selisih Satuan** di samping **Selisih Nilai**, header sortable, kertas kerja hitung fisik, tombol **Setujui & Finalisasi Opname** dan **Setujui & Posting Penyesuaian**. |
+| `/inventory/valuation` | KPI total nilai aset, total item tervaluasi, dan **Landed Cost** dengan pemilih periode (`1w`–`1y`/kustom) yang membaca `landed_cost_period_total`; tabel valuasi dengan ekspansi lapisan FIFO/Moving Average; modal **Catat Landed Cost** dengan dropdown **Batch (Opsional)**; riwayat landed cost dengan filter 12 kolom, pencarian debounce, sorting, dan pagination. |
 | `/inventory/batches` | Tab baru **Nomor Seri & Garansi** untuk registrasi perangkat, pencarian, dan perubahan status/garansi. |
 
 Semua halaman mematuhi `DESIGN.md`: Bahasa Indonesia formal, tanpa `_`, tanpa UUID mentah, tanpa *raw JSON*, grid filter 12 kolom, dan format Rupiah/tanggal Indonesia.
@@ -227,21 +236,22 @@ cd frontend && npx playwright test e2e/inventory-module.spec.ts
 
 Hasil terakhir:
 
-- `go build` / `go vet` / `go test ./internal/modules/...` — **PASS** (termasuk `sprint32_integration_test.go`).
+- `go build` / `go vet` / `go test ./internal/modules/...` — **PASS** (termasuk `inventory_ops_integration_test.go`).
 - `npm run -s build` — **PASS** tanpa error TypeScript.
-- Playwright `inventory-module.spec.ts` — **17/17 PASS**, termasuk 5 skenario Sprint 3.2:
+- Playwright `inventory-module.spec.ts` — **17/17 PASS**, termasuk:
   1. Real ATP, indikator kunci, dan pelepasan kunci memulihkan ketersediaan.
-  2. Transfer end-to-end: pengajuan → setujui → kirim FEFO dengan kurir/resi → terima dengan barang rusak (`WASTE`).
-  3. Stock opname: selisih fisik → submit `DIFFERENCE_FOUND` → posting penyesuaian menurunkan saldo.
-  4. Valuasi: ekspansi lapisan FIFO & landed cost menaikkan nilai aset.
+  2. Transfer end-to-end: pengajuan → setujui → kirim FEFO dengan kurir/resi + **ongkos kirim** → terima dengan barang rusak (`WASTE`), lalu verifikasi landed cost otomatis (`Transfer Antar-Cabang`).
+  3. Stock opname: 4 KPI card, kolom **Selisih Satuan**, sorting server-side, selisih fisik → submit `DIFFERENCE_FOUND` → posting penyesuaian menurunkan saldo.
+  4. Valuasi: ekspansi lapisan FIFO, landed cost proporsional, dan **landed cost spesifik batch** yang hanya menaikkan lapisan batch terpilih.
   5. Nomor seri: registrasi perangkat lalu ubah status menjadi `SOLD`.
+- Grid filter 12 kolom + **Reset Filter** diverifikasi pada halaman stok, batch, mutasi, audit, transfer, opname, dan valuasi tanpa UUID mentah/underscore/error konsol.
 
 ---
 
 ## 11. Panduan Operasional Singkat
 
 1. **Mengunci stok manual (mis. pesanan tertunda):** buka **Saldo Stok**, cari item, klik indikator **Terkunci** untuk melihat dokumen pengunci, lalu **Lepas Kunci** bila sudah tidak diperlukan.
-2. **Mengirim stok ke cabang lain:** buka **Transfer Antar-Cabang** → **Buat Pengajuan Transfer** → pilih cabang asal/tujuan, tambahkan item (satuan dapat berbeda dari satuan dasar) → simpan. Manajer menyetujui, cabang asal mencatat kurir & resi, lalu cabang tujuan memverifikasi jumlah baik dan rusak.
-3. **Stock opname:** buka **Stock Opname** → **Mulai Sesi** (saldo sistem dibekukan) → isi hitung fisik pada kertas kerja → **Setujui & Finalisasi Opname**. Jika ada selisih, berita acara penyesuaian dibuat otomatis; buka tab **Berita Acara Penyesuaian** lalu **Setujui & Posting Penyesuaian**.
-4. **Mencatat landed cost:** buka **Valuasi & HPP** → **Catat Landed Cost** → pilih item & cabang, tentukan jenis biaya dan nominal → simpan. Nilai aset persediaan dan HPP per unit langsung menyesuaikan.
+2. **Mengirim stok ke cabang lain:** buka **Transfer Antar-Cabang** → **Buat Pengajuan Transfer** → pilih cabang asal/tujuan, tambahkan item (satuan dapat berbeda dari satuan dasar) → simpan. Manajer menyetujui, cabang asal mencatat kurir, resi, **ongkos kirim**, lalu cabang tujuan memverifikasi jumlah baik dan rusak. Ongkos kirim otomatis menjadi landed cost cabang tujuan saat penerimaan.
+3. **Stock opname:** buka **Stock Opname** → **Mulai Sesi** (saldo sistem dibekukan) → isi hitung fisik pada kertas kerja → **Setujui & Finalisasi Opname**. Jika ada selisih, berita acara penyesuaian dibuat otomatis; buka tab **Berita Acara Penyesuaian** lalu **Setujui & Posting Penyesuaian**. Kolom **Selisih Satuan** menampilkan surplus/defisit per satuan dasar.
+4. **Mencatat landed cost:** buka **Valuasi & HPP** → **Catat Landed Cost** → pilih item & cabang, tentukan jenis biaya dan nominal → simpan. Untuk membebankan biaya hanya ke satu lot, pilih **Batch (Opsional)**; biarkan kosong untuk distribusi proporsional ke semua batch aktif. Nilai aset persediaan dan HPP per unit langsung menyesuaikan.
 5. **Registrasi perangkat bergaransi:** buka **Batch & Kedaluwarsa** → tab **Nomor Seri & Garansi** → **Registrasi** → isi nomor seri dan masa garansi. Status dapat diubah menjadi **Terjual/Dikembalikan/Rusak**.

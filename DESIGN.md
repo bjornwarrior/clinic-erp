@@ -1172,6 +1172,7 @@ Langkah transformasi yang **wajib** diikuti:
 - **Grid filter 12 kolom proporsional.** Gunakan `grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end`; setiap kontrol dibungkus `Field` dengan `lg:col-span-2` s/d `lg:col-span-4`. Tombol **Reset Filter** diletakkan pada kolom terakhir dan tidak boleh menumpuk/overflow. Halaman transaksional wajib menyertakan **Dari Tanggal** dan **Sampai Tanggal**.
 - **Sorting tri-state di seluruh kolom.** Header tabel memakai tombol dengan siklus `ASC → DESC → default`, indikator `ArrowUp`/`ArrowDown`/`ArrowUpDown`, atribut `aria-sort`, dan selalu me-reset `page` ke 1. Nilai dikirim sebagai `sort_by` + `sort_dir`; backend memvalidasi lewat whitelist kolom.
 - **Pagination riwayat konsisten.** Setiap tabel riwayat menampilkan `Sebelumnya`, `Halaman X / Y`, `Berikutnya`, dan jumlah baris yang ditampilkan. Pagination KPI tidak boleh memakai angka global.
+- **Varians kuantitas per satuan & opsi batch.** Selisih opname/penyesuaian ditampilkan per satuan dasar (`+2 VIAL`, `-3 VIAL`, `0 (Sesuai)`, `+1 BOX, -4 VIAL`) dan tidak pernah dijumlahkan lintas satuan. Dialog biaya yang mendukung target batch wajib menyediakan dropdown **Batch (Opsional)** dengan opsi default `Semua batch aktif (dibagi proporsional)`; pilihan batch di-reset saat cabang/item berubah.
 
 ---
 

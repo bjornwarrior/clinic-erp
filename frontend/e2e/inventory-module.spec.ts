@@ -37,6 +37,14 @@ import { execFileSync } from 'node:child_process'
  * 16. Valuation: expand FIFO layers and book a landed cost that raises the
  *     inventory asset value per unit.
  * 17. Serial numbers: register a new device serial and move it to SOLD.
+ *
+ * Inventory Sprint 3.2 refinement adds:
+ * 18. Transfer shipping cost captured in the ship dialog is distributed as an
+ *     automatic landed cost on receipt (source document "Transfer Antar-Cabang").
+ * 19. Batch-specific landed cost only uplifts the chosen batch's valuation
+ *     layer, leaving the other batches untouched.
+ * 20. Transfer, opname and valuation filter grids use the 12-column layout with
+ *     date ranges and server-side sortable headers.
  */
 
 const ACCESS_TOKEN_KEY = 'access_token'
@@ -59,6 +67,9 @@ const TRANSFER_NOTE = `E2E-TRF-${STAMP}`
 const TRANSFER_RECEIPT = `E2E-RESI-${STAMP}`
 const OPNAME_NOTE = `E2E-OPN-${STAMP}`
 const LANDED_COST_NOTE = `E2E-LC-${STAMP}`
+const LANDED_BATCH_NOTE = `E2E-LCB-${STAMP}`
+const TRANSFER_SHIPPING_COST = 25000
+const BATCH_LANDED_COST = 2000
 const NEW_SERIAL = `E2E-SER-${STAMP}`
 const TARGET_OUTLET_ID = 15
 const LED_PRODUCT_SKU = 'PRD-LED-MASK'
@@ -780,6 +791,9 @@ test('inventory filter grids are uniform and free of raw identifiers', async ({ 
     { path: '/inventory/batches', labels: ['Cabang', 'Jenis Item', 'Item Tertentu', 'Status Kedaluwarsa', 'Cari', 'Batch Nonaktif'] },
     { path: '/inventory/movements', labels: ['Cabang', 'Jenis Mutasi', 'Dari Tanggal', 'Sampai Tanggal', 'Cari'] },
     { path: '/inventory/audit-logs', labels: ['Cabang', 'Entitas', 'Aksi', 'Cari', 'Dari Tanggal', 'Sampai Tanggal'] },
+    { path: '/inventory/transfers', labels: ['Cabang Asal', 'Cabang Tujuan', 'Status', 'Dari Tanggal', 'Sampai Tanggal', 'Cari'] },
+    { path: '/inventory/opname', labels: ['Cabang', 'Tipe Opname', 'Status', 'Dari Tanggal', 'Sampai Tanggal', 'Cari'] },
+    { path: '/inventory/valuation', labels: ['Cabang', 'Jenis Item', 'Metode', 'Cari'] },
   ]
 
   for (const entry of pages) {
@@ -1018,10 +1032,15 @@ test('inter-branch transfer is created, approved, shipped and received with dama
   await detail.getByRole('button', { name: 'Input Kurir & Kirim' }).click()
   await detail.locator('select').last().selectOption({ label: 'Kurir Internal Klinik' })
   await detail.getByPlaceholder('Contoh: JNE-00123').fill(TRANSFER_RECEIPT)
+  await detail.getByLabel('Ongkos kirim transfer').fill(String(TRANSFER_SHIPPING_COST))
   await detail.getByRole('button', { name: 'Kirim Transfer' }).click()
   await expect(detail.getByText('Dalam Pengiriman', { exact: true })).toBeVisible()
 
   expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = '${transferId}';`)).toBe('IN_TRANSIT')
+  expect(
+    psql(`SELECT shipping_cost::text FROM inventory.stock_transfer_shipments
+           WHERE stock_transfer_id = '${transferId}';`),
+  ).toBe(`${TRANSFER_SHIPPING_COST}.0000`)
   expect(
     Number(
       psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
@@ -1030,6 +1049,12 @@ test('inter-branch transfer is created, approved, shipped and received with dama
              WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${OUTLET_ID};`),
     ),
   ).toBe(sourceBefore - 2)
+
+  const targetAssetBefore = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${TARGET_OUTLET_ID};`),
+  )
 
   await detail.getByRole('button', { name: 'Verifikasi Penerimaan' }).click()
   const receiveInputs = detail.locator('input[type="number"]')
@@ -1052,6 +1077,17 @@ test('inter-branch transfer is created, approved, shipped and received with dama
     ),
   ).toBe(1)
   expect(
+    psql(`SELECT COUNT(*)::text || '|' || COALESCE(SUM(amount), 0)::text
+            FROM inventory.cost_adjustments
+           WHERE source_document_type = 'STOCK_TRANSFER' AND source_document_id = '${transferId}';`),
+  ).toBe(`1|${TRANSFER_SHIPPING_COST}.0000`)
+  const targetAssetAfter = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${TARGET_OUTLET_ID};`),
+  )
+  expect(targetAssetAfter - targetAssetBefore).toBeGreaterThan(TRANSFER_SHIPPING_COST)
+  expect(
     Number(
       psql(`SELECT COALESCE(SUM(d.quantity), 0)::text
               FROM inventory.stock_movement_details d
@@ -1061,10 +1097,27 @@ test('inter-branch transfer is created, approved, shipped and received with dama
   ).toBe(1)
 
   await detail.getByRole('button', { name: 'Tutup', exact: true }).click()
+
+  // The freight booked on receipt must surface in the landed-cost history with
+  // a human-readable source document label.
+  await page.goto('/inventory/valuation')
+  await page.getByLabel('Filter cabang riwayat landed cost').selectOption(String(TARGET_OUTLET_ID))
+  await page.getByLabel('Cari riwayat landed cost').fill(`Ongkos kirim transfer ${transferNumber}`)
+  const freightRow = page.getByRole('row').filter({ hasText: 'Transfer Antar-Cabang' }).first()
+  await expect(freightRow).toBeVisible()
+  await expect(freightRow.getByText(/Rp\s*25\.000/).first()).toBeVisible()
 })
 
 test('stock opname records the physical variance and posts the adjustment', async ({ page }) => {
   await page.goto('/inventory/opname')
+  await page.waitForLoadState('networkidle')
+
+  for (const label of ['Total Sesi Opname', 'Sedang Dihitung', 'Ditemukan Selisih', 'Total Selisih Nilai']) {
+    await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
+  }
+  await expect(page.getByRole('columnheader', { name: 'Selisih Satuan' }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reset Filter' }).first()).toBeVisible()
+
   await page.getByRole('button', { name: 'Mulai Sesi' }).first().click()
 
   const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Mulai Sesi Stock Opname' })
@@ -1090,6 +1143,10 @@ test('stock opname records the physical variance and posts the adjustment', asyn
   await page.getByLabel('Cari sesi opname').fill(countNumber)
   const listRow = page.getByRole('row').filter({ hasText: countNumber }).first()
   await expect(listRow).toBeVisible()
+
+  await page.getByRole('columnheader', { name: 'Nomor Opname' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Nomor Opname' })).toHaveAttribute('aria-sort', 'ascending')
+
   await listRow.getByRole('button', { name: 'Kertas Kerja' }).click()
 
   const worksheet = page.locator('div.fixed.inset-0').filter({ hasText: countNumber })
@@ -1116,6 +1173,7 @@ test('stock opname records the physical variance and posts the adjustment', asyn
   await page.getByLabel('Cari penyesuaian').fill(adjustmentNumber)
   const adjustmentRow = page.getByRole('row').filter({ hasText: adjustmentNumber }).first()
   await expect(adjustmentRow).toBeVisible()
+  await expect(adjustmentRow.getByText(/^-1\s+[A-Z]/)).toBeVisible()
   await adjustmentRow.getByRole('button', { name: 'Detail' }).click()
 
   const adjustmentDialog = page.locator('div.fixed.inset-0').filter({ hasText: adjustmentNumber })
@@ -1169,7 +1227,7 @@ test('valuation expands FIFO layers and a landed cost raises inventory value', a
   const itemOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
   await expect(itemOption).toBeVisible()
   await itemOption.click()
-  await dialog.locator('select').nth(2).selectOption('FREIGHT')
+  await dialog.locator('select').nth(3).selectOption('FREIGHT')
   await dialog.locator('input[type="number"]').fill('5000')
   await dialog.getByPlaceholder('Contoh: ongkos kirim pembelian serum batch Desember').fill(LANDED_COST_NOTE)
   await dialog.getByRole('button', { name: 'Simpan Landed Cost' }).click()
@@ -1190,6 +1248,82 @@ test('valuation expands FIFO layers and a landed cost raises inventory value', a
   )
   expect(assetAfter).toBeGreaterThan(assetBefore)
   expect(assetAfter - assetBefore).toBeCloseTo(5000, 0)
+
+  // Batch-specific landed cost must only uplift the selected batch layer.
+  await expect(page.getByText('Riwayat Landed Cost', { exact: true })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'Nominal' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reset Filter' }).last()).toBeVisible()
+
+  const batchReference = psql(
+    `SELECT vl.batch_id::text || '|' || b.batch_number
+       FROM inventory.valuation_layers vl
+       JOIN inventory.item_batches b ON b.id = vl.batch_id
+      WHERE vl.product_id = ${testProductId} AND vl.outlet_id = ${OUTLET_ID} AND vl.quantity_remaining > 0
+      ORDER BY b.batch_number
+      LIMIT 1;`,
+  )
+  const [batchId, batchNumber] = batchReference.split('|')
+  expect(batchId?.length ?? 0).toBeGreaterThan(0)
+
+  const batchAssetBefore = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${OUTLET_ID} AND batch_id = '${batchId}';`),
+  )
+  const otherAssetBefore = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${OUTLET_ID}
+             AND (batch_id IS NULL OR batch_id <> '${batchId}');`),
+  )
+
+  await page.getByRole('button', { name: 'Catat Landed Cost' }).click()
+  const batchDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Catat Landed Cost' })
+  await expect(batchDialog).toBeVisible()
+  await batchDialog.getByLabel('Cari item landed cost').fill(TEST_SKU)
+  const batchItemOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
+  await expect(batchItemOption).toBeVisible()
+  await batchItemOption.click()
+
+  const batchSelect = batchDialog.getByLabel('Pilih batch landed cost')
+  await expect(batchSelect.locator(`option[value="${batchId}"]`)).toHaveCount(1)
+  await batchSelect.selectOption(batchId as string)
+  expect(await batchSelect.locator('option:checked').innerText()).toContain(batchNumber as string)
+
+  await batchDialog.locator('select').nth(3).selectOption('HANDLING')
+  await batchDialog.locator('input[type="number"]').fill(String(BATCH_LANDED_COST))
+  await batchDialog.getByPlaceholder('Contoh: ongkos kirim pembelian serum batch Desember').fill(LANDED_BATCH_NOTE)
+  await batchDialog.getByRole('button', { name: 'Simpan Landed Cost' }).click()
+  await expect(batchDialog).toHaveCount(0)
+
+  expect(
+    psql(`SELECT batch_id::text || '|' || amount::text FROM inventory.cost_adjustments
+           WHERE notes = '${LANDED_BATCH_NOTE}';`),
+  ).toBe(`${batchId}|${BATCH_LANDED_COST}.0000`)
+
+  const batchAssetAfter = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${OUTLET_ID} AND batch_id = '${batchId}';`),
+  )
+  const otherAssetAfter = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${OUTLET_ID}
+             AND (batch_id IS NULL OR batch_id <> '${batchId}');`),
+  )
+  expect(batchAssetAfter - batchAssetBefore).toBeCloseTo(BATCH_LANDED_COST, 0)
+  expect(otherAssetAfter).toBeCloseTo(otherAssetBefore, 0)
+
+  await page.getByLabel('Cari riwayat landed cost').fill(batchNumber as string)
+  const historySection = page
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: /Riwayat Landed Cost/i }) })
+  const landedHistoryRow = historySection.getByRole('row').filter({ hasText: batchNumber as string }).first()
+  await expect(landedHistoryRow).toBeVisible()
+  await expect(landedHistoryRow).not.toContainText('Transfer Antar-Cabang')
+  await expect(landedHistoryRow).toContainText(batchNumber as string)
+  await expect(landedHistoryRow).toContainText(/Rp\s*2\.000/)
 })
 
 test('serial numbers can be registered and moved to sold', async ({ page }) => {
