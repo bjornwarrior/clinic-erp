@@ -34,6 +34,11 @@
   * `inventory.stock_deltas` has **no** `stock_movement_id`; to clean a movement fixture delete `stock_movement_details` by `stock_movement_id` first, then `stock_deltas` / `batch_stocks` by `batch_id`.
   * `GET /inventory/stocks` enriches direct rows with `batches[]`, `critical_batch_count`, `expired_batch_count`, `unit_code`, and `base_unit_id`; `consolidated=true` returns synthetic `CONS-*` rows plus `outlet_breakdowns[]`.
   * Persist human-readable unit codes/names (`from_unit_code`, `to_unit_name`, …) in the `ITEM_UOM` audit payload so the audit UI never has to resolve raw unit IDs.
+* **Stock Status & Sorting (Sprint 3.1.2):**
+  * `GET /inventory/stocks` computes one `status_priority` (1 = `OUT_OF_STOCK` … 6 = `SAFE`) inside SQL; the UI must render only that single badge and put secondary conditions (e.g. low stock) in `secondary_status_note` as a tooltip.
+  * Sort by `status_priority` must reference the computed SELECT alias (`ORDER BY status_priority`), never `q.status_priority`, because the alias is not part of the `q.*` subquery row; every other sort column uses the `q.`-prefixed inner alias.
+  * `expiry_urgency` is an `EXISTS` window over active batches with `quantity > 0`; `SAFE_OR_NONE` is the negated `expiry_date <= CURRENT_DATE + 90` existence so items without batches/expiry are included.
+  * Sortable table headers follow a tri-state cycle (ASC → DESC → default) and must reset the page to 1; the E2E asserts both `aria-sort` and the API `sort_by`/`sort_dir` parameters.
 
 ## 3. Frontend & UX Lessons Learned (`DESIGN.md` & E2E)
 * **Zero Machine Leaks in UI:**

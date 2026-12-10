@@ -1,8 +1,8 @@
 # Modul Inventory Sprint 3.1 — Arsitektur & Panduan Operasional
 
-Dokumen ini merangkum implementasi **Sprint 3.1** dan penyempurnaan **Sprint 3.1.1**: fondasi modul `inventory` multi-cabang (saldo stok, batch/FEFO, kartu stok, audit), **Master Catalog BOM** (`products.is_sellable`, formula racikan berversi, BOM treatment dual-item), serta **multi-satuan (UoM)**, AJAX item picker, ekspansi lot stok, mode konsolidasi nasional, dan standarisasi grid filter.
+Dokumen ini merangkum implementasi **Sprint 3.1**, penyempurnaan **Sprint 3.1.1**, dan patch UX **Sprint 3.1.2**: fondasi modul `inventory` multi-cabang (saldo stok, batch/FEFO, kartu stok, audit), **Master Catalog BOM** (`products.is_sellable`, formula racikan berversi, BOM treatment dual-item), serta **multi-satuan (UoM)**, AJAX item picker, ekspansi lot stok, mode konsolidasi nasional, standarisasi grid filter, status stok tunggal berbasis prioritas urgensi, filter urgensi kedaluwarsa, dan sorting server-side seluruh kolom saldo stok.
 
-> **Ruang lingkup:** Sprint 3.1 dan 3.1.1 selesai. Transfer antar-cabang, stock opname, valuasi/landed cost, reservasi, nomor seri, dan delta sync offline termasuk **Sprint 3.2**.
+> **Ruang lingkup:** Sprint 3.1, 3.1.1, dan 3.1.2 selesai. Transfer antar-cabang, stock opname, valuasi/landed cost, reservasi, nomor seri, dan delta sync offline termasuk **Sprint 3.2**.
 
 ---
 
@@ -22,7 +22,7 @@ Dokumen ini merangkum implementasi **Sprint 3.1** dan penyempurnaan **Sprint 3.1
 | Backend konversi satuan | `backend/internal/modules/master/uomconv/*` | Selesai |
 | Frontend konversi satuan | `frontend/src/modules/catalog/{ItemUnitConversionTab.tsx,uomApi.ts}` | Selesai |
 | Frontend picker & multi-satuan | `frontend/src/modules/inventory/{ItemPicker.tsx,UnitInput.tsx}` | Selesai |
-| E2E | `frontend/e2e/inventory-module.spec.ts` (11 skenario) | Selesai |
+| E2E | `frontend/e2e/inventory-module.spec.ts` (12 skenario) | Selesai |
 
 **Catatan DDL:** PRD menyebut 19 tabel, sedangkan schema aktual Sprint 3.1 berisi **17 tabel** `inventory.*`. Selisih ini disengaja: beberapa tabel Sprint 3.2 (mis. kebutuhan turunan transfer/valuasi) belum dibuat.
 
@@ -157,13 +157,34 @@ Setiap penyimpanan formula:
 
 Semua endpoint memerlukan `Authorization: Bearer <token>`; endpoint inventory memakai `X-Outlet-ID` untuk konteks cabang. Mutasi POST/PUT/PATCH dari frontend otomatis mengirim `X-Idempotency-Key`. Payload saldo awal dan mutasi menerima `input_unit_id`; backend mengalikan kuantitas dengan `conversion_factor` dan membagi harga satuan agar tersimpan dalam satuan dasar. `GET /inventory/stocks?consolidated=true` mengembalikan baris agregat dengan `outlet_breakdowns[]`, sedangkan tanpa flag tersebut setiap baris menyertakan `batches[]` untuk ekspansi lot FEFO.
 
+### 4.1 Kontrak `GET /api/v1/inventory/stocks` (Sprint 3.1.2)
+
+Setiap baris (per cabang maupun konsolidasi) membawa satu status paling urgent, bukan kumpulan badge:
+
+| `status_priority` | `status_code` | `status_label` | Kondisi (dievaluasi berurutan) |
+| --- | --- | --- | --- |
+| 1 | `OUT_OF_STOCK` | Stok Habis | `available_quantity <= 0` atau `quantity <= 0` |
+| 2 | `HAS_EXPIRED` | Ada Batch Kedaluwarsa | ada batch aktif `expiry_date < CURRENT_DATE` |
+| 3 | `CRITICAL_EXPIRY` | Batch Kritis ED | ada batch aktif `expiry_date` dalam 0–30 hari |
+| 4 | `LOW_STOCK` | Stok Menipis | `reorder_point > 0` dan `available_quantity <= reorder_point` |
+| 5 | `NEAR_EXPIRY` | Mendekati ED | ada batch aktif `expiry_date` dalam 31–90 hari |
+| 6 | `SAFE` | Aman | tidak memenuhi kondisi di atas |
+
+`secondary_status_note` (opsional) mengirim catatan tambahan seperti `"Stok juga di bawah batas minimum"` untuk tooltip badge tanpa menambah badge kedua.
+
+Parameter query tambahan:
+
+- `expiry_urgency` — `EXPIRED`, `CRITICAL_30`, `WARNING_60` (31–60 hari), `NOTICE_90` (61–90 hari), atau `SAFE_OR_NONE` (semua batch aktif berakhir > 90 hari atau tanpa tanggal ED). Nilai tidak dikenal diabaikan.
+- `sort_by` + `sort_dir` — whitelist ketat di Go: `item_name`, `item_type`, `outlet_name`, `quantity`, `available_quantity`, `reorder_point`, `nearest_expiry_date`, `batch_count`, `status_priority`. Kolom tanggal selalu memakai `NULLS LAST` pada kedua arah.
+- Tanpa `sort_by`, urutan default `status_priority ASC, nearest_expiry ASC NULLS LAST, item_name ASC`.
+
 ---
 
 ## 5. Antarmuka Pengguna
 
 | Rute | Isi |
 | --- | --- |
-| `/inventory/stocks` | KPI saldo/menipis/batch kritis, grid filter 12-kolom, tombol **2 Batch Aktif** dengan ekspansi lot FEFO, status ganda (kuantitas + batch kritis/kedaluwarsa), Saldo/Tersedia bersatuan, aksi baris **Batas Minimum / Kartu Stok / Catat Mutasi**, mode **Semua Cabang (Konsolidasi)** dengan sebaran per cabang, modal **Catat Saldo Awal** ber-picker AJAX dan multi-satuan |
+| `/inventory/stocks` | KPI saldo/menipis/batch kritis, grid filter 12-kolom (termasuk **Urgensi Kedaluwarsa** dan **Reset Filter**), tombol **2 Batch Aktif** dengan ekspansi lot FEFO, satu badge status urgensi tertinggi dengan tooltip catatan sekunder, header kolom sortable ASC → DESC → default pada seluruh kolom, Saldo/Tersedia bersatuan, aksi baris **Batas Minimum / Kartu Stok / Catat Mutasi**, mode **Semua Cabang (Konsolidasi)** dengan sebaran per cabang, modal **Catat Saldo Awal** ber-picker AJAX dan multi-satuan |
 | `/inventory/batches` | Radar kedaluwarsa, sisa per batch, filter 12-kolom termasuk item tertentu, karantina/aktivasi |
 | `/inventory/movements` | Ledger mutasi expandable, filter 12-kolom, dialog **Catat Mutasi** multi-baris ber-picker AJAX/multi-satuan, kartu **Simulasi Alokasi FEFO** |
 | `/inventory/audit-logs` | Audit Bahasa Indonesia dengan perbandingan **Sebelum → Sesudah**, filter 12-kolom, entitas **Konversi Satuan** |
@@ -217,19 +238,20 @@ Data seed utama:
 
 ## 8. Cakupan E2E
 
-`frontend/e2e/inventory-module.spec.ts` (11 skenario, login `inventory.manager`):
+`frontend/e2e/inventory-module.spec.ts` (12 skenario, login `inventory.manager`):
 
 1. Grup navigasi Inventory + 4 halaman workspace tanpa respons API gagal.
 2. Filter Produk Racikan dan Tidak Dijual + badge `Formula v2`.
 3. Simpan formula baru dengan alasan wajib → versi naik + riwayat bertambah.
 4. BOM treatment menampilkan baris bahan baku dan produk.
-5. Ekspansi `2 Batch Aktif` pada `ING-FILLER-HA`, status ganda (`Aman` + `1 Batch Kritis ED`), saldo bersatuan `18 VIAL`, prioritas FEFO `#1/#2`, edit batas minimum per baris, dan mode konsolidasi **Semua Cabang** dengan sebaran outlet.
-6. Tab **Konversi Satuan** bahan: nonaktifkan lalu tambah ulang `1 Box = 10 Vial`, kemudian catat saldo awal `1 Box` lewat AJAX picker dan verifikasi batch tersimpan `10 VIAL` serta saldo naik menjadi `28 VIAL`.
-7. Grid filter 12-kolom seragam di 4 halaman inventory, tanpa error konsol, UUID mentah, atau label ber-underscore.
-8. Simulasi FEFO memilih batch kedaluwarsa terdekat, lalu mutasi OUT benar-benar memotong batch tersebut (diverifikasi ke DB).
-9. Karantina dan aktivasi ulang batch tersimpan.
-10. Audit inventory menampilkan perbandingan manusiawi tanpa JSON/UUID mentah.
-11. Audit entitas **Konversi Satuan** menampilkan nama satuan & rasio, bukan `from_unit_id`/`to_unit_id`.
+5. Ekspansi `2 Batch Aktif` pada `ING-FILLER-HA`, satu badge status `Batch Kritis ED`, saldo bersatuan `18 VIAL`, prioritas FEFO `#1/#2`, edit batas minimum per baris, dan mode konsolidasi **Semua Cabang** dengan sebaran outlet.
+6. Kolom Status hanya merender tepat satu badge per baris, filter **Urgensi Kedaluwarsa** menyaring baris sesuai jendela batch (`EXPIRED`, `CRITICAL_30`, `SAFE_OR_NONE`), dan klik header **Saldo / Kedaluwarsa Terdekat / Status** mengubah urutan `ASC` → `DESC` → default tanpa error API (tanggal tanpa ED selalu di bawah).
+7. Tab **Konversi Satuan** bahan: nonaktifkan lalu tambah ulang `1 Box = 10 Vial`, kemudian catat saldo awal `1 Box` lewat AJAX picker dan verifikasi batch tersimpan `10 VIAL` serta saldo naik menjadi `28 VIAL`.
+8. Grid filter 12-kolom seragam di 4 halaman inventory, tanpa error konsol, UUID mentah, atau label ber-underscore.
+9. Simulasi FEFO memilih batch kedaluwarsa terdekat, lalu mutasi OUT benar-benar memotong batch tersebut (diverifikasi ke DB).
+10. Karantina dan aktivasi ulang batch tersimpan.
+11. Audit inventory menampilkan perbandingan manusiawi tanpa JSON/UUID mentah.
+12. Audit entitas **Konversi Satuan** menampilkan nama satuan & rasio, bukan `from_unit_id`/`to_unit_id`.
 
 Fixture produk uji, batch saldo awal tambahan, dan seluruh baris turunannya dihapus di `afterAll`; data seed (termasuk tanggal kedaluwarsa & batas minimum `ING-FILLER-HA`) dipulihkan ke kondisi semula.
 
@@ -238,8 +260,8 @@ Fixture produk uji, batch saldo awal tambahan, dan seluruh baris turunannya diha
 ## 9. Panduan Singkat Operator
 
 1. **Mencatat saldo awal:** buka *Inventory → Saldo Stok*, klik **Catat Saldo Awal**, pilih cabang, cari item lewat kolom pencarian (bukan dropdown panjang), pilih **Satuan Input** (mis. `Box`), isi kuantitas, nomor batch, dan tanggal kedaluwarsa. Pratinjau konversi menampilkan hasil dalam satuan dasar sebelum disimpan.
-2. **Melihat stok menipis:** gunakan tombol **Stok Menipis** atau kartu KPI; batas minimum diambil dari `reorder_point`/`min_stock_alert`.
-3. **Menangani batch kedaluwarsa:** buka *Batch & Kedaluwarsa*, filter status **Kritis**, lalu **Karantina** batch yang tidak layak. Aktifkan kembali bila hasil verifikasi layak.
+2. **Melihat stok menipis:** gunakan tombol **Stok Menipis** atau kartu KPI; batas minimum diambil dari `reorder_point`/`min_stock_alert`. Badge **Status** menampilkan kondisi paling urgent saja; arahkan kursor ke badge untuk melihat catatan tambahan (mis. stok juga di bawah batas minimum).
+3. **Menangani batch kedaluwarsa:** buka *Batch & Kedaluwarsa*, filter status **Kritis**, lalu **Karantina** batch yang tidak layak. Aktifkan kembali bila hasil verifikasi layak. Di *Saldo Stok*, gunakan dropdown **Urgensi Kedaluwarsa** untuk menyaring item dengan batch kedaluwarsa/kritis/perhatian, lalu klik header kolom untuk mengurutkan ASC/DESC.
 4. **Mengeluarkan stok:** buka *Kartu Stok & Mutasi*, klik **Catat Mutasi**, pilih jenis (mis. Penjualan), arah keluar, item, dan kuantitas. Batch dipotong otomatis FEFO.
 5. **Menelusuri riwayat:** gunakan *Audit Inventory* atau tab **Audit History** pada produk/treatment. Semua nilai ditampilkan dalam Bahasa Indonesia.
 6. **Menyusun racikan:** di halaman produk bertipe `RECIPE`, buka tab **Prescription / Recipes (BOM)**, tambah bahan, isi takaran/wastage, lalu simpan dengan alasan perubahan.

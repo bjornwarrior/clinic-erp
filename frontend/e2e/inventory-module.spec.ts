@@ -400,7 +400,7 @@ test('treatment BOM renders mixed ingredient and product rows', async ({ page })
   await expect(page.locator('span').filter({ hasText: /^Bahan Baku$/ }).first()).toBeVisible()
 })
 
-test('stock page expands active lots, shows dual status and edits the reorder point', async ({ page }) => {
+test('stock page expands active lots, shows a single status badge, and edits the reorder point', async ({ page }) => {
   await page.goto('/inventory/stocks')
   await page.getByLabel('Cari stok').fill(FILLER_ITEM_CODE)
   await page.waitForLoadState('networkidle')
@@ -409,8 +409,9 @@ test('stock page expands active lots, shows dual status and edits the reorder po
   await expect(row).toBeVisible()
   await expect(row).toContainText('2 Batch Aktif')
   await expect(row).toContainText('18 VIAL')
-  await expect(row).toContainText('Aman')
-  await expect(row).toContainText('1 Batch Kritis ED')
+  // The most urgent status is rendered as exactly one badge.
+  await expect(row.getByTestId('stock-status-badge')).toHaveCount(1)
+  await expect(row.getByTestId('stock-status-badge')).toHaveText('Batch Kritis ED')
 
   await row.getByRole('button', { name: 'Buka rincian lot' }).click()
   await expect(page.getByText('BTH-30910', { exact: true })).toBeVisible()
@@ -441,6 +442,131 @@ test('stock page expands active lots, shows dual status and edits the reorder po
   await expect(consolidatedRow).toContainText('Semua Cabang')
   await consolidatedRow.getByRole('button', { name: /Cabang$/ }).click()
   await expect(page.getByRole('cell', { name: OUTLET_NAME, exact: true }).first()).toBeVisible()
+})
+
+test('stock status badge is single, expiry urgency filters rows, and headers sort asc/desc', async ({ page }) => {
+  const failures = trackInventoryFailures(page)
+  await page.goto('/inventory/stocks')
+  await page.getByLabel('Cari stok').fill(FILLER_ITEM_CODE)
+  await page.waitForLoadState('networkidle')
+
+  const row = page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE }).first()
+  await expect(row).toBeVisible()
+  await expect(row.getByTestId('stock-status-badge')).toHaveCount(1)
+
+  // No rendered stock row may show more than one status badge.
+  const badgeCounts = await page
+    .locator('tbody tr')
+    .evaluateAll((rows) => rows.map((tr) => tr.querySelectorAll('[data-testid="stock-status-badge"]').length))
+  expect(Math.max(0, ...badgeCounts)).toBeLessThanOrEqual(1)
+
+  // Expiry urgency dropdown filters by the batch window.
+  const urgency = page.getByLabel('Filter urgensi kedaluwarsa')
+  await urgency.selectOption('EXPIRED')
+  await page.waitForLoadState('networkidle')
+  await expect(page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE })).toHaveCount(0)
+
+  await urgency.selectOption('CRITICAL_30')
+  await page.waitForLoadState('networkidle')
+  await expect(page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE }).first()).toBeVisible()
+
+  await urgency.selectOption('SAFE_OR_NONE')
+  await page.waitForLoadState('networkidle')
+  await expect(page.getByRole('row').filter({ hasText: FILLER_ITEM_CODE })).toHaveCount(0)
+
+  // Reset Filter clears the urgency dropdown, the search box, and any sort.
+  await page.getByRole('button', { name: 'Reset Filter' }).click()
+  await page.waitForLoadState('networkidle')
+  await expect(urgency).toHaveValue('')
+  await expect(page.getByLabel('Cari stok')).toHaveValue('')
+
+  interface StockSortPayload {
+    data: Array<{ quantity: number; nearest_expiry: string | null; status_priority: number }>
+  }
+  const waitForSortRequest = (query: string) =>
+    page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/v1/inventory/stocks') &&
+        response.url().includes('limit=20') &&
+        response.url().includes(query),
+    )
+  const payloadOf = async (response: Awaited<ReturnType<typeof waitForSortRequest>>) =>
+    ((await response.json()) as StockSortPayload).data
+  const header = (label: string) => page.locator('th').filter({ hasText: label }).first()
+
+  // Saldo: first click ASC, second DESC, third back to the default order.
+  let pending = waitForSortRequest('sort_by=quantity&sort_dir=asc')
+  await page.getByRole('button', { name: 'Saldo', exact: true }).click()
+  let response = await pending
+  expect(response.status()).toBeLessThan(400)
+  await page.waitForLoadState('networkidle')
+  await expect(header('Saldo')).toHaveAttribute('aria-sort', 'ascending')
+  let quantities = (await payloadOf(response)).map((r) => r.quantity)
+  expect(quantities.length).toBeGreaterThan(1)
+  expect(quantities).toEqual([...quantities].sort((a, b) => a - b))
+
+  pending = waitForSortRequest('sort_by=quantity&sort_dir=desc')
+  await page.getByRole('button', { name: 'Saldo', exact: true }).click()
+  response = await pending
+  expect(response.status()).toBeLessThan(400)
+  await page.waitForLoadState('networkidle')
+  await expect(header('Saldo')).toHaveAttribute('aria-sort', 'descending')
+  quantities = (await payloadOf(response)).map((r) => r.quantity)
+  expect(quantities).toEqual([...quantities].sort((a, b) => b - a))
+
+  pending = page.waitForResponse(
+    (res) => res.url().includes('/api/v1/inventory/stocks?') && res.url().includes('limit=20') && !res.url().includes('sort_by='),
+  )
+  await page.getByRole('button', { name: 'Saldo', exact: true }).click()
+  await pending
+  await page.waitForLoadState('networkidle')
+  await expect(header('Saldo')).toHaveAttribute('aria-sort', 'none')
+
+  // Kedaluwarsa Terdekat: ASC/DESC must always push items without an expiry to the bottom.
+  pending = waitForSortRequest('sort_by=nearest_expiry_date&sort_dir=asc')
+  await page.getByRole('button', { name: 'Kedaluwarsa Terdekat', exact: true }).click()
+  response = await pending
+  expect(response.status()).toBeLessThan(400)
+  await page.waitForLoadState('networkidle')
+  await expect(header('Kedaluwarsa Terdekat')).toHaveAttribute('aria-sort', 'ascending')
+  let expiries = (await payloadOf(response)).map((r) => r.nearest_expiry)
+  const presentAsc = expiries.filter((value): value is string => value !== null)
+  expect(presentAsc).toEqual([...presentAsc].sort())
+  const firstNullAsc = expiries.findIndex((value) => value === null)
+  if (firstNullAsc >= 0) expect(expiries.slice(firstNullAsc).every((value) => value === null)).toBeTruthy()
+
+  pending = waitForSortRequest('sort_by=nearest_expiry_date&sort_dir=desc')
+  await page.getByRole('button', { name: 'Kedaluwarsa Terdekat', exact: true }).click()
+  response = await pending
+  expect(response.status()).toBeLessThan(400)
+  await page.waitForLoadState('networkidle')
+  await expect(header('Kedaluwarsa Terdekat')).toHaveAttribute('aria-sort', 'descending')
+  expiries = (await payloadOf(response)).map((r) => r.nearest_expiry)
+  const presentDesc = expiries.filter((value): value is string => value !== null)
+  expect(presentDesc).toEqual([...presentDesc].sort().reverse())
+  const firstNullDesc = expiries.findIndex((value) => value === null)
+  if (firstNullDesc >= 0) expect(expiries.slice(firstNullDesc).every((value) => value === null)).toBeTruthy()
+
+  // Status: sorted by urgency priority (1 = most urgent).
+  pending = waitForSortRequest('sort_by=status_priority&sort_dir=asc')
+  await page.getByRole('button', { name: 'Status', exact: true }).click()
+  response = await pending
+  expect(response.status()).toBeLessThan(400)
+  await page.waitForLoadState('networkidle')
+  await expect(header('Status')).toHaveAttribute('aria-sort', 'ascending')
+  const prioritiesAsc = (await payloadOf(response)).map((r) => r.status_priority)
+  expect(prioritiesAsc).toEqual([...prioritiesAsc].sort((a, b) => a - b))
+
+  pending = waitForSortRequest('sort_by=status_priority&sort_dir=desc')
+  await page.getByRole('button', { name: 'Status', exact: true }).click()
+  response = await pending
+  expect(response.status()).toBeLessThan(400)
+  await page.waitForLoadState('networkidle')
+  await expect(header('Status')).toHaveAttribute('aria-sort', 'descending')
+  const prioritiesDesc = (await payloadOf(response)).map((r) => r.status_priority)
+  expect(prioritiesDesc).toEqual([...prioritiesDesc].sort((a, b) => b - a))
+
+  expect(failures, 'tidak boleh ada respons inventory yang gagal saat sorting/filter').toEqual([])
 })
 
 test('unit conversion tab and opening balance picker convert 1 Box into 10 Vial', async ({ page }) => {

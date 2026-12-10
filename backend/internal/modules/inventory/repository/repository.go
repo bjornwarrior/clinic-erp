@@ -63,6 +63,9 @@ func (r *Repository) ListStocks(ctx context.Context, f domain.StockFilter, outle
 	if f.LowStock {
 		conditions = append(conditions, "s.available_quantity <= GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0))")
 	}
+	if condition := expiryUrgencyCondition(f.ExpiryUrgency, true); condition != "" {
+		conditions = append(conditions, condition)
+	}
 
 	where := "WHERE " + strings.Join(conditions, " AND ")
 	base := `FROM inventory.product_stocks s
@@ -76,34 +79,13 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		return nil, 0, fmt.Errorf("count stocks: %w", err)
 	}
 
-	sorts := map[string]string{
-		"item_name":          "COALESCE(p.name, i.name)",
-		"item_code":          "COALESCE(p.sku, i.code)",
-		"quantity":           "s.quantity",
-		"available_quantity": "s.available_quantity",
-		"nearest_expiry":     "nearest_expiry",
-		"updated_at":         "s.updated_at",
-	}
-	sortCol := "COALESCE(p.name, i.name)"
-	if v, ok := sorts[f.SortBy]; ok {
-		sortCol = v
-	}
-	dir := "ASC"
-	if strings.EqualFold(f.SortOrder, "desc") {
-		dir = "DESC"
-	}
-
-	limitIdx := "$" + strconv.Itoa(idx)
-	args = append(args, f.Limit)
-	idx++
-	offsetIdx := "$" + strconv.Itoa(idx)
-	args = append(args, (f.Page-1)*f.Limit)
-
-	query := `SELECT s.id::text, s.item_type, s.product_id, s.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
-		s.outlet_id, o.name, s.location_code,
-		s.quantity::float8, s.reserved_quantity::float8, s.available_quantity::float8,
-		s.reorder_point::float8, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)::float8,
+	inner := `SELECT s.id::text, s.item_type, s.product_id, s.ingredient_id,
+		COALESCE(p.sku, i.code) AS item_code, COALESCE(p.name, i.name) AS item_name,
+		s.outlet_id, o.name AS outlet_name, s.location_code,
+		s.quantity::float8 AS quantity, s.reserved_quantity::float8 AS reserved_quantity,
+		s.available_quantity::float8 AS available_quantity,
+		s.reorder_point::float8 AS reorder_point,
+		COALESCE(p.min_stock_alert, i.min_stock_alert, 0)::float8 AS min_stock_alert,
 		(s.available_quantity <= GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0))) AS is_low_stock,
 		(SELECT MIN(b.expiry_date)::text FROM inventory.batch_stocks bs
 			JOIN inventory.item_batches b ON b.id = bs.batch_id
@@ -127,8 +109,31 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 			  AND b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30
 			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
 			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count,
-		COALESCE(u.code, ''), COALESCE(u.name, ''), COALESCE(p.unit_id, i.unit_id)
-		` + base + ` ` + where + fmt.Sprintf(" ORDER BY %s %s NULLS LAST, COALESCE(p.name, i.name) ASC LIMIT %s OFFSET %s", sortCol, dir, limitIdx, offsetIdx)
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date > CURRENT_DATE + 30 AND b.expiry_date <= CURRENT_DATE + 90
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS near_batch_count,
+		COALESCE(u.code, '') AS unit_code, COALESCE(u.name, '') AS unit_name,
+		COALESCE(p.unit_id, i.unit_id) AS base_unit_id
+		` + base + ` ` + where
+
+	limitIdx := "$" + strconv.Itoa(idx)
+	args = append(args, f.Limit)
+	idx++
+	offsetIdx := "$" + strconv.Itoa(idx)
+	args = append(args, (f.Page-1)*f.Limit)
+
+	priorityExpr := `CASE
+		WHEN q.available_quantity <= 0 OR q.quantity <= 0 THEN 1
+		WHEN q.expired_batch_count > 0 THEN 2
+		WHEN q.critical_batch_count > 0 THEN 3
+		WHEN q.reorder_point > 0 AND q.available_quantity <= q.reorder_point THEN 4
+		WHEN q.near_batch_count > 0 THEN 5
+		ELSE 6 END`
+	query := `SELECT q.*, ` + priorityExpr + ` AS status_priority FROM (` + inner + `) q ORDER BY ` +
+		stockOrderClause(f, true) + fmt.Sprintf(" LIMIT %s OFFSET %s", limitIdx, offsetIdx)
 
 	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
@@ -142,9 +147,11 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.OutletID, &it.OutletName, &it.LocationCode, &it.Quantity, &it.ReservedQty, &it.AvailableQty,
 			&it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock, &it.NearestExpiry, &it.BatchCount,
-			&it.ExpiredBatchCount, &it.CriticalBatchCount, &it.UnitCode, &it.UnitName, &it.BaseUnitID); err != nil {
+			&it.ExpiredBatchCount, &it.CriticalBatchCount, &it.NearBatchCount, &it.UnitCode, &it.UnitName,
+			&it.BaseUnitID, &it.StatusPriority); err != nil {
 			return nil, 0, err
 		}
+		applyStockStatus(&it)
 		it.Batches = []domain.StockBatch{}
 		it.OutletBreakdowns = []domain.StockOutletBreakdown{}
 		items = append(items, it)
@@ -153,6 +160,101 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		return nil, 0, err
 	}
 	return items, total, rows.Err()
+}
+
+// expiryUrgencyCondition builds a whitelisted EXISTS predicate for the
+// expiry_urgency filter. Invalid values are ignored (no predicate).
+func expiryUrgencyCondition(value string, scopedToOutlet bool) string {
+	scope := ""
+	if scopedToOutlet {
+		scope = " AND bs.outlet_id = s.outlet_id"
+	}
+	base := `EXISTS (SELECT 1 FROM inventory.batch_stocks bs
+		JOIN inventory.item_batches b ON b.id = bs.batch_id
+		WHERE bs.quantity > 0 AND b.is_active = true` + scope + `
+		  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+		       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))
+		  AND `
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "EXPIRED":
+		return base + "b.expiry_date IS NOT NULL AND b.expiry_date < CURRENT_DATE)"
+	case "CRITICAL_30":
+		return base + "b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30)"
+	case "WARNING_60":
+		return base + "b.expiry_date IS NOT NULL AND b.expiry_date > CURRENT_DATE + 30 AND b.expiry_date <= CURRENT_DATE + 60)"
+	case "NOTICE_90":
+		return base + "b.expiry_date IS NOT NULL AND b.expiry_date > CURRENT_DATE + 60 AND b.expiry_date <= CURRENT_DATE + 90)"
+	case "SAFE_OR_NONE":
+		return "NOT " + base + "b.expiry_date IS NOT NULL AND b.expiry_date <= CURRENT_DATE + 90)"
+	default:
+		return ""
+	}
+}
+
+// stockOrderClause applies the strict sort whitelist. The default order keeps
+// the most urgent statuses first; expiry columns always push NULLS LAST.
+func stockOrderClause(f domain.StockFilter, includeOutlet bool) string {
+	sorts := map[string]string{
+		"item_name":           "item_name",
+		"item_type":           "item_type",
+		"quantity":            "quantity",
+		"available_quantity":  "available_quantity",
+		"reorder_point":       "reorder_point",
+		"nearest_expiry_date": "nearest_expiry",
+		"batch_count":         "batch_count",
+		"status_priority":     "status_priority",
+	}
+	if includeOutlet {
+		sorts["outlet_name"] = "outlet_name"
+	}
+	col, ok := sorts[strings.ToLower(strings.TrimSpace(f.SortBy))]
+	if !ok {
+		return "status_priority ASC, nearest_expiry ASC NULLS LAST, item_name ASC"
+	}
+	dir := "ASC"
+	dirValue := strings.TrimSpace(f.SortDir)
+	if dirValue == "" {
+		dirValue = strings.TrimSpace(f.SortOrder)
+	}
+	if strings.EqualFold(dirValue, "desc") {
+		dir = "DESC"
+	}
+	if col == "status_priority" {
+		// Sorted by the computed alias, not a column of the inner subquery.
+		return fmt.Sprintf("%s %s", col, dir)
+	}
+	return fmt.Sprintf("q.%s %s NULLS LAST", col, dir)
+}
+
+func applyStockStatus(it *domain.StockRow) {
+	it.SecondaryStatusNote = nil
+	switch it.StatusPriority {
+	case 1:
+		it.StatusCode = "OUT_OF_STOCK"
+		it.StatusLabel = "Stok Habis"
+	case 2:
+		it.StatusCode = "HAS_EXPIRED"
+		it.StatusLabel = "Ada Batch Kedaluwarsa"
+	case 3:
+		it.StatusCode = "CRITICAL_EXPIRY"
+		it.StatusLabel = "Batch Kritis ED"
+	case 4:
+		it.StatusCode = "LOW_STOCK"
+		it.StatusLabel = "Stok Menipis"
+	case 5:
+		it.StatusCode = "NEAR_EXPIRY"
+		it.StatusLabel = "Mendekati ED"
+	default:
+		it.StatusCode = "SAFE"
+		it.StatusLabel = "Aman"
+		it.StatusPriority = 6
+	}
+	// The most urgent status wins; a lower-priority condition (low stock) is
+	// surfaced as a tooltip instead of a second badge.
+	if it.StatusPriority != 4 && it.ReorderPoint > 0 && it.AvailableQty <= it.ReorderPoint {
+		note := "Stok juga di bawah batas minimum"
+		it.SecondaryStatusNote = &note
+	}
 }
 
 // loadStockBatches attaches the active FEFO-ordered lots for each stock row.
@@ -258,6 +360,9 @@ func (r *Repository) ListConsolidatedStocks(ctx context.Context, f domain.StockF
 		args = append(args, strings.TrimSpace(f.Search))
 		idx++
 	}
+	if condition := expiryUrgencyCondition(f.ExpiryUrgency, false); condition != "" {
+		conditions = append(conditions, condition)
+	}
 	where := "WHERE " + strings.Join(conditions, " AND ")
 	base := `FROM inventory.product_stocks s
 LEFT JOIN master.products p ON p.id = s.product_id
@@ -282,11 +387,14 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 	offsetIdx := "$" + strconv.Itoa(idx)
 	args = append(args, (f.Page-1)*f.Limit)
 
-	query := `SELECT 'CONS-' || s.item_type || '-' || COALESCE(s.product_id, s.ingredient_id)::text,
+	inner := `SELECT 'CONS-' || s.item_type || '-' || COALESCE(s.product_id, s.ingredient_id)::text AS id,
 		s.item_type, s.product_id, s.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
-		SUM(s.quantity)::float8, SUM(s.reserved_quantity)::float8, SUM(s.available_quantity)::float8,
-		SUM(s.reorder_point)::float8, SUM(COALESCE(p.min_stock_alert, i.min_stock_alert, 0))::float8,
+		COALESCE(p.sku, i.code) AS item_code, COALESCE(p.name, i.name) AS item_name,
+		0 AS outlet_id, ''::text AS outlet_name, 'ALL'::text AS location_code,
+		SUM(s.quantity)::float8 AS quantity, SUM(s.reserved_quantity)::float8 AS reserved_quantity,
+		SUM(s.available_quantity)::float8 AS available_quantity,
+		SUM(s.reorder_point)::float8 AS reorder_point,
+		SUM(COALESCE(p.min_stock_alert, i.min_stock_alert, 0))::float8 AS min_stock_alert,
 		(SUM(s.available_quantity) <= SUM(GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)))) AS is_low_stock,
 		(SELECT MIN(b.expiry_date)::text FROM inventory.batch_stocks bs
 			JOIN inventory.item_batches b ON b.id = bs.batch_id
@@ -310,8 +418,25 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 			  AND b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30
 			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
 			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count,
-		COALESCE(u.code, ''), COALESCE(u.name, ''), COALESCE(p.unit_id, i.unit_id)
-		` + base + ` ` + where + groupBy + having + fmt.Sprintf(" ORDER BY COALESCE(p.name, i.name) ASC LIMIT %s OFFSET %s", limitIdx, offsetIdx)
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date > CURRENT_DATE + 30 AND b.expiry_date <= CURRENT_DATE + 90
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS near_batch_count,
+		COALESCE(u.code, '') AS unit_code, COALESCE(u.name, '') AS unit_name,
+		COALESCE(p.unit_id, i.unit_id) AS base_unit_id
+		` + base + ` ` + where + groupBy + having
+
+	priorityExpr := `CASE
+		WHEN q.available_quantity <= 0 OR q.quantity <= 0 THEN 1
+		WHEN q.expired_batch_count > 0 THEN 2
+		WHEN q.critical_batch_count > 0 THEN 3
+		WHEN q.reorder_point > 0 AND q.available_quantity <= q.reorder_point THEN 4
+		WHEN q.near_batch_count > 0 THEN 5
+		ELSE 6 END`
+	query := `SELECT q.*, ` + priorityExpr + ` AS status_priority FROM (` + inner + `) q ORDER BY ` +
+		stockOrderClause(f, false) + fmt.Sprintf(" LIMIT %s OFFSET %s", limitIdx, offsetIdx)
 
 	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
@@ -322,11 +447,13 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 	for rows.Next() {
 		var it domain.StockRow
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
-			&it.Quantity, &it.ReservedQty, &it.AvailableQty, &it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock,
-			&it.NearestExpiry, &it.BatchCount, &it.ExpiredBatchCount, &it.CriticalBatchCount,
-			&it.UnitCode, &it.UnitName, &it.BaseUnitID); err != nil {
+			&it.OutletID, &it.OutletName, &it.LocationCode, &it.Quantity, &it.ReservedQty, &it.AvailableQty,
+			&it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock, &it.NearestExpiry, &it.BatchCount,
+			&it.ExpiredBatchCount, &it.CriticalBatchCount, &it.NearBatchCount, &it.UnitCode, &it.UnitName,
+			&it.BaseUnitID, &it.StatusPriority); err != nil {
 			return nil, 0, err
 		}
+		applyStockStatus(&it)
 		it.Consolidated = true
 		it.Batches = []domain.StockBatch{}
 		it.OutletBreakdowns = []domain.StockOutletBreakdown{}
@@ -381,7 +508,13 @@ func (r *Repository) loadOutletBreakdowns(ctx context.Context, items []domain.St
 			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
 			  AND b.expiry_date IS NOT NULL AND b.expiry_date >= CURRENT_DATE AND b.expiry_date <= CURRENT_DATE + 30
 			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
-			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS critical_batch_count,
+		(SELECT COUNT(*)::int FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = s.outlet_id AND bs.quantity > 0 AND b.is_active = true
+			  AND b.expiry_date IS NOT NULL AND b.expiry_date > CURRENT_DATE + 30 AND b.expiry_date <= CURRENT_DATE + 90
+			  AND ((s.product_id IS NOT NULL AND b.product_id = s.product_id)
+			       OR (s.ingredient_id IS NOT NULL AND b.ingredient_id = s.ingredient_id))) AS near_batch_count
 		FROM inventory.product_stocks s
 		JOIN master.outlets o ON o.id = s.outlet_id
 		LEFT JOIN master.products p ON p.id = s.product_id
@@ -407,7 +540,7 @@ func (r *Repository) loadOutletBreakdowns(ctx context.Context, items []domain.St
 		if err := rows.Scan(&b.StockID, &itemType, &productID, &ingredientID,
 			&b.OutletID, &b.OutletName, &b.LocationCode, &b.Quantity, &b.ReservedQty, &b.AvailableQty,
 			&b.ReorderPoint, &b.MinStockAlert, &b.IsLowStock, &b.NearestExpiry, &b.BatchCount,
-			&b.ExpiredBatchCount, &b.CriticalBatchCount); err != nil {
+			&b.ExpiredBatchCount, &b.CriticalBatchCount, &b.NearBatchCount); err != nil {
 			return err
 		}
 		itemID := 0

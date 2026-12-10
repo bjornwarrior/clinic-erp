@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
+  ArrowUpDown,
   Boxes,
   CalendarClock,
   ChevronDown,
@@ -10,6 +13,7 @@ import {
   Layers,
   PackagePlus,
   Pencil,
+  RotateCcw,
   Search,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
@@ -45,6 +49,100 @@ import type {
 
 const PAGE_SIZE = 20
 
+type SortDirection = 'asc' | 'desc'
+
+/** Semantically coloured single-badge map for the most urgent stock status. */
+const STOCK_STATUS_STYLE: Record<string, { label: string; className: string }> = {
+  OUT_OF_STOCK: { label: 'Stok Habis', className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400' },
+  HAS_EXPIRED: { label: 'Ada Batch Kedaluwarsa', className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400' },
+  CRITICAL_EXPIRY: { label: 'Batch Kritis ED', className: 'bg-orange-500/15 text-orange-600 dark:text-orange-400' },
+  LOW_STOCK: { label: 'Stok Menipis', className: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' },
+  NEAR_EXPIRY: { label: 'Mendekati ED', className: 'bg-yellow-500/15 text-yellow-600 dark:text-yellow-400' },
+  SAFE: { label: 'Aman', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' },
+}
+
+function StockStatusBadge({
+  code,
+  label,
+  note,
+  testId,
+}: {
+  code: string
+  label?: string
+  note?: string | null
+  testId?: string
+}) {
+  const style = STOCK_STATUS_STYLE[code] ?? STOCK_STATUS_STYLE.SAFE
+  return (
+    <span
+      data-testid={testId}
+      title={note ?? undefined}
+      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${style.className}`}
+    >
+      {label || style.label}
+    </span>
+  )
+}
+
+/** Derives the single most urgent status for a nested outlet breakdown row. */
+function breakdownStatus(outlet: StockRow['outlet_breakdowns'][number]): { code: string; note: string | null } {
+  const lowStock = outlet.reorder_point > 0 && outlet.available_quantity <= outlet.reorder_point
+  if (outlet.available_quantity <= 0 || outlet.quantity <= 0) {
+    return { code: 'OUT_OF_STOCK', note: lowStock ? 'Stok juga di bawah batas minimum' : null }
+  }
+  if (outlet.expired_batch_count > 0) {
+    return { code: 'HAS_EXPIRED', note: lowStock ? 'Stok juga di bawah batas minimum' : null }
+  }
+  if (outlet.critical_batch_count > 0) {
+    return { code: 'CRITICAL_EXPIRY', note: lowStock ? 'Stok juga di bawah batas minimum' : null }
+  }
+  if (lowStock) return { code: 'LOW_STOCK', note: null }
+  if (outlet.near_batch_count > 0) return { code: 'NEAR_EXPIRY', note: null }
+  return { code: 'SAFE', note: null }
+}
+
+function SortableHeader({
+  column,
+  label,
+  align = 'left',
+  sortBy,
+  sortDir,
+  onSort,
+}: {
+  column: string
+  label: string
+  align?: 'left' | 'right' | 'center'
+  sortBy: string
+  sortDir: SortDirection | ''
+  onSort: (column: string) => void
+}) {
+  const active = sortBy === column && sortDir !== ''
+  const ariaSort = active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'
+  const alignment = align === 'right' ? 'justify-end' : align === 'center' ? 'justify-center' : 'justify-start'
+  return (
+    <th aria-sort={ariaSort} className={`px-3 py-3 ${align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : ''}`}>
+      <button
+        type="button"
+        onClick={() => onSort(column)}
+        className={`inline-flex w-full items-center gap-1 uppercase tracking-wider transition-colors hover:text-[var(--primary)] ${alignment} ${
+          active ? 'text-[var(--primary)]' : ''
+        }`}
+      >
+        <span>{label}</span>
+        {active ? (
+          sortDir === 'asc' ? (
+            <ArrowUp className="h-3 w-3" />
+          ) : (
+            <ArrowDown className="h-3 w-3" />
+          )
+        ) : (
+          <ArrowUpDown className="h-3 w-3 opacity-50" />
+        )}
+      </button>
+    </th>
+  )
+}
+
 function qty(value: number, unitCode: string): string {
   return `${formatNumber(value)} ${unitCode}`.trim()
 }
@@ -54,8 +152,11 @@ export function InventoryStocksPage() {
   const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
   const [itemType, setItemType] = useState<InventoryItemType | ''>('')
   const [lowStock, setLowStock] = useState(false)
+  const [expiryUrgency, setExpiryUrgency] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [sortBy, setSortBy] = useState('')
+  const [sortDir, setSortDir] = useState<SortDirection | ''>('')
   const [openingOpen, setOpeningOpen] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [reorderTarget, setReorderTarget] = useState<StockRow | null>(null)
@@ -67,10 +168,13 @@ export function InventoryStocksPage() {
     outlet_id: outletId,
     item_type: itemType,
     low_stock: lowStock,
+    expiry_urgency: expiryUrgency || undefined,
     consolidated,
     search,
     page,
     limit: PAGE_SIZE,
+    sort_by: sortBy || undefined,
+    sort_dir: sortDir || undefined,
   }
 
   const stocksQuery = useQuery({
@@ -106,6 +210,32 @@ export function InventoryStocksPage() {
       else next.add(id)
       return next
     })
+  }
+
+  // First click sorts ascending, second descending, third restores the
+  // server-side default urgency order.
+  const toggleSort = (column: string) => {
+    if (sortBy !== column) {
+      setSortBy(column)
+      setSortDir('asc')
+    } else if (sortDir === 'asc') {
+      setSortDir('desc')
+    } else {
+      setSortBy('')
+      setSortDir('')
+    }
+    setPage(1)
+  }
+
+  const resetFilters = () => {
+    setOutletId(activeOutletId ?? '')
+    setItemType('')
+    setLowStock(false)
+    setExpiryUrgency('')
+    setSearch('')
+    setSortBy('')
+    setSortDir('')
+    setPage(1)
   }
 
   return (
@@ -195,6 +325,25 @@ export function InventoryStocksPage() {
             </Field>
           </div>
           <div className="lg:col-span-2">
+            <Field label="Urgensi Kedaluwarsa">
+              <SelectInput
+                aria-label="Filter urgensi kedaluwarsa"
+                value={expiryUrgency}
+                onChange={(event) => {
+                  setExpiryUrgency(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua Urgensi ED</option>
+                <option value="EXPIRED">Ada Batch Kedaluwarsa</option>
+                <option value="CRITICAL_30">Kritis (&lt;= 30 Hari)</option>
+                <option value="WARNING_60">Peringatan (31–60 Hari)</option>
+                <option value="NOTICE_90">Perhatian (61–90 Hari)</option>
+                <option value="SAFE_OR_NONE">Aman (&gt; 90 Hari / Non-ED)</option>
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
             <Field label="Status">
               <Button
                 className="w-full"
@@ -209,12 +358,20 @@ export function InventoryStocksPage() {
               </Button>
             </Field>
           </div>
-          <div className="flex items-center justify-end lg:col-span-2">
+          <div className="flex items-center justify-between gap-2 lg:col-span-12">
             {consolidated ? (
               <Badge tone="info">Mode Konsolidasi</Badge>
             ) : (
               <Badge tone="neutral">Per Cabang</Badge>
             )}
+            <Button
+              variant="ghost"
+              onClick={resetFilters}
+              aria-label="Reset Filter"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset Filter
+            </Button>
           </div>
         </div>
       </div>
@@ -244,15 +401,48 @@ export function InventoryStocksPage() {
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <th className="px-3 py-3" />
-                  <th className="px-3 py-3">Item</th>
-                  <th className="px-3 py-3">Jenis</th>
-                  <th className="px-3 py-3">Cabang / Lokasi</th>
-                  <th className="px-3 py-3 text-right">Saldo</th>
-                  <th className="px-3 py-3 text-right">Tersedia</th>
-                  <th className="px-3 py-3 text-right">Batas Minimum</th>
-                  <th className="px-3 py-3">Kedaluwarsa Terdekat</th>
-                  <th className="px-3 py-3 text-center">Batch</th>
-                  <th className="px-3 py-3">Status</th>
+                  <SortableHeader column="item_name" label="Item" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                  <SortableHeader column="item_type" label="Jenis" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                  <SortableHeader column="outlet_name" label="Cabang / Lokasi" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                  <SortableHeader column="quantity" label="Saldo" align="right" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                  <SortableHeader
+                    column="available_quantity"
+                    label="Tersedia"
+                    align="right"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={toggleSort}
+                  />
+                  <SortableHeader
+                    column="reorder_point"
+                    label="Batas Minimum"
+                    align="right"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={toggleSort}
+                  />
+                  <SortableHeader
+                    column="nearest_expiry_date"
+                    label="Kedaluwarsa Terdekat"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={toggleSort}
+                  />
+                  <SortableHeader
+                    column="batch_count"
+                    label="Batch"
+                    align="center"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={toggleSort}
+                  />
+                  <SortableHeader
+                    column="status_priority"
+                    label="Status"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={toggleSort}
+                  />
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
@@ -377,15 +567,12 @@ function StockTableRow({
           </button>
         </td>
         <td className="px-3 py-3">
-          <div className="flex flex-col items-start gap-1">
-            <Badge tone={row.is_low_stock ? 'warning' : 'success'}>{row.is_low_stock ? 'Menipis' : 'Aman'}</Badge>
-            {row.expired_batch_count > 0 && (
-              <Badge tone="danger">{formatNumber(row.expired_batch_count)} Batch Kedaluwarsa</Badge>
-            )}
-            {row.expired_batch_count === 0 && row.critical_batch_count > 0 && (
-              <Badge tone="warning">{formatNumber(row.critical_batch_count)} Batch Kritis ED</Badge>
-            )}
-          </div>
+          <StockStatusBadge
+            testId="stock-status-badge"
+            code={row.status_code}
+            label={row.status_label}
+            note={row.secondary_status_note}
+          />
         </td>
         <td className="px-3 py-3">
           <div className="flex flex-col items-end gap-1.5">
@@ -497,15 +684,10 @@ function OutletBreakdownTable({ row }: { row: StockRow }) {
               </td>
               <td className="px-3 py-2 text-[var(--text-secondary)]">{formatDate(outlet.nearest_expiry)}</td>
               <td className="px-3 py-2 text-center">
-                <div className="flex flex-col items-center gap-1">
-                  <Badge tone={outlet.is_low_stock ? 'warning' : 'success'}>{outlet.is_low_stock ? 'Menipis' : 'Aman'}</Badge>
-                  {outlet.expired_batch_count > 0 && (
-                    <Badge tone="danger">{formatNumber(outlet.expired_batch_count)} Kedaluwarsa</Badge>
-                  )}
-                  {outlet.expired_batch_count === 0 && outlet.critical_batch_count > 0 && (
-                    <Badge tone="warning">{formatNumber(outlet.critical_batch_count)} Kritis ED</Badge>
-                  )}
-                </div>
+                {(() => {
+                  const status = breakdownStatus(outlet)
+                  return <StockStatusBadge code={status.code} note={status.note} />
+                })()}
               </td>
             </tr>
           ))}

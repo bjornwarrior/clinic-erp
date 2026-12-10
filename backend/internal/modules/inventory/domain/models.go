@@ -4,31 +4,36 @@ import "time"
 
 // StockRow is the live balance of one SKU/ingredient at one outlet.
 type StockRow struct {
-	ID                 string                 `json:"id"`
-	ItemType           string                 `json:"item_type"`
-	ProductID          *int                   `json:"product_id"`
-	IngredientID       *int                   `json:"ingredient_id"`
-	ItemCode           string                 `json:"item_code"`
-	ItemName           string                 `json:"item_name"`
-	OutletID           int                    `json:"outlet_id"`
-	OutletName         string                 `json:"outlet_name"`
-	LocationCode       string                 `json:"location_code"`
-	Quantity           float64                `json:"quantity"`
-	ReservedQty        float64                `json:"reserved_quantity"`
-	AvailableQty       float64                `json:"available_quantity"`
-	ReorderPoint       float64                `json:"reorder_point"`
-	MinStockAlert      float64                `json:"min_stock_alert"`
-	IsLowStock         bool                   `json:"is_low_stock"`
-	NearestExpiry      *string                `json:"nearest_expiry"`
-	BatchCount         int                    `json:"batch_count"`
-	CriticalBatchCount int                    `json:"critical_batch_count"`
-	ExpiredBatchCount  int                    `json:"expired_batch_count"`
-	UnitCode           string                 `json:"unit_code"`
-	UnitName           string                 `json:"unit_name"`
-	BaseUnitID         *int                   `json:"base_unit_id"`
-	Consolidated       bool                   `json:"consolidated"`
-	Batches            []StockBatch           `json:"batches"`
-	OutletBreakdowns   []StockOutletBreakdown `json:"outlet_breakdowns"`
+	ID                  string                 `json:"id"`
+	ItemType            string                 `json:"item_type"`
+	ProductID           *int                   `json:"product_id"`
+	IngredientID        *int                   `json:"ingredient_id"`
+	ItemCode            string                 `json:"item_code"`
+	ItemName            string                 `json:"item_name"`
+	OutletID            int                    `json:"outlet_id"`
+	OutletName          string                 `json:"outlet_name"`
+	LocationCode        string                 `json:"location_code"`
+	Quantity            float64                `json:"quantity"`
+	ReservedQty         float64                `json:"reserved_quantity"`
+	AvailableQty        float64                `json:"available_quantity"`
+	ReorderPoint        float64                `json:"reorder_point"`
+	MinStockAlert       float64                `json:"min_stock_alert"`
+	IsLowStock          bool                   `json:"is_low_stock"`
+	NearestExpiry       *string                `json:"nearest_expiry"`
+	BatchCount          int                    `json:"batch_count"`
+	CriticalBatchCount  int                    `json:"critical_batch_count"`
+	ExpiredBatchCount   int                    `json:"expired_batch_count"`
+	NearBatchCount      int                    `json:"near_batch_count"`
+	StatusCode          string                 `json:"status_code"`
+	StatusLabel         string                 `json:"status_label"`
+	StatusPriority      int                    `json:"status_priority"`
+	SecondaryStatusNote *string                `json:"secondary_status_note"`
+	UnitCode            string                 `json:"unit_code"`
+	UnitName            string                 `json:"unit_name"`
+	BaseUnitID          *int                   `json:"base_unit_id"`
+	Consolidated        bool                   `json:"consolidated"`
+	Batches             []StockBatch           `json:"batches"`
+	OutletBreakdowns    []StockOutletBreakdown `json:"outlet_breakdowns"`
 }
 
 // StockBatch is one active lot shown in the expandable stock row.
@@ -57,6 +62,7 @@ type StockOutletBreakdown struct {
 	BatchCount         int     `json:"batch_count"`
 	CriticalBatchCount int     `json:"critical_batch_count"`
 	ExpiredBatchCount  int     `json:"expired_batch_count"`
+	NearBatchCount     int     `json:"near_batch_count"`
 }
 
 // SearchItem is an AJAX item-search result including its base unit and
@@ -256,15 +262,17 @@ type FEFOResult struct {
 // --- Filters ----------------------------------------------------------------
 
 type StockFilter struct {
-	Search       string `query:"search"`
-	OutletID     *int   `query:"outlet_id"`
-	ItemType     string `query:"item_type"`
-	LowStock     bool   `query:"low_stock"`
-	Consolidated bool   `query:"consolidated"`
-	Page         int    `query:"page"`
-	Limit        int    `query:"limit"`
-	SortBy       string `query:"sort_by"`
-	SortOrder    string `query:"sort_order"`
+	Search        string `query:"search"`
+	OutletID      *int   `query:"outlet_id"`
+	ItemType      string `query:"item_type"`
+	LowStock      bool   `query:"low_stock"`
+	Consolidated  bool   `query:"consolidated"`
+	ExpiryUrgency string `query:"expiry_urgency"`
+	Page          int    `query:"page"`
+	Limit         int    `query:"limit"`
+	SortBy        string `query:"sort_by"`
+	SortDir       string `query:"sort_dir"`
+	SortOrder     string `query:"sort_order"`
 }
 
 type BatchFilter struct {

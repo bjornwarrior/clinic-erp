@@ -40,6 +40,7 @@ export interface StockOutletBreakdown {
   batch_count: number
   critical_batch_count: number
   expired_batch_count: number
+  near_batch_count: number
 }
 
 export interface StockRow {
@@ -62,6 +63,11 @@ export interface StockRow {
   batch_count: number
   critical_batch_count: number
   expired_batch_count: number
+  near_batch_count: number
+  status_code: string
+  status_label: string
+  status_priority: number
+  secondary_status_note: string | null
   unit_code: string
   unit_name: string
   base_unit_id: number | null
@@ -226,9 +232,11 @@ export interface StockFilter {
   item_type?: InventoryItemType | ''
   low_stock?: boolean
   consolidated?: boolean
+  expiry_urgency?: string
   page?: number
   limit?: number
   sort_by?: string
+  sort_dir?: 'asc' | 'desc'
   sort_order?: 'asc' | 'desc'
 }
 
