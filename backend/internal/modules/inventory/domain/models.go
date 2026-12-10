@@ -161,18 +161,22 @@ type MovementRow struct {
 
 // AuditRow is a human-readable inventory audit entry.
 type AuditRow struct {
-	ID          int64     `json:"id"`
-	EntityType  string    `json:"entity_type"`
-	EntityID    string    `json:"entity_id"`
-	Action      string    `json:"action"`
-	OutletID    *int      `json:"outlet_id"`
-	OutletName  *string   `json:"outlet_name"`
-	ActorUserID string    `json:"actor_user_id"`
-	ActorName   *string   `json:"actor_name"`
-	Reason      *string   `json:"reason"`
-	OldValues   any       `json:"old_values"`
-	NewValues   any       `json:"new_values"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID             int64     `json:"id"`
+	EntityType     string    `json:"entity_type"`
+	EntityID       string    `json:"entity_id"`
+	Action         string    `json:"action"`
+	OutletID       *int      `json:"outlet_id"`
+	OutletName     *string   `json:"outlet_name"`
+	ActorUserID    string    `json:"actor_user_id"`
+	ActorName      *string   `json:"actor_name"`
+	Reason         *string   `json:"reason"`
+	DocumentNumber *string   `json:"document_number"`
+	BatchNumber    *string   `json:"batch_number"`
+	ItemName       *string   `json:"item_name"`
+	ItemCode       *string   `json:"item_code"`
+	OldValues      any       `json:"old_values"`
+	NewValues      any       `json:"new_values"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 // Option is a small dropdown item.

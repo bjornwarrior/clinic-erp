@@ -47,6 +47,8 @@ import { execFileSync } from 'node:child_process'
  *     date ranges and server-side sortable headers.
  * 21. The batch page opens scoped to the active outlet (first request already
  *     sends outlet_id) and shows the per-outlet "Sisa / Awal" quantity.
+ * 22. Audit Inventory cards show document and batch badges up front, and the
+ *     search box filters by either number without raw JSON/UUID/underscore.
  */
 
 const ACCESS_TOKEN_KEY = 'access_token'
@@ -1427,4 +1429,43 @@ test('serial numbers can be registered and moved to sold', async ({ page }) => {
   expect(
     psql(`SELECT status FROM inventory.item_serial_numbers WHERE serial_number = '${NEW_SERIAL}';`),
   ).toBe('SOLD')
+})
+
+test('audit cards surface document and batch numbers and search filters by them', async ({ page }) => {
+  const transferNumber = psql(
+    `SELECT transfer_number FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}' ORDER BY created_at DESC LIMIT 1;`,
+  )
+  expect(transferNumber).toMatch(/^TRF-/)
+
+  const auditBatch = psql(
+    `SELECT entity_type || '|' || COALESCE(new_values->>'batch_number', old_values->>'batch_number')
+       FROM inventory.inventory_audit_logs
+      WHERE COALESCE(new_values->>'batch_number', old_values->>'batch_number') <> ''
+      ORDER BY created_at DESC LIMIT 1;`,
+  )
+  const [batchEntity, batchNumber] = auditBatch.split('|')
+  expect(batchNumber).toBeTruthy()
+
+  await page.goto('/inventory/audit-logs')
+
+  // Searching by the document number must keep only that document's cards and
+  // the number must be visible in the identity row without opening details.
+  await page.getByLabel('Cari audit').fill(transferNumber)
+  const documentBadge = page.getByTestId('audit-document-number').first()
+  await expect(documentBadge).toBeVisible()
+  await expect(documentBadge).toContainText(transferNumber)
+
+  // Searching by a batch number must narrow the audit trail to entries that
+  // reference that batch, again with the badge rendered up front.
+  await page.getByLabel('Filter entitas').selectOption(batchEntity)
+  await page.getByLabel('Cari audit').fill(batchNumber)
+  const batchBadge = page.getByTestId('audit-batch-number').first()
+  await expect(batchBadge).toBeVisible()
+  await expect(batchBadge).toContainText(batchNumber)
+
+  const firstCard = page.locator('div.space-y-3 > div.rounded-2xl').first()
+  const cardText = (await firstCard.innerText()).replace(/\s+/g, ' ')
+  expect(cardText).not.toContain('_')
+  expect(cardText).not.toMatch(UUID_PATTERN)
+  expect(cardText).not.toContain('{"')
 })

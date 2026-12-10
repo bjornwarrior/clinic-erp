@@ -26,6 +26,47 @@ type Service struct {
 
 func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
 
+// auditIdentity decorates an audit payload with the human-readable identifiers
+// that the Audit Inventory page renders as badges. Empty values are skipped so
+// the SQL COALESCE fallback can still resolve a legacy key.
+func auditIdentity(values map[string]any, documentNumber, batchNumber, itemName, itemCode string) map[string]any {
+	if values == nil {
+		values = make(map[string]any, 4)
+	}
+	if v := strings.TrimSpace(documentNumber); v != "" {
+		values["document_number"] = v
+	}
+	if v := strings.TrimSpace(batchNumber); v != "" {
+		values["batch_number"] = v
+	}
+	if v := strings.TrimSpace(itemName); v != "" {
+		values["item_name"] = v
+	}
+	if v := strings.TrimSpace(itemCode); v != "" {
+		values["item_code"] = v
+	}
+	return values
+}
+
+// itemAuditIdentity resolves an item name/code for audit payloads. Enrichment
+// is best-effort: a failed lookup must never abort the business transaction.
+func (s *Service) itemAuditIdentity(ctx context.Context, exec repository.DBTX, itemType string, productID, ingredientID *int) (string, string) {
+	identity, err := s.repo.GetItemIdentity(ctx, exec, itemType, productID, ingredientID)
+	if err != nil || identity == nil {
+		return "", ""
+	}
+	return identity.Name, identity.Code
+}
+
+// itemAuditIdentityByID is the same enrichment for callers that only hold the
+// generic item id (reservations and expired locks).
+func (s *Service) itemAuditIdentityByID(ctx context.Context, exec repository.DBTX, itemType string, itemID int) (string, string) {
+	if itemType == "PRODUCT" {
+		return s.itemAuditIdentity(ctx, exec, itemType, &itemID, nil)
+	}
+	return s.itemAuditIdentity(ctx, exec, itemType, nil, &itemID)
+}
+
 type PageResult[T any] struct {
 	Items   []T   `json:"items"`
 	Total   int64 `json:"total"`
@@ -86,7 +127,7 @@ func (s *Service) SetReorderPoint(ctx context.Context, stockID string, value flo
 	if err := s.repo.UpdateReorderPoint(ctx, tx, stockID, value); err != nil {
 		return nil, err
 	}
-	oldValues := map[string]any{"reorder_point": row.ReorderPoint}
+	oldValues := map[string]any{"reorder_point": row.ReorderPoint, "item_name": row.ItemName, "item_code": row.ItemCode}
 	newValues := map[string]any{
 		"reorder_point": value,
 		"item_name":     row.ItemName,
@@ -329,7 +370,8 @@ func (s *Service) OpeningBalance(ctx context.Context, req domain.OpeningBalanceR
 		return nil, err
 	}
 
-	movementID, err := s.repo.InsertMovement(ctx, tx, movementNumber("OB"), nil, outletID, "ADJUSTMENT",
+	movementNumberOB := movementNumber("OB")
+	movementID, err := s.repo.InsertMovement(ctx, tx, movementNumberOB, nil, outletID, "ADJUSTMENT",
 		strPtr("OPENING_BALANCE"), nil, trimmedPtr(req.Reason), actorID)
 	if err != nil {
 		return nil, err
@@ -340,6 +382,7 @@ func (s *Service) OpeningBalance(ctx context.Context, req domain.OpeningBalanceR
 	if err := s.repo.InsertDelta(ctx, tx, movementID, itemType, req.ProductID, req.IngredientID, outletID, req.Quantity, "ADJUSTMENT", &batchID); err != nil {
 		return nil, err
 	}
+	itemName, itemCode := s.itemAuditIdentity(ctx, tx, itemType, req.ProductID, req.IngredientID)
 	newValues := map[string]any{
 		"batch_number":  batchNumber,
 		"quantity":      req.Quantity,
@@ -347,6 +390,7 @@ func (s *Service) OpeningBalance(ctx context.Context, req domain.OpeningBalanceR
 		"location":      location,
 		"movement_type": "SALDO_AWAL",
 	}
+	newValues = auditIdentity(newValues, movementNumberOB, batchNumber, itemName, itemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", batchID, "CREATED", &outletID, actorID, trimmedPtr(req.Reason), nil, newValues); err != nil {
 		return nil, err
 	}
@@ -394,7 +438,8 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 	if idempotencyKey != "" {
 		keyPtr = &idempotencyKey
 	}
-	movementID, err := s.repo.InsertMovement(ctx, tx, movementNumber("MV"), keyPtr, outletID, req.MovementType,
+	movementNo := movementNumber("MV")
+	movementID, err := s.repo.InsertMovement(ctx, tx, movementNo, keyPtr, outletID, req.MovementType,
 		strPtr("MANUAL"), trimmedPtr(req.ReferenceNumber), trimmedPtr(req.Notes), actorID)
 	if err != nil {
 		if errors.Is(err, repository.ErrDuplicate) && idempotencyKey != "" {
@@ -407,6 +452,7 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 	}
 
 	auditItems := make([]map[string]any, 0, len(req.Items))
+	firstItemName, firstItemCode, firstBatchNumber := "", "", ""
 	for _, raw := range req.Items {
 		item := raw
 		itemType, err := normalizeItemRefs(item.ItemType, &item.ProductID, &item.IngredientID)
@@ -426,12 +472,19 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 		if err := s.repo.EnsureStockRow(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location, nil); err != nil {
 			return nil, err
 		}
+		itemNameText, itemCodeText := s.itemAuditIdentity(ctx, tx, itemType, item.ProductID, item.IngredientID)
+		if firstItemName == "" {
+			firstItemName, firstItemCode = itemNameText, itemCodeText
+		}
 
 		if req.Direction == "IN" {
 			batchNumber := strings.ToUpper(strings.TrimSpace(valueOr(item.BatchNumber, movementNumber("BTH"))))
 			batchID, err := s.repo.UpsertBatch(ctx, tx, itemType, item.ProductID, item.IngredientID, batchNumber, item.SupplierID, item.ManufacturedDate, item.ExpiryDate, item.Quantity)
 			if err != nil {
 				return nil, err
+			}
+			if firstBatchNumber == "" {
+				firstBatchNumber = batchNumber
 			}
 			if err := s.repo.AddBatchStock(ctx, tx, batchID, outletID, item.Quantity); err != nil {
 				return nil, err
@@ -456,6 +509,7 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 			}
 			auditItems = append(auditItems, map[string]any{
 				"item_type": itemType, "product_id": item.ProductID, "ingredient_id": item.IngredientID,
+				"item_name": itemNameText, "item_code": itemCodeText,
 				"quantity": item.Quantity, "batch_number": batchNumber, "direction": "IN",
 			})
 			continue
@@ -470,8 +524,9 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 		}
 
 		type allocation struct {
-			batchID  string
-			quantity float64
+			batchID     string
+			batchNumber string
+			quantity    float64
 		}
 		allocations := make([]allocation, 0)
 		remaining := item.Quantity
@@ -484,7 +539,11 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 			if available+1e-9 < remaining {
 				return nil, fmt.Errorf("%w: batch terpilih hanya tersedia %.4f", ErrInsufficientStock, available)
 			}
-			allocations = append(allocations, allocation{batchID: batchID, quantity: remaining})
+			batchNumber := ""
+			if batch, err := s.repo.GetBatch(ctx, tx, batchID); err == nil && batch != nil {
+				batchNumber = batch.BatchNumber
+			}
+			allocations = append(allocations, allocation{batchID: batchID, batchNumber: batchNumber, quantity: remaining})
 			remaining = 0
 		} else {
 			lots, err := s.repo.LockFEFOLots(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location)
@@ -499,7 +558,7 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 				if take > remaining {
 					take = remaining
 				}
-				allocations = append(allocations, allocation{batchID: lot.BatchID, quantity: take})
+				allocations = append(allocations, allocation{batchID: lot.BatchID, batchNumber: lot.BatchNumber, quantity: take})
 				remaining -= take
 			}
 		}
@@ -510,7 +569,11 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 		if err := s.repo.AddStock(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location, -item.Quantity); err != nil {
 			return nil, err
 		}
+		batchNumberText := ""
 		for _, a := range allocations {
+			if batchNumberText == "" {
+				batchNumberText = a.batchNumber
+			}
 			if err := s.repo.AddBatchStock(ctx, tx, a.batchID, outletID, -a.quantity); err != nil {
 				return nil, fmt.Errorf("%w (batch %s, qty %.4f, lots %+v)", err, a.batchID, a.quantity, allocations)
 			}
@@ -528,18 +591,24 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 				return nil, err
 			}
 		}
+		if firstBatchNumber == "" {
+			firstBatchNumber = batchNumberText
+		}
 		auditItems = append(auditItems, map[string]any{
 			"item_type": itemType, "product_id": item.ProductID, "ingredient_id": item.IngredientID,
+			"item_name": itemNameText, "item_code": itemCodeText, "batch_number": batchNumberText,
 			"quantity": item.Quantity, "direction": "OUT", "fefo_allocations": len(allocations),
 		})
 	}
 
 	newValues := map[string]any{
-		"movement_type": req.MovementType,
-		"direction":     req.Direction,
-		"items":         auditItems,
-		"reference":     req.ReferenceNumber,
+		"movement_type":   req.MovementType,
+		"direction":       req.Direction,
+		"items":           auditItems,
+		"reference":       req.ReferenceNumber,
+		"movement_number": movementNo,
 	}
+	newValues = auditIdentity(newValues, movementNo, firstBatchNumber, firstItemName, firstItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_MOVEMENT", movementID, "POSTED", &outletID, actorID, trimmedPtr(req.Reason), nil, newValues); err != nil {
 		return nil, err
 	}
@@ -618,8 +687,10 @@ func (s *Service) SetBatchQuarantine(ctx context.Context, batchID string, active
 		return err
 	}
 	action := "UPDATED"
-	oldValues := map[string]any{"is_active": batch.IsActive}
-	newValues := map[string]any{"is_active": active, "batch_number": batch.BatchNumber}
+	itemNameText, itemCodeText := s.itemAuditIdentity(ctx, tx, batch.ItemType, batch.ProductID, batch.IngredientID)
+	oldValues := map[string]any{"is_active": batch.IsActive, "batch_number": batch.BatchNumber}
+	newValues := auditIdentity(map[string]any{"is_active": active, "batch_number": batch.BatchNumber},
+		"", batch.BatchNumber, itemNameText, itemCodeText)
 	if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", batchID, action, nil, actorID, trimmedPtr(reason), oldValues, newValues); err != nil {
 		return err
 	}

@@ -68,6 +68,7 @@ func (s *Service) CreateTransfer(ctx context.Context, req domain.TransferCreateR
 	if err != nil {
 		return nil, err
 	}
+	firstItemName, firstItemCode, firstBatchNumber := "", "", ""
 	for _, raw := range req.Items {
 		item := raw
 		itemType, err := normalizeItemRefs(item.ItemType, &item.ProductID, &item.IngredientID)
@@ -83,19 +84,28 @@ func (s *Service) CreateTransfer(ctx context.Context, req domain.TransferCreateR
 		if err := applyInputUnit(ctx, tx, itemType, item.ProductID, item.IngredientID, item.InputUnitID, &item.Quantity, nil); err != nil {
 			return nil, err
 		}
+		if firstItemName == "" {
+			firstItemName, firstItemCode = s.itemAuditIdentity(ctx, tx, itemType, item.ProductID, item.IngredientID)
+		}
+		if item.BatchID != nil && strings.TrimSpace(*item.BatchID) != "" && firstBatchNumber == "" {
+			if batch, err := s.repo.GetBatch(ctx, tx, strings.TrimSpace(*item.BatchID)); err == nil && batch != nil {
+				firstBatchNumber = batch.BatchNumber
+			}
+		}
 		if _, err := s.repo.InsertTransferItem(ctx, tx, transferID, itemType, item.ProductID, item.IngredientID,
 			trimmedPtr(item.BatchID), item.Quantity, 0, nil); err != nil {
 			return nil, err
 		}
 	}
+	newValues := auditIdentity(map[string]any{
+		"transfer_number":  number,
+		"source_outlet_id": sourceID,
+		"target_outlet_id": req.TargetOutletID,
+		"status":           status,
+		"line_count":       len(req.Items),
+	}, number, firstBatchNumber, firstItemName, firstItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", transferID, "CREATED", &sourceID, actorID, trimmedPtr(req.Notes),
-		nil, map[string]any{
-			"transfer_number":  number,
-			"source_outlet_id": sourceID,
-			"target_outlet_id": req.TargetOutletID,
-			"status":           status,
-			"line_count":       len(req.Items),
-		}); err != nil {
+		nil, newValues); err != nil {
 		return nil, err
 	}
 
@@ -164,17 +174,32 @@ func (s *Service) ApproveTransfer(ctx context.Context, id, actorID string) (*dom
 		if err := s.repo.AddReservedQuantity(ctx, tx, item.ItemType, itemID, transfer.SourceOutletID, item.QuantityRequested); err != nil {
 			return nil, err
 		}
+		batchNumber := ""
+		if item.BatchNumber != nil {
+			batchNumber = *item.BatchNumber
+		}
+		itemName, itemCode := s.itemAuditIdentity(ctx, tx, item.ItemType, item.ProductID, item.IngredientID)
+		reservedValues := auditIdentity(map[string]any{
+			"quantity":         item.QuantityRequested,
+			"reservation_type": "TRANSFER",
+			"transfer_id":      transfer.ID,
+			"reference_number": ref,
+		}, ref, batchNumber, itemName, itemCode)
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", resID, "RESERVED", &transfer.SourceOutletID, actorID, &ref,
-			nil, map[string]any{"quantity": item.QuantityRequested, "reservation_type": "TRANSFER", "transfer_id": transfer.ID}); err != nil {
+			nil, reservedValues); err != nil {
 			return nil, err
 		}
 	}
 	if err := s.repo.SetTransferStatus(ctx, tx, id, "APPROVED", &actorID); err != nil {
 		return nil, err
 	}
+	approvedValues := auditIdentity(map[string]any{
+		"status":         "APPROVED",
+		"reserved_until": expiry.Format(time.RFC3339),
+	}, transfer.TransferNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", id, "APPROVED", &transfer.SourceOutletID, actorID, nil,
-		map[string]any{"status": transfer.Status},
-		map[string]any{"status": "APPROVED", "reserved_until": expiry.Format(time.RFC3339)}); err != nil {
+		map[string]any{"status": transfer.Status, "transfer_number": transfer.TransferNumber},
+		approvedValues); err != nil {
 		return nil, err
 	}
 
@@ -348,12 +373,27 @@ func (s *Service) ShipTransfer(ctx context.Context, id string, req domain.Transf
 		}
 	}
 
+	shippedItemName, shippedItemCode, shippedBatchNumber := "", "", ""
+	for _, line := range transfer.Items {
+		if shippedItemName == "" {
+			shippedItemName, shippedItemCode = s.itemAuditIdentity(ctx, tx, line.ItemType, line.ProductID, line.IngredientID)
+		}
+		if shippedBatchNumber == "" && line.BatchNumber != nil {
+			shippedBatchNumber = *line.BatchNumber
+		}
+	}
+
 	if err := s.repo.SetTransferStatus(ctx, tx, id, "IN_TRANSIT", nil); err != nil {
 		return nil, err
 	}
+	shippedValues := auditIdentity(map[string]any{
+		"status":          "IN_TRANSIT",
+		"tracking_number": req.TrackingNumber,
+		"courier_id":      req.CourierID,
+	}, transfer.TransferNumber, shippedBatchNumber, shippedItemName, shippedItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", id, "SHIPPED", &transfer.SourceOutletID, actorID, trimmedPtr(req.Notes),
-		map[string]any{"status": transfer.Status},
-		map[string]any{"status": "IN_TRANSIT", "tracking_number": req.TrackingNumber, "courier_id": req.CourierID}); err != nil {
+		map[string]any{"status": transfer.Status, "transfer_number": transfer.TransferNumber},
+		shippedValues); err != nil {
 		return nil, err
 	}
 
@@ -549,15 +589,22 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 				if err != nil {
 					return nil, err
 				}
+				freightItemName, freightItemCode := s.itemAuditIdentity(ctx, tx, layer.itemType, layer.productID, layer.ingredientID)
+				freightBatchNumber := ""
+				if batch, err := s.repo.GetBatch(ctx, tx, layer.batchID); err == nil && batch != nil {
+					freightBatchNumber = batch.BatchNumber
+				}
+				freightValues := auditIdentity(map[string]any{
+					"item_type":            layer.itemType,
+					"batch_id":             layer.batchID,
+					"batch_number":         freightBatchNumber,
+					"amount":               allocated.InexactFloat64(),
+					"per_unit":             perUnit,
+					"source_document_type": "STOCK_TRANSFER",
+					"transfer_number":      transfer.TransferNumber,
+				}, transfer.TransferNumber, freightBatchNumber, freightItemName, freightItemCode)
 				if err := s.repo.InsertAudit(ctx, tx, "COST_ADJUSTMENT", adjustmentID, "POSTED", &transfer.TargetOutletID, actorID, &freightNotes,
-					nil, map[string]any{
-						"item_type":            layer.itemType,
-						"batch_id":             layer.batchID,
-						"amount":               allocated.InexactFloat64(),
-						"per_unit":             perUnit,
-						"source_document_type": "STOCK_TRANSFER",
-						"transfer_number":      transfer.TransferNumber,
-					}); err != nil {
+					nil, freightValues); err != nil {
 					return nil, err
 				}
 			}
@@ -589,9 +636,22 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	if err := s.repo.SetTransferStatus(ctx, tx, id, finalStatus, nil); err != nil {
 		return nil, err
 	}
+	receivedItemName, receivedItemCode, receivedBatchNumber := "", "", ""
+	for _, line := range transfer.Items {
+		if receivedItemName == "" {
+			receivedItemName, receivedItemCode = s.itemAuditIdentity(ctx, tx, line.ItemType, line.ProductID, line.IngredientID)
+		}
+		if receivedBatchNumber == "" && line.BatchNumber != nil {
+			receivedBatchNumber = *line.BatchNumber
+		}
+	}
+	receivedValues := auditIdentity(map[string]any{
+		"status":          finalStatus,
+		"transfer_number": transfer.TransferNumber,
+	}, transfer.TransferNumber, receivedBatchNumber, receivedItemName, receivedItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", id, "RECEIVED", &transfer.TargetOutletID, actorID, trimmedPtr(req.Notes),
-		map[string]any{"status": transfer.Status},
-		map[string]any{"status": finalStatus}); err != nil {
+		map[string]any{"status": transfer.Status, "transfer_number": transfer.TransferNumber},
+		receivedValues); err != nil {
 		return nil, err
 	}
 
@@ -624,17 +684,26 @@ func (s *Service) CancelTransfer(ctx context.Context, id, reason, actorID string
 		return nil, err
 	}
 	for _, ref := range released {
+		releaseName, releaseCode := s.itemAuditIdentityByID(ctx, tx, ref.ItemType, ref.ItemID)
+		releaseValues := auditIdentity(map[string]any{
+			"status":   "RELEASED",
+			"quantity": ref.Quantity,
+		}, transfer.TransferNumber, "", releaseName, releaseCode)
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", ref.ID, "RELEASED", &ref.OutletID, actorID, trimmedPtr(&reason),
 			map[string]any{"status": "ACTIVE", "quantity": ref.Quantity},
-			map[string]any{"status": "RELEASED", "quantity": ref.Quantity}); err != nil {
+			releaseValues); err != nil {
 			return nil, err
 		}
 	}
 	if err := s.repo.SetTransferStatus(ctx, tx, id, "CANCELLED", nil); err != nil {
 		return nil, err
 	}
+	cancelValues := auditIdentity(map[string]any{
+		"status":         "CANCELLED",
+		"released_locks": len(released),
+	}, transfer.TransferNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", id, "CANCELLED", &transfer.SourceOutletID, actorID, trimmedPtr(&reason),
-		map[string]any{"status": transfer.Status}, map[string]any{"status": "CANCELLED", "released_locks": len(released)}); err != nil {
+		map[string]any{"status": transfer.Status, "transfer_number": transfer.TransferNumber}, cancelValues); err != nil {
 		return nil, err
 	}
 

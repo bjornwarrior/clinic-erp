@@ -59,13 +59,14 @@ func (s *Service) CreateStockCount(ctx context.Context, req domain.StockCountCre
 			return nil, err
 		}
 	}
+	countValues := auditIdentity(map[string]any{
+		"count_number": number,
+		"count_type":   req.CountType,
+		"line_count":   len(batches),
+		"status":       "IN_PROGRESS",
+	}, number, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", countID, "CREATED", &outletID, actorID, trimmedPtr(req.Notes),
-		nil, map[string]any{
-			"count_number": number,
-			"count_type":   req.CountType,
-			"line_count":   len(batches),
-			"status":       "IN_PROGRESS",
-		}); err != nil {
+		nil, countValues); err != nil {
 		return nil, err
 	}
 	if err := s.repo.SetStockCountStatus(ctx, tx, countID, "IN_PROGRESS", nil); err != nil {
@@ -121,8 +122,9 @@ func (s *Service) UpdateStockCountItems(ctx context.Context, id string, req doma
 		}
 		updated = append(updated, map[string]any{"id": raw.ID, "physical_qty": qty, "system_qty": line.SystemQty})
 	}
+	updatedValues := auditIdentity(map[string]any{"updated_lines": updated}, count.CountNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", id, "UPDATED", &count.OutletID, actorID, nil,
-		map[string]any{"status": count.Status}, map[string]any{"updated_lines": updated}); err != nil {
+		map[string]any{"status": count.Status, "count_number": count.CountNumber}, updatedValues); err != nil {
 		return nil, err
 	}
 	result, err := s.repo.GetStockCount(ctx, tx, id, false)
@@ -159,7 +161,9 @@ func (s *Service) SubmitStockCount(ctx context.Context, id, actorID string) (*do
 			return nil, err
 		}
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", id, "POSTED", &count.OutletID, actorID, strPtr("Seluruh selisih nol"),
-			map[string]any{"status": count.Status}, map[string]any{"status": "RECONCILED", "variance_lines": 0}); err != nil {
+			map[string]any{"status": count.Status, "count_number": count.CountNumber},
+			auditIdentity(map[string]any{"status": "RECONCILED", "variance_lines": 0},
+				count.CountNumber, "", "", "")); err != nil {
 			return nil, err
 		}
 	} else {
@@ -178,13 +182,23 @@ func (s *Service) SubmitStockCount(ctx context.Context, id, actorID string) (*do
 		if err := s.repo.SetStockCountStatus(ctx, tx, id, "DIFFERENCE_FOUND", &actorID); err != nil {
 			return nil, err
 		}
+		approvedValues := auditIdentity(map[string]any{
+			"status":            "DIFFERENCE_FOUND",
+			"adjustment_number": number,
+			"variance_lines":    len(variances),
+		}, count.CountNumber, "", "", "")
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", id, "APPROVED", &count.OutletID, actorID, nil,
-			map[string]any{"status": count.Status},
-			map[string]any{"status": "DIFFERENCE_FOUND", "adjustment_number": number, "variance_lines": len(variances)}); err != nil {
+			map[string]any{"status": count.Status, "count_number": count.CountNumber},
+			approvedValues); err != nil {
 			return nil, err
 		}
+		adjustmentValues := auditIdentity(map[string]any{
+			"adjustment_number": number,
+			"adjustment_type":   "OPNAME_VARIANCE",
+			"stock_count_id":    id,
+		}, number, "", "", "")
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_ADJUSTMENT", adjustmentID, "CREATED", &count.OutletID, actorID, nil,
-			nil, map[string]any{"adjustment_number": number, "adjustment_type": "OPNAME_VARIANCE", "stock_count_id": id}); err != nil {
+			nil, adjustmentValues); err != nil {
 			return nil, err
 		}
 	}
@@ -240,6 +254,7 @@ func (s *Service) CreateAdjustment(ctx context.Context, req domain.AdjustmentCre
 	if err != nil {
 		return nil, err
 	}
+	firstItemName, firstItemCode, firstBatchNumber := "", "", ""
 	for _, raw := range req.Items {
 		item := raw
 		itemType, err := normalizeItemRefs(item.ItemType, &item.ProductID, &item.IngredientID)
@@ -252,6 +267,9 @@ func (s *Service) CreateAdjustment(ctx context.Context, req domain.AdjustmentCre
 		if err := s.repo.ItemExists(ctx, tx, itemType, item.ProductID, item.IngredientID); err != nil {
 			return nil, err
 		}
+		if firstItemName == "" {
+			firstItemName, firstItemCode = s.itemAuditIdentity(ctx, tx, itemType, item.ProductID, item.IngredientID)
+		}
 		if item.BatchID != nil && strings.TrimSpace(*item.BatchID) != "" {
 			batchID := strings.TrimSpace(*item.BatchID)
 			batch, err := s.repo.GetBatch(ctx, tx, batchID)
@@ -260,6 +278,9 @@ func (s *Service) CreateAdjustment(ctx context.Context, req domain.AdjustmentCre
 			}
 			if batch.ItemType != itemType {
 				return nil, fmt.Errorf("%w: batch tidak sesuai dengan tipe item", ErrInvalidRequest)
+			}
+			if firstBatchNumber == "" {
+				firstBatchNumber = batch.BatchNumber
 			}
 			item.BatchID = &batchID
 		} else {
@@ -270,8 +291,13 @@ func (s *Service) CreateAdjustment(ctx context.Context, req domain.AdjustmentCre
 			return nil, err
 		}
 	}
+	adjustmentValues := auditIdentity(map[string]any{
+		"adjustment_number": number,
+		"adjustment_type":   adjType,
+		"line_count":        len(req.Items),
+	}, number, firstBatchNumber, firstItemName, firstItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_ADJUSTMENT", adjID, "CREATED", &outletID, actorID, &req.Reason,
-		nil, map[string]any{"adjustment_number": number, "adjustment_type": adjType, "line_count": len(req.Items)}); err != nil {
+		nil, adjustmentValues); err != nil {
 		return nil, err
 	}
 
@@ -437,7 +463,15 @@ func (s *Service) PostAdjustment(ctx context.Context, id, actorID string) (*doma
 			return nil, err
 		}
 	}
-	newValues := map[string]any{
+	postedItemName, postedItemCode, postedBatchNumber := "", "", ""
+	if len(adj.Items) > 0 {
+		postedItemName = adj.Items[0].ItemName
+		postedItemCode = adj.Items[0].ItemCode
+		if adj.Items[0].BatchNumber != nil {
+			postedBatchNumber = *adj.Items[0].BatchNumber
+		}
+	}
+	newValues := auditIdentity(map[string]any{
 		"status":                "POSTED",
 		"adjustment_number":     adj.AdjustmentNumber,
 		"value_before":          beforeValue,
@@ -445,9 +479,9 @@ func (s *Service) PostAdjustment(ctx context.Context, id, actorID string) (*doma
 		"net_value_change":      afterValue - beforeValue,
 		"movement_number":       movementNumber("ADJP"),
 		"stock_count_reference": adj.StockCountID,
-	}
+	}, adj.AdjustmentNumber, postedBatchNumber, postedItemName, postedItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_ADJUSTMENT", id, "POSTED", &adj.OutletID, actorID, &adj.Reason,
-		map[string]any{"status": adj.Status}, newValues); err != nil {
+		map[string]any{"status": adj.Status, "adjustment_number": adj.AdjustmentNumber}, newValues); err != nil {
 		return nil, err
 	}
 

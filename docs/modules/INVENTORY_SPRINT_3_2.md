@@ -2,7 +2,7 @@
 
 Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real Available-to-Promise (ATP)** dan mesin reservasi, **transfer antar-cabang** lengkap dengan status *in-transit* dan barang rusak, **stock opname** + berita acara penyesuaian, **valuasi FIFO / Moving Average** dengan **landed cost**, **nomor seri & garansi**, serta **idempotent offline delta sync**.
 
-> **Status:** Sprint 3.2 **SELESAI ✅** dan telah disempurnakan (filter/KPI/sort server-side, ongkos kirim transfer → landed cost otomatis, landed cost per batch, saldo awal batch per cabang) — seluruh gate `go build`, `go vet`, `go test`, `npm run -s build`, dan **18 skenario Playwright** lulus. Referensi requirement: `docs/prd/012_prd_sprint_3_2_transfer_antar_cabang_stock_opname_valuasi_hpp_reservasi_stok.md`.
+> **Status:** Sprint 3.2 **SELESAI ✅** dan telah disempurnakan (filter/KPI/sort server-side, ongkos kirim transfer → landed cost otomatis, landed cost per batch, saldo awal batch per cabang, identitas dokumen & batch pada audit) — seluruh gate `go build`, `go vet`, `go test`, `npm run -s build`, dan **19 skenario Playwright** lulus. Referensi requirement: `docs/prd/012_prd_sprint_3_2_transfer_antar_cabang_stock_opname_valuasi_hpp_reservasi_stok.md`.
 
 ---
 
@@ -26,7 +26,8 @@ Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real
 | Frontend opname | `frontend/src/modules/inventory/InventoryOpnamePage.tsx` | Selesai |
 | Frontend valuasi | `frontend/src/modules/inventory/InventoryValuationPage.tsx` | Selesai |
 | Frontend nomor seri | `frontend/src/modules/inventory/InventoryBatchesPage.tsx` (tab baru) | Selesai |
-| E2E | `frontend/e2e/inventory-module.spec.ts` (18 skenario) | Selesai |
+| Frontend audit inventory | `frontend/src/modules/inventory/InventoryAuditLogsPage.tsx` | Selesai |
+| E2E | `frontend/e2e/inventory-module.spec.ts` (19 skenario) | Selesai |
 
 ---
 
@@ -184,6 +185,15 @@ stateDiagram-v2
 
 ---
 
+## 7.2 Identitas Dokumen & Batch pada Audit Inventory
+
+- Setiap audit mutasi/transaksi menyisipkan identitas manusiawi ke `new_values` (dan `old_values` bila relevan): `document_number` (`TRF-`, `OPN-`, `ADJ-`, `MV-`, `OB-`, nomor referensi, atau nomor seri), `batch_number` (`BTH-`), `item_name`, dan `item_code`.
+- `GET /api/v1/inventory/audit-logs` mengembalikan `document_number`, `batch_number`, `item_name`, dan `item_code` sebagai field tersendiri. Query mengekstraknya lewat `COALESCE(new_values, old_values)` dengan rantai kunci lama (`transfer_number`, `count_number`, `adjustment_number`, `movement_number`, `reference_number`, `serial_number`, `product_name`, `ingredient_name`, `sku`), sehingga audit lama tetap terbaca tanpa migrasi data.
+- Filter `search` mencakup nomor dokumen, nomor batch, nama/kode item, pelaku, alasan, nama cabang, serta `new_values::text`/`old_values::text`.
+- Kartu audit menampilkan badge monospace **Dokumen: …** dan **Batch: …** di baris identitas (tanpa membuka rincian), dengan judul kartu berupa nama item + kode item. Rincian tetap disajikan sebagai tabel `Atribut | Sebelum | Sesudah` berwarna, tanpa underscore, UUID mentah, atau dump JSON.
+
+---
+
 ## 8. Kontrak API (24 Endpoint Baru)
 
 | Grup | Method & Path | Permission |
@@ -251,13 +261,14 @@ Hasil terakhir:
 
 - `go build` / `go vet` / `go test ./internal/modules/...` — **PASS** (termasuk `inventory_ops_integration_test.go`).
 - `npm run -s build` — **PASS** tanpa error TypeScript.
-- Playwright `inventory-module.spec.ts` — **18/18 PASS**, termasuk:
+- Playwright `inventory-module.spec.ts` — **19/19 PASS**, termasuk:
   1. Real ATP, indikator kunci, dan pelepasan kunci memulihkan ketersediaan.
   2. Transfer end-to-end: pengajuan → setujui → kirim FEFO dengan kurir/resi + **ongkos kirim** → terima dengan barang rusak (`WASTE`), lalu verifikasi landed cost otomatis (`Transfer Antar-Cabang`).
   3. Stock opname: 4 KPI card, kolom **Selisih Satuan**, sorting server-side, selisih fisik → submit `DIFFERENCE_FOUND` → posting penyesuaian menurunkan saldo.
   4. Valuasi: ekspansi lapisan FIFO, landed cost proporsional, dan **landed cost spesifik batch** yang hanya menaikkan lapisan batch terpilih.
   5. Nomor seri: registrasi perangkat lalu ubah status menjadi `SOLD`.
   6. **Batch per cabang:** membuka `/inventory/batches` dengan cabang aktif langsung mengirim `outlet_id` pada fetch pertama (tanpa baris cabang lain), dan setelah transfer parsial diterima cabang tujuan menampilkan **`Sisa / Awal`** `1 / 1` (bukan total lot global `1 / 5`) beserta tooltip total lot global.
+  7. **Audit Inventory:** kartu audit menampilkan badge **Dokumen** dan **Batch** tanpa membuka rincian, dan pencarian memakai nomor dokumen maupun nomor batch menyaring catatan dengan tepat tanpa underscore/UUID/JSON mentah.
 - Grid filter 12 kolom + **Reset Filter** diverifikasi pada halaman stok, batch, mutasi, audit, transfer, opname, dan valuasi tanpa UUID mentah/underscore/error konsol.
 
 ---

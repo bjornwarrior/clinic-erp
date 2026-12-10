@@ -211,6 +211,10 @@ export interface InventoryAuditRow {
   actor_user_id: string
   actor_name: string | null
   reason: string | null
+  document_number?: string | null
+  batch_number?: string | null
+  item_name?: string | null
+  item_code?: string | null
   old_values: Record<string, unknown> | null
   new_values: Record<string, unknown> | null
   created_at: string

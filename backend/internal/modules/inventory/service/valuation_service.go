@@ -69,8 +69,15 @@ func (s *Service) CreateCostAdjustment(ctx context.Context, req domain.CostAdjus
 	if err != nil {
 		return "", err
 	}
+	batchNumber := ""
+	if batchID != nil {
+		if batch, err := s.repo.GetBatch(ctx, tx, *batchID); err == nil && batch != nil {
+			batchNumber = batch.BatchNumber
+		}
+	}
+	itemName, itemCode := s.itemAuditIdentity(ctx, tx, itemType, req.ProductID, req.IngredientID)
 	if err := s.repo.InsertAudit(ctx, tx, "COST_ADJUSTMENT", id, "POSTED", &outletID, actorID, trimmedPtr(req.Notes),
-		nil, map[string]any{
+		nil, auditIdentity(map[string]any{
 			"item_type":   itemType,
 			"item_id":     itemID,
 			"batch_id":    batchID,
@@ -78,7 +85,7 @@ func (s *Service) CreateCostAdjustment(ctx context.Context, req domain.CostAdjus
 			"per_unit":    perUnit,
 			"total_layer": total,
 			"adjustment":  req.AdjustmentType,
-		}); err != nil {
+		}, "", batchNumber, itemName, itemCode)); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {

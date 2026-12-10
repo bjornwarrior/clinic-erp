@@ -35,6 +35,7 @@ func (s *Service) CreateSerialNumber(ctx context.Context, req domain.SerialNumbe
 		return nil, err
 	}
 	var batchID *string
+	batchNumber := ""
 	if req.BatchID != nil && strings.TrimSpace(*req.BatchID) != "" {
 		id := strings.TrimSpace(*req.BatchID)
 		batch, err := s.repo.GetBatch(ctx, tx, id)
@@ -45,14 +46,21 @@ func (s *Service) CreateSerialNumber(ctx context.Context, req domain.SerialNumbe
 			return nil, fmt.Errorf("%w: batch tidak sesuai dengan produk", ErrInvalidRequest)
 		}
 		batchID = &id
+		batchNumber = batch.BatchNumber
 	}
 	id, err := s.repo.InsertSerialNumber(ctx, tx, req.ProductID, req.SerialNumber, batchID, outletID,
 		datePtr(req.WarrantyStart), datePtr(req.WarrantyEnd))
 	if err != nil {
 		return nil, err
 	}
+	itemName, itemCode := s.itemAuditIdentity(ctx, tx, "PRODUCT", &req.ProductID, nil)
+	serialValues := auditIdentity(map[string]any{
+		"serial_number": req.SerialNumber,
+		"product_id":    req.ProductID,
+		"status":        "IN_STOCK",
+	}, req.SerialNumber, batchNumber, itemName, itemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "ITEM_SERIAL", id, "CREATED", outletID, actorID, nil,
-		nil, map[string]any{"serial_number": req.SerialNumber, "product_id": req.ProductID, "status": "IN_STOCK"}); err != nil {
+		nil, serialValues); err != nil {
 		return nil, err
 	}
 	result, err := s.repo.GetSerialNumber(ctx, tx, id, false)
@@ -85,8 +93,17 @@ func (s *Service) UpdateSerialNumber(ctx context.Context, id string, req domain.
 		datePtr(req.WarrantyStart), datePtr(req.WarrantyEnd)); err != nil {
 		return nil, err
 	}
-	oldValues := map[string]any{"status": before.Status, "warranty_end": before.WarrantyEnd}
-	newValues := map[string]any{"status": req.Status, "warranty_end": req.WarrantyEnd, "serial_number": before.SerialNumber}
+	batchNumber := ""
+	if before.BatchNumber != nil {
+		batchNumber = *before.BatchNumber
+	}
+	oldValues := auditIdentity(map[string]any{"status": before.Status, "warranty_end": before.WarrantyEnd},
+		before.SerialNumber, batchNumber, before.ProductName, before.ProductCode)
+	newValues := auditIdentity(map[string]any{
+		"status":        req.Status,
+		"warranty_end":  req.WarrantyEnd,
+		"serial_number": before.SerialNumber,
+	}, before.SerialNumber, batchNumber, before.ProductName, before.ProductCode)
 	if err := s.repo.InsertAudit(ctx, tx, "ITEM_SERIAL", id, "UPDATED", before.OutletID, actorID, nil, oldValues, newValues); err != nil {
 		return nil, err
 	}

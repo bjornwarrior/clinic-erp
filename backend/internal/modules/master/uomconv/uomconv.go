@@ -277,7 +277,7 @@ func (s *Service) Create(ctx context.Context, itemType string, itemID int, req C
 	if req.ConversionFactor <= 0 {
 		return nil, fmt.Errorf("%w: rasio konversi harus lebih dari 0", ErrInvalidItem)
 	}
-	_, name, base, err := loadItem(ctx, s.db, t, itemID)
+	code, name, base, err := loadItem(ctx, s.db, t, itemID)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +314,7 @@ func (s *Service) Create(ctx context.Context, itemType string, itemID int, req C
 		return nil, fmt.Errorf("load satuan kemasan: %w", err)
 	}
 	newValues := map[string]any{
-		"item_type": t, "item_name": name,
+		"item_type": t, "item_name": name, "item_code": code,
 		"from_unit_id": req.FromUnitID, "from_unit_code": fromUnitCode, "from_unit_name": fromUnitName,
 		"to_unit_id": base.ID, "to_unit_code": base.Code, "to_unit_name": base.Name,
 		"conversion_factor":   req.ConversionFactor,
@@ -337,6 +337,10 @@ func (s *Service) Delete(ctx context.Context, itemType string, itemID, convID in
 		return err
 	}
 	col := idColumn(t)
+	itemCode, itemName, _, err := loadItem(ctx, s.db, t, itemID)
+	if err != nil {
+		return err
+	}
 
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -369,11 +373,13 @@ func (s *Service) Delete(ctx context.Context, itemType string, itemID, convID in
 		return fmt.Errorf("nonaktifkan konversi satuan: %w", err)
 	}
 	oldValues := map[string]any{
+		"item_type": t, "item_name": itemName, "item_code": itemCode,
 		"from_unit_id": fromUnitID, "from_unit_code": fromUnitCode, "from_unit_name": fromUnitName,
 		"to_unit_id": toUnitID, "to_unit_code": toUnitCode, "to_unit_name": toUnitName,
 		"conversion_factor": factor, "is_active": true,
 	}
 	newValues := map[string]any{
+		"item_type": t, "item_name": itemName, "item_code": itemCode,
 		"from_unit_id": fromUnitID, "from_unit_code": fromUnitCode, "from_unit_name": fromUnitName,
 		"to_unit_id": toUnitID, "to_unit_code": toUnitCode, "to_unit_name": toUnitName,
 		"conversion_factor": factor, "is_active": false,

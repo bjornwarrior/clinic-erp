@@ -901,6 +901,35 @@ func (r *Repository) FindMovementByIdempotencyKey(ctx context.Context, exec DBTX
 	return id, nil
 }
 
+// Audit payloads are free-form JSONB. These expressions resolve the
+// human-readable identifiers recorded by the services so the Audit Inventory
+// page can render document/batch badges and an item title without opening the
+// raw payload. The COALESCE chain also keeps legacy rows readable when only the
+// entity-specific key (transfer_number, count_number, ...) was stored.
+const (
+	auditDocumentExpr = `NULLIF(COALESCE(
+		a.new_values->>'document_number', a.old_values->>'document_number',
+		a.new_values->>'transfer_number', a.old_values->>'transfer_number',
+		a.new_values->>'count_number', a.old_values->>'count_number',
+		a.new_values->>'adjustment_number', a.old_values->>'adjustment_number',
+		a.new_values->>'movement_number', a.old_values->>'movement_number',
+		a.new_values->>'reference_number', a.old_values->>'reference_number',
+		a.new_values->>'serial_number', a.old_values->>'serial_number'
+	), '')`
+	auditBatchExpr = `NULLIF(COALESCE(
+		a.new_values->>'batch_number', a.old_values->>'batch_number'
+	), '')`
+	auditItemNameExpr = `NULLIF(COALESCE(
+		a.new_values->>'item_name', a.old_values->>'item_name',
+		a.new_values->>'product_name', a.old_values->>'product_name',
+		a.new_values->>'ingredient_name', a.old_values->>'ingredient_name'
+	), '')`
+	auditItemCodeExpr = `NULLIF(COALESCE(
+		a.new_values->>'item_code', a.old_values->>'item_code',
+		a.new_values->>'sku', a.old_values->>'sku'
+	), '')`
+)
+
 func (r *Repository) ListAuditLogs(ctx context.Context, f domain.AuditFilter, outletScope *int) ([]domain.AuditRow, int64, error) {
 	conditions := []string{"1=1"}
 	var args []any
@@ -936,7 +965,15 @@ func (r *Repository) ListAuditLogs(ctx context.Context, f domain.AuditFilter, ou
 	}
 	if strings.TrimSpace(f.Search) != "" {
 		p := "$" + strconv.Itoa(idx)
-		conditions = append(conditions, "(u.full_name ILIKE '%' || "+p+" || '%' OR a.reason ILIKE '%' || "+p+" || '%' OR o.name ILIKE '%' || "+p+" || '%')")
+		conditions = append(conditions, `(u.full_name ILIKE '%' || `+p+` || '%'
+			OR a.reason ILIKE '%' || `+p+` || '%'
+			OR o.name ILIKE '%' || `+p+` || '%'
+			OR `+auditDocumentExpr+` ILIKE '%' || `+p+` || '%'
+			OR `+auditBatchExpr+` ILIKE '%' || `+p+` || '%'
+			OR `+auditItemNameExpr+` ILIKE '%' || `+p+` || '%'
+			OR `+auditItemCodeExpr+` ILIKE '%' || `+p+` || '%'
+			OR a.new_values::text ILIKE '%' || `+p+` || '%'
+			OR a.old_values::text ILIKE '%' || `+p+` || '%')`)
 		args = append(args, strings.TrimSpace(f.Search))
 		idx++
 	}
@@ -957,6 +994,7 @@ LEFT JOIN iam.users u ON u.id = a.actor_user_id`
 
 	query := `SELECT a.id, a.entity_type, a.entity_id::text, a.action, a.outlet_id, o.name,
 		a.actor_user_id::text, u.full_name, a.reason,
+		` + auditDocumentExpr + `, ` + auditBatchExpr + `, ` + auditItemNameExpr + `, ` + auditItemCodeExpr + `,
 		COALESCE(a.old_values, 'null'::jsonb)::text, COALESCE(a.new_values, 'null'::jsonb)::text, a.created_at
 		` + base + ` ` + where + fmt.Sprintf(" ORDER BY a.created_at DESC, a.id DESC LIMIT %s OFFSET %s", limitIdx, offsetIdx)
 	rows, err := r.db.Query(ctx, query, args...)
@@ -969,7 +1007,8 @@ LEFT JOIN iam.users u ON u.id = a.actor_user_id`
 		var it domain.AuditRow
 		var oldRaw, newRaw string
 		if err := rows.Scan(&it.ID, &it.EntityType, &it.EntityID, &it.Action, &it.OutletID, &it.OutletName,
-			&it.ActorUserID, &it.ActorName, &it.Reason, &oldRaw, &newRaw, &it.CreatedAt); err != nil {
+			&it.ActorUserID, &it.ActorName, &it.Reason, &it.DocumentNumber, &it.BatchNumber,
+			&it.ItemName, &it.ItemCode, &oldRaw, &newRaw, &it.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		it.OldValues = rawJSON(oldRaw)
@@ -1231,6 +1270,42 @@ func (r *Repository) ItemExists(ctx context.Context, exec DBTX, itemType string,
 		return ErrNotFound
 	}
 	return err
+}
+
+// ItemIdentity is the human-readable name and code of a catalog item. Audit
+// payloads embed it so the Audit Inventory page can show a real title instead
+// of numeric IDs.
+type ItemIdentity struct {
+	Name string
+	Code string
+}
+
+// GetItemIdentity resolves the name/code of a product or ingredient. Callers
+// treat it as best-effort enrichment: when the row is missing the audit entry
+// is still written without an item title.
+func (r *Repository) GetItemIdentity(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int) (*ItemIdentity, error) {
+	if exec == nil {
+		exec = r.db
+	}
+	out := &ItemIdentity{}
+	if itemType == "PRODUCT" {
+		if productID == nil {
+			return out, nil
+		}
+		err := exec.QueryRow(ctx, `SELECT name, sku FROM master.products WHERE id = $1`, *productID).Scan(&out.Name, &out.Code)
+		if err != nil {
+			return out, err
+		}
+		return out, nil
+	}
+	if ingredientID == nil {
+		return out, nil
+	}
+	err := exec.QueryRow(ctx, `SELECT name, code FROM master.ingredients WHERE id = $1`, *ingredientID).Scan(&out.Name, &out.Code)
+	if err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 func (r *Repository) EnsureStockRow(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int, outletID int, location string, reorderPoint *float64) error {

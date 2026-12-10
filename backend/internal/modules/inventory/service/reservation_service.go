@@ -54,9 +54,14 @@ func (s *Service) releaseExpiredForItem(ctx context.Context, tx repository.DBTX,
 			return 0, err
 		}
 		reason := "Kedaluwarsa otomatis"
+		expiredName, expiredCode := s.itemAuditIdentityByID(ctx, tx, e.ItemType, e.ItemID)
+		expiredValues := auditIdentity(map[string]any{
+			"status":   "EXPIRED",
+			"quantity": e.Quantity,
+		}, "", "", expiredName, expiredCode)
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", e.ID, "RELEASED", &e.OutletID, e.ActorID, &reason,
 			map[string]any{"status": "ACTIVE", "quantity": e.Quantity},
-			map[string]any{"status": "EXPIRED", "quantity": e.Quantity}); err != nil {
+			expiredValues); err != nil {
 			return 0, err
 		}
 	}
@@ -84,9 +89,14 @@ func (s *Service) ReleaseExpiredReservations(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		reason := "Kedaluwarsa otomatis (worker)"
+		expiredName, expiredCode := s.itemAuditIdentityByID(ctx, tx, e.ItemType, e.ItemID)
+		expiredValues := auditIdentity(map[string]any{
+			"status":   "EXPIRED",
+			"quantity": e.Quantity,
+		}, "", "", expiredName, expiredCode)
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", e.ID, "RELEASED", &e.OutletID, e.ActorID, &reason,
 			map[string]any{"status": "ACTIVE", "quantity": e.Quantity},
-			map[string]any{"status": "EXPIRED", "quantity": e.Quantity}); err != nil {
+			expiredValues); err != nil {
 			return 0, err
 		}
 	}
@@ -172,13 +182,24 @@ func (s *Service) CreateReservation(ctx context.Context, req domain.ReservationC
 	if err := s.repo.AddReservedQuantity(ctx, tx, itemType, itemID, outletID, req.Quantity); err != nil {
 		return nil, err
 	}
-	newValues := map[string]any{
+	batchNumber := ""
+	if req.BatchID != nil {
+		if batch, err := s.repo.GetBatch(ctx, tx, *req.BatchID); err == nil && batch != nil {
+			batchNumber = batch.BatchNumber
+		}
+	}
+	itemName, itemCode := s.itemAuditIdentity(ctx, tx, itemType, req.ProductID, req.IngredientID)
+	documentNumber := ""
+	if req.ReferenceNumber != nil {
+		documentNumber = *req.ReferenceNumber
+	}
+	newValues := auditIdentity(map[string]any{
 		"quantity":         req.Quantity,
 		"reservation_type": req.ReservationType,
 		"source_type":      req.SourceType,
 		"reference_number": req.ReferenceNumber,
 		"status":           "ACTIVE",
-	}
+	}, documentNumber, batchNumber, itemName, itemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", resID, "RESERVED", &outletID, actorID, trimmedPtr(req.Notes), nil, newValues); err != nil {
 		return nil, err
 	}
@@ -214,9 +235,21 @@ func (s *Service) ReleaseReservation(ctx context.Context, id, reason, actorID st
 	if err := s.repo.AddReservedQuantity(ctx, tx, res.ItemType, itemID, res.OutletID, -res.Quantity); err != nil {
 		return err
 	}
+	batchNumber := ""
+	if res.BatchNumber != nil {
+		batchNumber = *res.BatchNumber
+	}
+	documentNumber := ""
+	if res.ReferenceNumber != nil {
+		documentNumber = *res.ReferenceNumber
+	}
+	releasedValues := auditIdentity(map[string]any{
+		"status":   "RELEASED",
+		"quantity": res.Quantity,
+	}, documentNumber, batchNumber, res.ItemName, res.ItemCode)
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", id, "RELEASED", &res.OutletID, actorID, trimmedPtr(&reason),
 		map[string]any{"status": res.Status, "quantity": res.Quantity},
-		map[string]any{"status": "RELEASED", "quantity": res.Quantity}); err != nil {
+		releasedValues); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
