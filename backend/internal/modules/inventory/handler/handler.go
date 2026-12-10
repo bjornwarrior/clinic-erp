@@ -29,6 +29,14 @@ func RequiredPermissions() []string {
 		"inventory:movement:create",
 		"inventory:recipe:manage",
 		"inventory:audit:read",
+		"inventory:reservation:manage",
+		"inventory:transfer:read",
+		"inventory:transfer:request",
+		"inventory:transfer:approve",
+		"inventory:opname:manage",
+		"inventory:opname:approve",
+		"inventory:valuation:read",
+		"inventory:valuation:adjust",
 	}
 }
 
@@ -80,6 +88,42 @@ func ResourceDefinitions() []iam.ResourceDef {
 			Label:    "Audit Inventory",
 			Permissions: []iam.PermissionDef{
 				{Action: "read", Name: "Lihat Audit Inventory", Description: "Melihat jejak audit persediaan dalam Bahasa Indonesia"},
+			},
+		},
+		{
+			Module:   "inventory",
+			Resource: "reservation",
+			Label:    "Kunci Stok",
+			Permissions: []iam.PermissionDef{
+				{Action: "manage", Name: "Kelola Kunci Stok", Description: "Membuat dan melepas reservasi/kunci stok manual"},
+			},
+		},
+		{
+			Module:   "inventory",
+			Resource: "transfer",
+			Label:    "Transfer Antar-Cabang",
+			Permissions: []iam.PermissionDef{
+				{Action: "read", Name: "Lihat Transfer Antar-Cabang", Description: "Melihat dokumen transfer antar-cabang dan status pengiriman"},
+				{Action: "request", Name: "Ajukan & Kirim Transfer", Description: "Mengajukan, mengirim, menerima, dan membatalkan transfer antar-cabang"},
+				{Action: "approve", Name: "Setujui Transfer Antar-Cabang", Description: "Menyetujui pengajuan transfer dan mengunci stok cabang asal"},
+			},
+		},
+		{
+			Module:   "inventory",
+			Resource: "opname",
+			Label:    "Stock Opname",
+			Permissions: []iam.PermissionDef{
+				{Action: "manage", Name: "Kelola Stock Opname", Description: "Membuat sesi opname, input hitung fisik, dan berita acara penyesuaian"},
+				{Action: "approve", Name: "Setujui Penyesuaian Stok", Description: "Menyetujui dan memposting berita acara penyesuaian stok"},
+			},
+		},
+		{
+			Module:   "inventory",
+			Resource: "valuation",
+			Label:    "Valuasi Persediaan",
+			Permissions: []iam.PermissionDef{
+				{Action: "read", Name: "Lihat Valuasi Persediaan", Description: "Melihat laporan nilai aset persediaan dan lapisan HPP"},
+				{Action: "adjust", Name: "Kelola Landed Cost", Description: "Membebankan biaya tambahan ke lapisan valuasi persediaan"},
 			},
 		},
 	}

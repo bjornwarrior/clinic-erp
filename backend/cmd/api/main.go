@@ -17,6 +17,8 @@ import (
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	inventoryhandler "github.com/username/project-erp/backend/internal/modules/inventory/handler"
+	inventoryrepository "github.com/username/project-erp/backend/internal/modules/inventory/repository"
+	inventoryservice "github.com/username/project-erp/backend/internal/modules/inventory/service"
 	"github.com/username/project-erp/backend/internal/modules/logs"
 	"github.com/username/project-erp/backend/internal/modules/master"
 	"github.com/username/project-erp/backend/internal/platform/database"
@@ -122,6 +124,10 @@ func main() {
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
 	inventoryhandler.RegisterRoutes(v1, dbPool, iamService)
 
+	// Reservation auto-release worker: expires stale stock locks every 5 minutes.
+	inventoryService := inventoryservice.New(inventoryrepository.New(dbPool))
+	go runReservationReleaser(ctx, inventoryService)
+
 	// Static files for HR & Attendance uploads (avatars, clock photos, attachments). Served read-only
 	// on both /uploads and /api/v1/uploads so Vite/nginx proxies and direct API URLs both work.
 	e.Static("/uploads", "uploads")
@@ -144,4 +150,28 @@ func main() {
 		slog.Error("gagal melakukan graceful shutdown", "error", err)
 	}
 	slog.Info("server berhenti dengan bersih")
+}
+
+// runReservationReleaser releases expired stock reservations on a fixed 5-minute
+// interval until the application context is cancelled.
+func runReservationReleaser(ctx context.Context, svc *inventoryservice.Service) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			released, err := svc.ReleaseExpiredReservations(runCtx)
+			cancel()
+			if err != nil {
+				slog.Warn("gagal melepas reservasi kedaluwarsa", "error", err)
+				continue
+			}
+			if released > 0 {
+				slog.Info("reservasi kedaluwarsa dilepas", "count", released)
+			}
+		}
+	}
 }

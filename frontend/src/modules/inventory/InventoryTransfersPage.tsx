@@ -1,0 +1,1003 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeftRight, CheckCircle2, PackageCheck, PackageX, Plus, Search, Send, Trash2, Truck } from 'lucide-react'
+import { useState } from 'react'
+import { extractErrorMessage } from '../../api/client'
+import { PermissionGuard } from '../../components/PermissionGuard'
+import { useAuth } from '../../contexts/auth-context'
+import { formatDateTime, formatNumber, todayDateInput } from '../catalog/format'
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  Field,
+  LoadingBlock,
+  PageHeader,
+  SelectInput,
+  StatCard,
+  TextArea,
+  TextInput,
+} from '../catalog/ui'
+import { inventoryApi } from './api'
+import { itemTypeLabel, transferStatusLabel, transferStatusTone } from './format'
+import { DebouncedItemSelect } from './ItemPicker'
+import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
+import type {
+  InventoryItemType,
+  InventoryOption,
+  SearchItem,
+  TransferFilter,
+  TransferItemPayload,
+  TransferReceivePayload,
+  TransferRow,
+  TransferShipPayload,
+} from './types'
+
+const PAGE_SIZE = 20
+
+const TRANSFER_STATUS_TABS = [
+  { id: '', label: 'Semua Status' },
+  { id: 'PENDING_APPROVAL', label: 'Menunggu Persetujuan' },
+  { id: 'APPROVED', label: 'Disetujui' },
+  { id: 'IN_TRANSIT', label: 'Dalam Pengiriman' },
+  { id: 'COMPLETED', label: 'Selesai' },
+  { id: 'CANCELLED', label: 'Dibatalkan' },
+]
+
+export function InventoryTransfersPage() {
+  const { activeOutletId } = useAuth()
+  const [sourceOutletId, setSourceOutletId] = useState<number | ''>(activeOutletId ?? '')
+  const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
+  const [status, setStatus] = useState('')
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [detailId, setDetailId] = useState<string | null>(null)
+
+  const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
+  const outlets = optionsQuery.data?.outlets ?? []
+
+  const filter: TransferFilter = {
+    search,
+    source_outlet_id: sourceOutletId,
+    target_outlet_id: targetOutletId,
+    status,
+    page,
+    limit: PAGE_SIZE,
+  }
+  const transfersQuery = useQuery({
+    queryKey: ['inventory-transfers', filter],
+    queryFn: () => inventoryApi.listTransfers(filter),
+  })
+
+  const pendingQuery = useQuery({
+    queryKey: ['inventory-transfers-kpi', 'PENDING_APPROVAL'],
+    queryFn: () => inventoryApi.listTransfers({ status: 'PENDING_APPROVAL', limit: 1 }),
+  })
+  const transitQuery = useQuery({
+    queryKey: ['inventory-transfers-kpi', 'IN_TRANSIT'],
+    queryFn: () => inventoryApi.listTransfers({ status: 'IN_TRANSIT', limit: 1 }),
+  })
+  const completedQuery = useQuery({
+    queryKey: ['inventory-transfers-kpi', 'COMPLETED'],
+    queryFn: () => inventoryApi.listTransfers({ status: 'COMPLETED', limit: 100 }),
+  })
+
+  const rows = transfersQuery.data?.data ?? []
+  const meta = transfersQuery.data?.meta
+  const totalPages = meta?.total_pages ?? 1
+  const currentPage = Math.min(page, Math.max(1, totalPages))
+
+  const now = new Date()
+  const completedThisMonth = (completedQuery.data?.data ?? []).filter((row) => {
+    if (!row.received_at) return false
+    const received = new Date(row.received_at)
+    return received.getFullYear() === now.getFullYear() && received.getMonth() === now.getMonth()
+  }).length
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Inventory"
+        title="Transfer Antar-Cabang"
+        description="Ajukan, setujui, kirim, dan terima perpindahan stok antar cabang dengan penguncian stok, pemotongan FEFO, dan pencatatan barang rusak dalam satu transaksi atomik."
+        actions={
+          <PermissionGuard permission="inventory:transfer:request">
+            <Button variant="primary" onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Buat Pengajuan Transfer
+            </Button>
+          </PermissionGuard>
+        }
+      />
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <StatCard
+          label="Menunggu Persetujuan"
+          value={formatNumber(pendingQuery.data?.meta?.total_items ?? 0)}
+          subtext="Perlu persetujuan"
+          tone="warning"
+        />
+        <StatCard
+          label="Dalam Pengiriman"
+          value={formatNumber(transitQuery.data?.meta?.total_items ?? 0)}
+          subtext="Stok asal telah dipotong"
+          tone="info"
+        />
+        <StatCard
+          label="Selesai Bulan Ini"
+          value={formatNumber(completedThisMonth)}
+          subtext="Transfer diterima"
+          tone="success"
+        />
+      </div>
+
+      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-3">
+            <Field label="Cabang Asal">
+              <SelectInput
+                aria-label="Filter cabang asal"
+                value={sourceOutletId}
+                onChange={(event) => {
+                  setSourceOutletId(event.target.value === '' ? '' : Number(event.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua cabang asal</option>
+                {outlets.map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>
+                    {outlet.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-3">
+            <Field label="Cabang Tujuan">
+              <SelectInput
+                aria-label="Filter cabang tujuan"
+                value={targetOutletId}
+                onChange={(event) => {
+                  setTargetOutletId(event.target.value === '' ? '' : Number(event.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua cabang tujuan</option>
+                {outlets.map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>
+                    {outlet.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Status">
+              <SelectInput
+                aria-label="Filter status transfer"
+                value={status}
+                onChange={(event) => {
+                  setStatus(event.target.value)
+                  setPage(1)
+                }}
+              >
+                {TRANSFER_STATUS_TABS.map((tab) => (
+                  <option key={tab.id || 'all'} value={tab.id}>
+                    {tab.label}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-4">
+            <Field label="Cari">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <TextInput
+                  value={search}
+                  onChange={(event) => {
+                    setSearch(event.target.value)
+                    setPage(1)
+                  }}
+                  placeholder="Nomor transfer / catatan..."
+                  className="pl-10"
+                  aria-label="Cari transfer"
+                />
+              </div>
+            </Field>
+          </div>
+        </div>
+      </div>
+
+      {transfersQuery.isError && (
+        <Alert tone="error">{extractErrorMessage(transfersQuery.error, 'Gagal memuat transfer antar-cabang')}</Alert>
+      )}
+
+      {transfersQuery.isLoading ? (
+        <LoadingBlock label="Memuat transfer antar-cabang..." />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={ArrowLeftRight}
+          title="Belum ada transfer antar-cabang"
+          description="Buat pengajuan transfer untuk memindahkan stok dari cabang asal ke cabang tujuan."
+          action={
+            <PermissionGuard permission="inventory:transfer:request">
+              <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                Buat Pengajuan Transfer
+              </Button>
+            </PermissionGuard>
+          }
+        />
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1020px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <th className="px-3 py-3">Nomor Transfer</th>
+                  <th className="px-3 py-3">Rute</th>
+                  <th className="px-3 py-3">Diajukan</th>
+                  <th className="px-3 py-3 text-center">Item</th>
+                  <th className="px-3 py-3">Status</th>
+                  <th className="px-3 py-3">Kurir / Resi</th>
+                  <th className="px-3 py-3 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
+                    <td className="px-3 py-3">
+                      <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.transfer_number}</p>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{row.requested_by_name || 'Sistem'}</p>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
+                      {row.source_outlet_name}
+                      <span className="mx-1.5 text-[var(--text-primary)]">→</span>
+                      {row.target_outlet_name}
+                    </td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateTime(row.requested_at)}</td>
+                    <td className="px-3 py-3 text-center text-xs font-semibold text-[var(--text-primary)]">{row.items.length}</td>
+                    <td className="px-3 py-3">
+                      <Badge tone={transferStatusTone(row.status)}>{transferStatusLabel(row.status)}</Badge>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
+                      {row.shipment ? (
+                        <>
+                          <span className="block">{row.shipment.courier_name || 'Kurir internal'}</span>
+                          <span className="font-mono text-[10px]">{row.shipment.tracking_number || 'Tanpa resi'}</span>
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="px-3 py-3 text-right">
+                      <Button variant="secondary" onClick={() => setDetailId(row.id)}>
+                        Detail
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-col items-center justify-between gap-2 border-t border-[var(--border-card)] px-5 py-3 text-xs text-[var(--text-secondary)] sm:flex-row">
+            <span>
+              Menampilkan {rows.length} dari {formatNumber(meta?.total_items ?? rows.length)} transfer
+            </span>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={currentPage <= 1}>
+                Sebelumnya
+              </Button>
+              <span className="font-semibold text-[var(--text-primary)]">
+                {currentPage} / {Math.max(1, totalPages)}
+              </span>
+              <Button
+                variant="ghost"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={currentPage >= totalPages}
+              >
+                Berikutnya
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {createOpen && (
+        <CreateTransferDialog
+          outlets={outlets}
+          defaultSourceId={sourceOutletId === '' ? activeOutletId ?? '' : sourceOutletId}
+          onClose={() => setCreateOpen(false)}
+        />
+      )}
+
+      {detailId && <TransferDetailDialog transferId={detailId} onClose={() => setDetailId(null)} />}
+    </div>
+  )
+}
+
+interface TransferItemForm {
+  key: string
+  itemType: InventoryItemType
+  item: SearchItem | null
+  unitId: number | ''
+  quantity: string
+}
+
+function emptyTransferItem(index: number): TransferItemForm {
+  return { key: `trf-${Date.now()}-${index}`, itemType: 'PRODUCT', item: null, unitId: '', quantity: '' }
+}
+
+function CreateTransferDialog({
+  outlets,
+  defaultSourceId,
+  onClose,
+}: {
+  outlets: InventoryOption[]
+  defaultSourceId: number | ''
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [sourceOutletId, setSourceOutletId] = useState<number | ''>(defaultSourceId)
+  const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
+  const [notes, setNotes] = useState('')
+  const [rows, setRows] = useState<TransferItemForm[]>([emptyTransferItem(0)])
+  const [error, setError] = useState<string | null>(null)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      const items: TransferItemPayload[] = rows.map((row) => {
+        const quantity = baseQuantity(row.item, row.unitId, row.quantity)
+        return {
+          item_type: row.item?.item_type ?? row.itemType,
+          product_id: row.item?.product_id ?? null,
+          ingredient_id: row.item?.ingredient_id ?? null,
+          quantity,
+          input_unit_id: row.unitId === '' ? null : Number(row.unitId),
+          batch_id: null,
+        }
+      })
+      return inventoryApi.createTransfer({
+        source_outlet_id: sourceOutletId === '' ? null : Number(sourceOutletId),
+        target_outlet_id: Number(targetOutletId),
+        status: 'PENDING_APPROVAL',
+        notes: notes.trim() ? notes.trim() : null,
+        items,
+      })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['inventory-transfers'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-transfers-kpi'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-audit'] })
+      onClose()
+    },
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal membuat pengajuan transfer')),
+  })
+
+  const validate = (): string | null => {
+    if (sourceOutletId === '') return 'Cabang asal wajib dipilih.'
+    if (targetOutletId === '') return 'Cabang tujuan wajib dipilih.'
+    if (Number(sourceOutletId) === Number(targetOutletId)) return 'Cabang asal dan tujuan tidak boleh sama.'
+    for (let i = 0; i < rows.length; i += 1) {
+      if (!rows[i].item) return `Item pada baris ${i + 1} belum dipilih.`
+      if (baseQuantity(rows[i].item, rows[i].unitId, rows[i].quantity) <= 0) {
+        return `Kuantitas pada baris ${i + 1} harus lebih besar dari 0.`
+      }
+    }
+    return null
+  }
+
+  const updateRow = (key: string, patch: Partial<TransferItemForm>) => {
+    setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)))
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+      <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+        <div className="mb-4 flex items-start justify-between gap-3 border-b border-[var(--border-card)] pb-4">
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)]">Buat Pengajuan Transfer</h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Stok baru dikunci setelah pengajuan disetujui, lalu dipotong FEFO saat pengiriman.
+            </p>
+          </div>
+          <Button variant="ghost" onClick={onClose} aria-label="Tutup">
+            Tutup
+          </Button>
+        </div>
+
+        {error && (
+          <div className="mb-4">
+            <Alert tone="error" onClose={() => setError(null)}>
+              {error}
+            </Alert>
+          </div>
+        )}
+
+        <div className="grid gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-4">
+            <Field label="Cabang Asal" required>
+              <SelectInput
+                value={sourceOutletId}
+                onChange={(event) => setSourceOutletId(event.target.value === '' ? '' : Number(event.target.value))}
+              >
+                <option value="">Pilih cabang asal...</option>
+                {outlets.map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>
+                    {outlet.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-4">
+            <Field label="Cabang Tujuan" required>
+              <SelectInput
+                value={targetOutletId}
+                onChange={(event) => setTargetOutletId(event.target.value === '' ? '' : Number(event.target.value))}
+              >
+                <option value="">Pilih cabang tujuan...</option>
+                {outlets
+                  .filter((outlet) => Number(outlet.id) !== Number(sourceOutletId))
+                  .map((outlet) => (
+                    <option key={outlet.id} value={outlet.id}>
+                      {outlet.name}
+                    </option>
+                  ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-4">
+            <Field label="Catatan">
+              <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Contoh: kebutuhan stok mingguan" />
+            </Field>
+          </div>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          {rows.map((row, index) => {
+            const factor = unitFactor(row.item, row.unitId)
+            const baseQty = baseQuantity(row.item, row.unitId, row.quantity)
+            return (
+              <div key={row.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3.5">
+                <div className="grid gap-3 lg:grid-cols-12 lg:items-end">
+                  <div className="lg:col-span-2">
+                    <Field label={`Jenis #${index + 1}`}>
+                      <SelectInput
+                        value={row.itemType}
+                        onChange={(event) =>
+                          updateRow(row.key, { itemType: event.target.value as InventoryItemType, item: null, unitId: '' })
+                        }
+                      >
+                        <option value="PRODUCT">Produk</option>
+                        <option value="INGREDIENT">Bahan Baku</option>
+                      </SelectInput>
+                    </Field>
+                  </div>
+                  <div className="lg:col-span-5">
+                    <Field label="Item" required>
+                      <DebouncedItemSelect
+                        outletId={sourceOutletId}
+                        itemType={row.itemType}
+                        value={row.item}
+                        onChange={(next) => updateRow(row.key, { item: next, unitId: next ? defaultUnitForItem(next) : '' })}
+                        ariaLabel={`Cari item transfer baris ${index + 1}`}
+                      />
+                    </Field>
+                  </div>
+                  <div className="lg:col-span-2">
+                    <Field label="Kuantitas" required>
+                      <TextInput
+                        type="number"
+                        min="0"
+                        step="0.0001"
+                        value={row.quantity}
+                        onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
+                      />
+                    </Field>
+                  </div>
+                  <div className="lg:col-span-2">
+                    <Field label="Satuan">
+                      <SelectInput
+                        value={row.unitId}
+                        onChange={(event) => updateRow(row.key, { unitId: event.target.value === '' ? '' : Number(event.target.value) })}
+                        disabled={!row.item}
+                      >
+                        <option value="">Satuan...</option>
+                        {(row.item?.conversions ?? []).map((conversion) => (
+                          <option key={conversion.unit_id} value={conversion.unit_id}>
+                            {conversion.unit_code}
+                          </option>
+                        ))}
+                      </SelectInput>
+                    </Field>
+                  </div>
+                  <div className="flex justify-end lg:col-span-1">
+                    <Button
+                      variant="danger"
+                      aria-label="Hapus baris"
+                      disabled={rows.length === 1}
+                      onClick={() => setRows((prev) => prev.filter((item) => item.key !== row.key))}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="lg:col-span-12">
+                    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+                      {row.item ? (
+                        <p>
+                          Konversi: <span className="font-semibold text-[var(--text-primary)]">{formatNumber(Number(row.quantity) || 0)} {row.item.conversions.find((c) => c.unit_id === row.unitId)?.unit_code ?? row.item.unit_code}</span>{' '}
+                          → <span className="font-semibold text-[var(--text-primary)]">{formatNumber(baseQty)} {row.item.unit_code}</span>{' '}
+                          (rasio ×{formatNumber(factor)}).
+                        </p>
+                      ) : (
+                        <p>Pilih item untuk melihat konversi ke satuan dasar.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+          <Button variant="secondary" onClick={() => setRows((prev) => [...prev, emptyTransferItem(prev.length)])}>
+            <Plus className="h-3.5 w-3.5" />
+            Tambah Baris
+          </Button>
+        </div>
+
+        <div className="mt-5 flex justify-end gap-2 border-t border-[var(--border-card)] pt-4">
+          <Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>
+            Batal
+          </Button>
+          <Button
+            variant="primary"
+            disabled={mutation.isPending}
+            onClick={() => {
+              const nextError = validate()
+              setError(nextError)
+              if (!nextError) mutation.mutate()
+            }}
+          >
+            {mutation.isPending ? 'Menyimpan...' : 'Simpan Pengajuan'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function TransferDetailDialog({ transferId, onClose }: { transferId: string; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [mode, setMode] = useState<'view' | 'ship' | 'receive'>('view')
+  const [error, setError] = useState<string | null>(null)
+
+  const transferQuery = useQuery({
+    queryKey: ['inventory-transfer-detail', transferId],
+    queryFn: () => inventoryApi.getTransfer(transferId),
+  })
+  const couriersQuery = useQuery({ queryKey: ['inventory-couriers'], queryFn: inventoryApi.listCouriers })
+  const transfer = transferQuery.data
+
+  const refresh = () => {
+    setError(null)
+    setMode('view')
+    void queryClient.invalidateQueries({ queryKey: ['inventory-transfer-detail', transferId] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-transfers'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-transfers-kpi'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-stocks'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-stocks-low'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-movements'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-batches'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-audit'] })
+  }
+
+  const approveMutation = useMutation({
+    mutationFn: () => inventoryApi.approveTransfer(transferId),
+    onSuccess: refresh,
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal menyetujui transfer')),
+  })
+  const cancelMutation = useMutation({
+    mutationFn: () => inventoryApi.cancelTransfer(transferId, 'Dibatalkan dari halaman transfer'),
+    onSuccess: refresh,
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal membatalkan transfer')),
+  })
+
+  const canApprove = transfer?.status === 'PENDING_APPROVAL'
+  const canShip = transfer?.status === 'APPROVED'
+  const canReceive = transfer?.status === 'IN_TRANSIT'
+  const canCancel = transfer?.status === 'PENDING_APPROVAL' || transfer?.status === 'APPROVED'
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+      <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+        <div className="mb-4 flex items-start justify-between gap-3 border-b border-[var(--border-card)] pb-4">
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)]">
+              {transfer ? transfer.transfer_number : 'Detail Transfer'}
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              {transfer ? `${transfer.source_outlet_name} → ${transfer.target_outlet_name}` : 'Memuat detail...'}
+            </p>
+          </div>
+          <Button variant="ghost" onClick={onClose} aria-label="Tutup">
+            Tutup
+          </Button>
+        </div>
+
+        {error && (
+          <div className="mb-4">
+            <Alert tone="error" onClose={() => setError(null)}>
+              {error}
+            </Alert>
+          </div>
+        )}
+
+        {transferQuery.isLoading || !transfer ? (
+          <LoadingBlock label="Memuat detail transfer..." />
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={transferStatusTone(transfer.status)}>{transferStatusLabel(transfer.status)}</Badge>
+              <span className="text-xs text-[var(--text-secondary)]">
+                Diajukan {formatDateTime(transfer.requested_at)} oleh {transfer.requested_by_name || 'Sistem'}
+              </span>
+              {transfer.approved_by_name && (
+                <span className="text-xs text-[var(--text-secondary)]">· Disetujui {transfer.approved_by_name}</span>
+              )}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Total Item</p>
+                <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">{transfer.items.length} baris</p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Kurir</p>
+                <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                  {transfer.shipment?.courier_name || '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Nomor Resi</p>
+                <p className="mt-1 font-mono text-sm font-semibold text-[var(--text-primary)]">
+                  {transfer.shipment?.tracking_number || '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Estimasi Tiba</p>
+                <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                  {transfer.shipment?.estimated_arrival ? formatDateTime(transfer.shipment.estimated_arrival) : '—'}
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-[var(--border-card)]">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/50 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                    <th className="px-3 py-2">Item</th>
+                    <th className="px-3 py-2">Batch / ED</th>
+                    <th className="px-3 py-2 text-right">Diminta</th>
+                    <th className="px-3 py-2 text-right">Dikirim</th>
+                    <th className="px-3 py-2 text-right">Diterima</th>
+                    <th className="px-3 py-2 text-right">Rusak</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {transfer.items.map((item) => (
+                    <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
+                      <td className="px-3 py-2">
+                        <p className="font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                        <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          {item.item_code} · {itemTypeLabel(item.item_type)}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2 text-[var(--text-secondary)]">
+                        <span className="block font-mono text-[10px]">{item.batch_number || 'FEFO otomatis'}</span>
+                        <span>{item.expiry_date ? formatDateTime(item.expiry_date) : '—'}</span>
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
+                        {formatNumber(item.quantity_requested)} {item.unit_code}
+                      </td>
+                      <td className="px-3 py-2 text-right text-[var(--text-primary)]">
+                        {formatNumber(item.quantity_sent)} {item.unit_code}
+                      </td>
+                      <td className="px-3 py-2 text-right text-[var(--text-primary)]">
+                        {formatNumber(item.quantity_received)} {item.unit_code}
+                      </td>
+                      <td className="px-3 py-2 text-right text-rose-600 dark:text-rose-400">
+                        {formatNumber(item.quantity_damaged)} {item.unit_code}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {transfer.notes && <p className="text-xs text-[var(--text-secondary)]">Catatan: {transfer.notes}</p>}
+
+            {mode === 'ship' && (
+              <ShipTransferForm
+                transfer={transfer}
+                couriers={couriersQuery.data ?? []}
+                onCancel={() => setMode('view')}
+                onSuccess={refresh}
+              />
+            )}
+            {mode === 'receive' && (
+              <ReceiveTransferForm transfer={transfer} onCancel={() => setMode('view')} onSuccess={refresh} />
+            )}
+
+            {mode === 'view' && (
+              <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-card)] pt-4">
+                {canCancel && (
+                  <PermissionGuard permission="inventory:transfer:request">
+                    <Button variant="danger" disabled={cancelMutation.isPending} onClick={() => cancelMutation.mutate()}>
+                      <PackageX className="h-3.5 w-3.5" />
+                      Batalkan Transfer
+                    </Button>
+                  </PermissionGuard>
+                )}
+                {canApprove && (
+                  <PermissionGuard permission="inventory:transfer:approve">
+                    <Button variant="primary" disabled={approveMutation.isPending} onClick={() => approveMutation.mutate()}>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {approveMutation.isPending ? 'Menyetujui...' : 'Setujui Transfer'}
+                    </Button>
+                  </PermissionGuard>
+                )}
+                {canShip && (
+                  <PermissionGuard permission="inventory:transfer:request">
+                    <Button variant="primary" onClick={() => setMode('ship')}>
+                      <Truck className="h-3.5 w-3.5" />
+                      Input Kurir & Kirim
+                    </Button>
+                  </PermissionGuard>
+                )}
+                {canReceive && (
+                  <PermissionGuard permission="inventory:transfer:request">
+                    <Button variant="primary" onClick={() => setMode('receive')}>
+                      <PackageCheck className="h-3.5 w-3.5" />
+                      Verifikasi Penerimaan
+                    </Button>
+                  </PermissionGuard>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ShipTransferForm({
+  transfer,
+  couriers,
+  onCancel,
+  onSuccess,
+}: {
+  transfer: TransferRow
+  couriers: Array<{ id: number; code: string; name: string }>
+  onCancel: () => void
+  onSuccess: () => void
+}) {
+  const [courierId, setCourierId] = useState<number | ''>('')
+  const [trackingNumber, setTrackingNumber] = useState('')
+  const [estimatedArrival, setEstimatedArrival] = useState('')
+  const [notes, setNotes] = useState('')
+  const [quantities, setQuantities] = useState<Record<string, string>>(() =>
+    Object.fromEntries(transfer.items.map((item) => [item.id, String(item.quantity_requested)])),
+  )
+  const [error, setError] = useState<string | null>(null)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      const payload: TransferShipPayload = {
+        courier_id: courierId === '' ? null : Number(courierId),
+        tracking_number: trackingNumber.trim() ? trackingNumber.trim() : null,
+        estimated_arrival: estimatedArrival ? `${estimatedArrival}T00:00:00` : null,
+        notes: notes.trim() ? notes.trim() : null,
+        items: transfer.items.map((item) => ({
+          id: item.id,
+          quantity_sent: Number(quantities[item.id] ?? item.quantity_requested),
+          serial_ids: [],
+        })),
+      }
+      return inventoryApi.shipTransfer(transfer.id, payload)
+    },
+    onSuccess,
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal mengirim transfer')),
+  })
+
+  return (
+    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
+      <h3 className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
+        <Send className="h-4 w-4" />
+        Pengiriman Transfer
+      </h3>
+      <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+        Stok cabang asal akan dipotong otomatis mengikuti FEFO saat pengiriman dicatat.
+      </p>
+
+      {error && (
+        <div className="mt-3">
+          <Alert tone="error" onClose={() => setError(null)}>
+            {error}
+          </Alert>
+        </div>
+      )}
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-12 lg:items-end">
+        <div className="lg:col-span-3">
+          <Field label="Kurir">
+            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}>
+              <option value="">Tanpa kurir</option>
+              {couriers.map((courier) => (
+                <option key={courier.id} value={courier.id}>
+                  {courier.name}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+        </div>
+        <div className="lg:col-span-3">
+          <Field label="Nomor Resi">
+            <TextInput value={trackingNumber} onChange={(event) => setTrackingNumber(event.target.value)} placeholder="Contoh: JNE-00123" />
+          </Field>
+        </div>
+        <div className="lg:col-span-3">
+          <Field label="Estimasi Tiba">
+            <TextInput type="date" min={todayDateInput()} value={estimatedArrival} onChange={(event) => setEstimatedArrival(event.target.value)} />
+          </Field>
+        </div>
+        <div className="lg:col-span-3">
+          <Field label="Catatan">
+            <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} />
+          </Field>
+        </div>
+      </div>
+
+      <div className="mt-3 space-y-2">
+        {transfer.items.map((item) => (
+          <div key={item.id} className="grid gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 lg:grid-cols-12 lg:items-center">
+            <div className="lg:col-span-7">
+              <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+              <p className="text-[10px] text-[var(--text-secondary)]">
+                Diminta {formatNumber(item.quantity_requested)} {item.unit_code} · {item.batch_number || 'Batch FEFO'}
+              </p>
+            </div>
+            <div className="lg:col-span-5">
+              <Field label={`Kuantitas Kirim (${item.unit_code})`}>
+                <TextInput
+                  type="number"
+                  min="0"
+                  step="0.0001"
+                  value={quantities[item.id] ?? ''}
+                  onChange={(event) => setQuantities((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                />
+              </Field>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-3 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onCancel} disabled={mutation.isPending}>
+          Kembali
+        </Button>
+        <Button variant="primary" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+          {mutation.isPending ? 'Mengirim...' : 'Kirim Transfer'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function ReceiveTransferForm({
+  transfer,
+  onCancel,
+  onSuccess,
+}: {
+  transfer: TransferRow
+  onCancel: () => void
+  onSuccess: () => void
+}) {
+  const [notes, setNotes] = useState('')
+  const [received, setReceived] = useState<Record<string, string>>(() =>
+    Object.fromEntries(transfer.items.map((item) => [item.id, String(Math.max(0, item.quantity_sent - item.quantity_received))])),
+  )
+  const [damaged, setDamaged] = useState<Record<string, string>>(() =>
+    Object.fromEntries(transfer.items.map((item) => [item.id, '0'])),
+  )
+  const [error, setError] = useState<string | null>(null)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      const payload: TransferReceivePayload = {
+        notes: notes.trim() ? notes.trim() : null,
+        items: transfer.items.map((item) => ({
+          id: item.id,
+          quantity_received: Number(received[item.id] ?? 0),
+          quantity_damaged: Number(damaged[item.id] ?? 0),
+          serial_ids: [],
+        })),
+      }
+      return inventoryApi.receiveTransfer(transfer.id, payload)
+    },
+    onSuccess,
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal mencatat penerimaan transfer')),
+  })
+
+  return (
+    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
+      <h3 className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
+        <PackageCheck className="h-4 w-4" />
+        Verifikasi Penerimaan
+      </h3>
+      <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+        Barang baik masuk ke batch cabang tujuan dengan tanggal kedaluwarsa yang sama; barang rusak dicatat sebagai Waste.
+      </p>
+
+      {error && (
+        <div className="mt-3">
+          <Alert tone="error" onClose={() => setError(null)}>
+            {error}
+          </Alert>
+        </div>
+      )}
+
+      <div className="mt-3 space-y-2">
+        {transfer.items.map((item) => (
+          <div key={item.id} className="grid gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 lg:grid-cols-12 lg:items-center">
+            <div className="lg:col-span-6">
+              <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+              <p className="text-[10px] text-[var(--text-secondary)]">
+                Dikirim {formatNumber(item.quantity_sent)} {item.unit_code} · {item.batch_number || '—'}
+              </p>
+            </div>
+            <div className="lg:col-span-3">
+              <Field label={`Baik (${item.unit_code})`}>
+                <TextInput
+                  type="number"
+                  min="0"
+                  step="0.0001"
+                  value={received[item.id] ?? ''}
+                  onChange={(event) => setReceived((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                />
+              </Field>
+            </div>
+            <div className="lg:col-span-3">
+              <Field label={`Rusak (${item.unit_code})`}>
+                <TextInput
+                  type="number"
+                  min="0"
+                  step="0.0001"
+                  value={damaged[item.id] ?? ''}
+                  onChange={(event) => setDamaged((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                />
+              </Field>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-3">
+        <Field label="Catatan Penerimaan">
+          <TextArea rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} />
+        </Field>
+      </div>
+
+      <div className="mt-3 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onCancel} disabled={mutation.isPending}>
+          Kembali
+        </Button>
+        <Button variant="primary" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+          {mutation.isPending ? 'Menyimpan...' : 'Simpan Penerimaan'}
+        </Button>
+      </div>
+    </div>
+  )
+}

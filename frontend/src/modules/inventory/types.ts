@@ -33,6 +33,8 @@ export interface StockOutletBreakdown {
   quantity: number
   reserved_quantity: number
   available_quantity: number
+  unavailable_batch_qty: number
+  effective_available_quantity: number
   reorder_point: number
   min_stock_alert: number
   is_low_stock: boolean
@@ -56,6 +58,8 @@ export interface StockRow {
   quantity: number
   reserved_quantity: number
   available_quantity: number
+  unavailable_batch_qty: number
+  effective_available_quantity: number
   reorder_point: number
   min_stock_alert: number
   is_low_stock: boolean
@@ -335,4 +339,391 @@ export interface FEFORequestPayload {
   product_id?: number | null
   ingredient_id?: number | null
   quantity: number
+}
+
+// ---------------------------------------------------------------------------
+// Sprint 3.2 — Reservasi, Transfer, Opname, Valuasi, Nomor Seri
+// ---------------------------------------------------------------------------
+
+export type ReservationStatus = 'ACTIVE' | 'RELEASED' | 'EXPIRED' | 'CONSUMED'
+export type ReservationType = 'ORDER' | 'HOLD' | 'PRE_ORDER' | 'TRANSFER' | 'TREATMENT'
+
+export interface ReservationRow {
+  id: string
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  outlet_id: number
+  outlet_name: string
+  batch_id: string | null
+  batch_number: string | null
+  quantity: number
+  reservation_type: string
+  source_type: string
+  source_id: string | null
+  reference_number: string | null
+  expires_at: string | null
+  status: string
+  notes: string | null
+  created_by_user_id: string
+  created_by_name: string | null
+  created_at: string
+  seconds_left: number | null
+}
+
+export interface ReservationFilter {
+  search?: string
+  outlet_id?: number | ''
+  item_type?: InventoryItemType | ''
+  status?: string
+  product_id?: number | ''
+  ingredient_id?: number | ''
+  page?: number
+  limit?: number
+}
+
+export interface ReservationCreatePayload {
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  outlet_id: number | null
+  batch_id: string | null
+  quantity: number
+  reservation_type: ReservationType
+  source_type: string
+  reference_number: string | null
+  expires_at: string | null
+  notes: string | null
+}
+
+export type TransferStatus = 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'IN_TRANSIT' | 'COMPLETED' | 'CANCELLED'
+
+export interface TransferItem {
+  id: string
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  batch_id: string | null
+  batch_number: string | null
+  expiry_date: string | null
+  quantity_requested: number
+  quantity_sent: number
+  quantity_received: number
+  quantity_damaged: number
+  unit_cost: number | null
+  unit_code: string
+}
+
+export interface TransferShipment {
+  id: string
+  courier_id: number | null
+  courier_name: string | null
+  tracking_number: string | null
+  shipped_at: string | null
+  estimated_arrival: string | null
+  received_at: string | null
+  notes: string | null
+}
+
+export interface TransferRow {
+  id: string
+  transfer_number: string
+  source_outlet_id: number
+  source_outlet_name: string
+  target_outlet_id: number
+  target_outlet_name: string
+  status: string
+  requested_by_user_id: string
+  requested_by_name: string | null
+  approved_by_name: string | null
+  requested_at: string
+  approved_at: string | null
+  received_at: string | null
+  notes: string | null
+  items: TransferItem[]
+  shipment: TransferShipment | null
+}
+
+export interface TransferFilter {
+  search?: string
+  source_outlet_id?: number | ''
+  target_outlet_id?: number | ''
+  status?: string
+  page?: number
+  limit?: number
+}
+
+export interface TransferItemPayload {
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  quantity: number
+  input_unit_id: number | null
+  batch_id: string | null
+}
+
+export interface TransferCreatePayload {
+  source_outlet_id: number | null
+  target_outlet_id: number
+  status?: string
+  notes: string | null
+  items: TransferItemPayload[]
+}
+
+export interface TransferShipPayload {
+  courier_id: number | null
+  tracking_number: string | null
+  estimated_arrival: string | null
+  notes: string | null
+  items: Array<{ id: string; quantity_sent: number; serial_ids: string[] }>
+}
+
+export interface TransferReceivePayload {
+  notes: string | null
+  items: Array<{ id: string; quantity_received: number; quantity_damaged: number; serial_ids: string[] }>
+}
+
+export interface StockCountItem {
+  id: string
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  batch_id: string | null
+  batch_number: string | null
+  system_qty: number
+  physical_qty: number
+  variance_qty: number
+  unit_cost: number | null
+  variance_value: number
+  unit_code: string
+  note: string | null
+}
+
+export interface StockCountRow {
+  id: string
+  count_number: string
+  outlet_id: number
+  outlet_name: string
+  count_type: string
+  location_code: string | null
+  scheduled_date: string
+  counted_at: string | null
+  status: string
+  counted_by_name: string | null
+  approved_by_name: string | null
+  notes: string | null
+  created_at: string
+  items: StockCountItem[]
+  variance_value: number
+  variance_lines: number
+}
+
+export interface StockCountFilter {
+  search?: string
+  outlet_id?: number | ''
+  count_type?: string
+  status?: string
+  page?: number
+  limit?: number
+}
+
+export interface StockCountCreatePayload {
+  outlet_id: number | null
+  count_type: string
+  location_code: string | null
+  scheduled_date: string
+  item_type: InventoryItemType | ''
+  notes: string | null
+}
+
+export interface StockCountUpdatePayload {
+  items: Array<{ id: string; physical_qty: number; input_unit_id: number | null; note: string | null }>
+}
+
+export interface AdjustmentItem {
+  id: string
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  batch_id: string | null
+  batch_number: string | null
+  quantity_delta: number
+  unit_cost: number | null
+  unit_code: string
+  note: string | null
+}
+
+export interface AdjustmentRow {
+  id: string
+  adjustment_number: string
+  outlet_id: number
+  outlet_name: string
+  adjustment_type: string
+  stock_count_id: string | null
+  status: string
+  approved_by_name: string | null
+  approved_at: string | null
+  reason: string
+  created_by_name: string | null
+  created_at: string
+  items: AdjustmentItem[]
+}
+
+export interface AdjustmentFilter {
+  search?: string
+  outlet_id?: number | ''
+  adjustment_type?: string
+  status?: string
+  page?: number
+  limit?: number
+}
+
+export interface AdjustmentCreatePayload {
+  outlet_id: number | null
+  adjustment_type: string
+  reason: string
+  items: Array<{
+    item_type: InventoryItemType
+    product_id: number | null
+    ingredient_id: number | null
+    batch_id: string | null
+    quantity_delta: number
+    unit_cost: number | null
+    note: string | null
+  }>
+}
+
+export interface ValuationLayerRow {
+  id: string
+  batch_id: string | null
+  batch_number: string | null
+  quantity_remaining: number
+  unit_cost: number
+  valuation_method: string
+  received_at: string
+  subtotal: number
+}
+
+export interface ValuationRow {
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  outlet_id: number
+  outlet_name: string
+  unit_code: string
+  total_quantity: number
+  total_value: number
+  average_cost: number
+  valuation_method: string
+  layers: ValuationLayerRow[]
+}
+
+export interface ValuationFilter {
+  search?: string
+  outlet_id?: number | ''
+  item_type?: InventoryItemType | ''
+  method?: string
+  page?: number
+  limit?: number
+}
+
+export interface ValuationReport {
+  items: ValuationRow[]
+  total_value: number
+  total_sku: number
+  landed_cost_this_month: number
+  page: number
+  limit: number
+  total: number
+}
+
+export interface CostAdjustmentRow {
+  id: string
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  outlet_id: number
+  outlet_name: string
+  batch_id: string | null
+  batch_number: string | null
+  adjustment_type: string
+  amount: number
+  notes: string | null
+  posted_by_name: string | null
+  posted_at: string
+}
+
+export interface CostAdjustmentPayload {
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  outlet_id: number | null
+  batch_id: string | null
+  adjustment_type: string
+  amount: number
+  notes: string | null
+}
+
+export type SerialStatus = 'IN_STOCK' | 'RESERVED' | 'SOLD' | 'RETURNED' | 'SCRAPPED' | 'IN_TRANSIT'
+
+export interface SerialNumberRow {
+  id: string
+  product_id: number
+  product_code: string
+  product_name: string
+  serial_number: string
+  batch_id: string | null
+  batch_number: string | null
+  outlet_id: number | null
+  outlet_name: string | null
+  status: string
+  warranty_start: string | null
+  warranty_end: string | null
+  warranty_state: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SerialNumberFilter {
+  search?: string
+  product_id?: number | ''
+  outlet_id?: number | ''
+  status?: string
+  page?: number
+  limit?: number
+}
+
+export interface SerialNumberCreatePayload {
+  product_id: number
+  serial_number: string
+  batch_id: string | null
+  outlet_id: number | null
+  warranty_start: string | null
+  warranty_end: string | null
+}
+
+export interface SerialNumberUpdatePayload {
+  status?: string
+  outlet_id?: number | null
+  warranty_start?: string | null
+  warranty_end?: string | null
+  batch_id?: string | null
+}
+
+export interface CourierOption {
+  id: number
+  code: string
+  name: string
 }

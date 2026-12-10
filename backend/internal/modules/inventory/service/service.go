@@ -307,6 +307,15 @@ func (s *Service) OpeningBalance(ctx context.Context, req domain.OpeningBalanceR
 	if err := s.repo.AddStock(ctx, tx, itemType, req.ProductID, req.IngredientID, outletID, location, req.Quantity); err != nil {
 		return nil, err
 	}
+	openingCost := 0.0
+	if req.UnitCost != nil {
+		openingCost = *req.UnitCost
+	}
+	receivedAt := time.Now()
+	if err := s.repo.InsertValuationLayer(ctx, tx, itemType, req.ProductID, req.IngredientID, outletID, &batchID,
+		req.Quantity, openingCost, "FIFO", &receivedAt); err != nil {
+		return nil, err
+	}
 
 	movementID, err := s.repo.InsertMovement(ctx, tx, movementNumber("OB"), nil, outletID, "ADJUSTMENT",
 		strPtr("OPENING_BALANCE"), nil, trimmedPtr(req.Reason), actorID)
@@ -418,6 +427,15 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 			if err := s.repo.AddStock(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID, location, item.Quantity); err != nil {
 				return nil, err
 			}
+			inboundCost := 0.0
+			if item.UnitCost != nil {
+				inboundCost = *item.UnitCost
+			}
+			receivedAt := time.Now()
+			if err := s.repo.InsertValuationLayer(ctx, tx, itemType, item.ProductID, item.IngredientID, outletID,
+				&batchID, item.Quantity, inboundCost, "FIFO", &receivedAt); err != nil {
+				return nil, err
+			}
 			if err := s.repo.InsertMovementDetail(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, item.Quantity, item.UnitCost, &batchID); err != nil {
 				return nil, err
 			}
@@ -484,7 +502,13 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 			if err := s.repo.AddBatchStock(ctx, tx, a.batchID, outletID, -a.quantity); err != nil {
 				return nil, fmt.Errorf("%w (batch %s, qty %.4f, lots %+v)", err, a.batchID, a.quantity, allocations)
 			}
-			if err := s.repo.InsertMovementDetail(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, a.quantity, item.UnitCost, &a.batchID); err != nil {
+			cost := item.UnitCost
+			if actual, err := s.repo.ConsumeValuationLayers(ctx, tx, itemType, itemIDFor(itemType, item.ProductID, item.IngredientID), outletID, a.quantity, "FIFO"); err != nil {
+				return nil, err
+			} else if actual > 0 {
+				cost = &actual
+			}
+			if err := s.repo.InsertMovementDetail(ctx, tx, movementID, itemType, item.ProductID, item.IngredientID, a.quantity, cost, &a.batchID); err != nil {
 				return nil, err
 			}
 			batchID := a.batchID

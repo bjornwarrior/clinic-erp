@@ -33,7 +33,10 @@ import {
   InventoryAuditLogsPage,
   InventoryBatchesPage,
   InventoryMovementsPage,
+  InventoryOpnamePage,
   InventoryStocksPage,
+  InventoryTransfersPage,
+  InventoryValuationPage,
 } from './modules/inventory'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
@@ -440,6 +443,36 @@ export function App() {
                   <ProtectedRoute permission="inventory:movement:read">
                     <DashboardLayout>
                       <InventoryMovementsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/transfers"
+                element={
+                  <ProtectedRoute permission="inventory:transfer:read">
+                    <DashboardLayout>
+                      <InventoryTransfersPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/opname"
+                element={
+                  <ProtectedRoute permission="inventory:opname:manage">
+                    <DashboardLayout>
+                      <InventoryOpnamePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/valuation"
+                element={
+                  <ProtectedRoute permission="inventory:valuation:read">
+                    <DashboardLayout>
+                      <InventoryValuationPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

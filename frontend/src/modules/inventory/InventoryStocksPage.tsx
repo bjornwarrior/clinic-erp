@@ -11,17 +11,19 @@ import {
   ChevronRight,
   History,
   Layers,
+  Lock,
   PackagePlus,
   Pencil,
   RotateCcw,
   Search,
+  ShieldAlert,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
-import { formatDate, formatNumber } from '../catalog/format'
+import { formatDate, formatDateTime, formatNumber } from '../catalog/format'
 import {
   Alert,
   Badge,
@@ -36,12 +38,13 @@ import {
   TextInput,
 } from '../catalog/ui'
 import { inventoryApi } from './api'
-import { expiryStatusLabel, expiryTone, itemTypeLabel } from './format'
+import { expiryStatusLabel, expiryTone, itemTypeLabel, reservationStatusTone, RESERVATION_SOURCE_LABEL, RESERVATION_TYPE_LABEL } from './format'
 import { DebouncedItemSelect } from './ItemPicker'
 import { defaultUnitForItem, UnitQuantityFields } from './UnitInput'
 import type {
   InventoryItemType,
   OpeningBalancePayload,
+  ReservationRow,
   SearchItem,
   StockFilter,
   StockRow,
@@ -160,6 +163,7 @@ export function InventoryStocksPage() {
   const [openingOpen, setOpeningOpen] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [reorderTarget, setReorderTarget] = useState<StockRow | null>(null)
+  const [lockTarget, setLockTarget] = useState<{ row: StockRow; outletId: number; outletName: string } | null>(null)
 
   const consolidated = outletId === ''
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
@@ -460,6 +464,7 @@ export function InventoryStocksPage() {
                       batchLabel={batchLabel}
                       onToggle={() => toggleExpanded(row.id)}
                       onEditReorder={() => setReorderTarget(row)}
+                      onShowLocks={(outletId, outletName) => setLockTarget({ row, outletId, outletName })}
                     />
                   )
                 })}
@@ -498,6 +503,15 @@ export function InventoryStocksPage() {
       )}
 
       {reorderTarget && <ReorderPointDialog stock={reorderTarget} onClose={() => setReorderTarget(null)} />}
+
+      {lockTarget && (
+        <StockLocksDialog
+          row={lockTarget.row}
+          outletId={lockTarget.outletId}
+          outletName={lockTarget.outletName}
+          onClose={() => setLockTarget(null)}
+        />
+      )}
     </div>
   )
 }
@@ -508,12 +522,14 @@ function StockTableRow({
   batchLabel,
   onToggle,
   onEditReorder,
+  onShowLocks,
 }: {
   row: StockRow
   isOpen: boolean
   batchLabel: string
   onToggle: () => void
   onEditReorder: () => void
+  onShowLocks: (outletId: number, outletName: string) => void
 }) {
   return (
     <>
@@ -545,9 +561,39 @@ function StockTableRow({
             </>
           )}
         </td>
-        <td className="px-3 py-3 text-right text-sm font-semibold text-[var(--text-primary)]">{qty(row.quantity, row.unit_code)}</td>
-        <td className="px-3 py-3 text-right text-sm text-[var(--text-primary)]">{qty(row.available_quantity, row.unit_code)}</td>
-        <td className="px-3 py-3 text-right text-xs text-[var(--text-secondary)]">
+        <td className="px-3 py-3 text-right whitespace-nowrap text-sm font-semibold text-[var(--text-primary)]">{qty(row.quantity, row.unit_code)}</td>
+        <td className="px-3 py-3 text-right whitespace-nowrap">
+          <span className="block text-sm font-semibold text-[var(--text-primary)]" data-testid="stock-effective-available">
+            {qty(row.effective_available_quantity, row.unit_code)}
+          </span>
+          {row.consolidated ? (
+            <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">Total seluruh cabang</span>
+          ) : (
+            <span className="mt-1 flex flex-col items-end gap-0.5 text-[10px]">
+              {row.reserved_quantity > 0 && (
+                <button
+                  type="button"
+                  data-testid="stock-locked-indicator"
+                  onClick={() => onShowLocks(row.outlet_id, row.outlet_name)}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-600 hover:bg-amber-500/25 dark:text-amber-400"
+                >
+                  <Lock className="h-3 w-3" />
+                  {formatNumber(row.reserved_quantity)} {row.unit_code} Terkunci
+                </button>
+              )}
+              {row.unavailable_batch_qty > 0 && (
+                <span
+                  data-testid="stock-quarantine-indicator"
+                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 font-semibold text-rose-600 dark:text-rose-400"
+                >
+                  <ShieldAlert className="h-3 w-3" />
+                  {formatNumber(row.unavailable_batch_qty)} {row.unit_code} Karantina/ED
+                </span>
+              )}
+            </span>
+          )}
+        </td>
+        <td className="px-3 py-3 text-right whitespace-nowrap text-xs text-[var(--text-secondary)]">
           {qty(Math.max(row.reorder_point, row.min_stock_alert), row.unit_code)}
         </td>
         <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
@@ -606,7 +652,7 @@ function StockTableRow({
           <td />
           <td colSpan={10} className="px-3 py-3">
             {row.consolidated ? (
-              <OutletBreakdownTable row={row} />
+              <OutletBreakdownTable row={row} onShowLocks={onShowLocks} />
             ) : row.batches.length === 0 ? (
               <p className="px-3 py-2 text-xs text-[var(--text-secondary)]">Tidak ada lot aktif untuk item ini.</p>
             ) : (
@@ -650,7 +696,7 @@ function StockTableRow({
   )
 }
 
-function OutletBreakdownTable({ row }: { row: StockRow }) {
+function OutletBreakdownTable({ row, onShowLocks }: { row: StockRow; onShowLocks: (outletId: number, outletName: string) => void }) {
   if (row.outlet_breakdowns.length === 0) {
     return <p className="px-3 py-2 text-xs text-[var(--text-secondary)]">Belum ada saldo pada cabang mana pun.</p>
   }
@@ -678,7 +724,27 @@ function OutletBreakdownTable({ row }: { row: StockRow }) {
               <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
                 {qty(outlet.quantity, row.unit_code)}
               </td>
-              <td className="px-3 py-2 text-right text-[var(--text-primary)]">{qty(outlet.available_quantity, row.unit_code)}</td>
+              <td className="px-3 py-2 text-right text-[var(--text-primary)]">
+                <span className="block font-semibold">{qty(outlet.effective_available_quantity, row.unit_code)}</span>
+                <span className="mt-0.5 flex flex-col items-end gap-0.5 text-[10px]">
+                  {outlet.reserved_quantity > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onShowLocks(outlet.outlet_id, outlet.outlet_name)}
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-semibold text-amber-600 hover:bg-amber-500/25 dark:text-amber-400"
+                    >
+                      <Lock className="h-3 w-3" />
+                      {formatNumber(outlet.reserved_quantity)} {row.unit_code} Terkunci
+                    </button>
+                  )}
+                  {outlet.unavailable_batch_qty > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 font-semibold text-rose-600 dark:text-rose-400">
+                      <ShieldAlert className="h-3 w-3" />
+                      {formatNumber(outlet.unavailable_batch_qty)} {row.unit_code} Karantina/ED
+                    </span>
+                  )}
+                </span>
+              </td>
               <td className="px-3 py-2 text-right text-[var(--text-secondary)]">
                 {qty(Math.max(outlet.reorder_point, outlet.min_stock_alert), row.unit_code)}
               </td>
@@ -924,6 +990,164 @@ function OpeningBalanceDialog({
             {mutation.isPending ? 'Menyimpan...' : 'Simpan Saldo Awal'}
           </Button>
         </div>
+      </div>
+    </div>
+  )
+}
+
+function StockLocksDialog({
+  row,
+  outletId,
+  outletName,
+  onClose,
+}: {
+  row: StockRow
+  outletId: number
+  outletName: string
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<string | null>(null)
+  const [releasing, setReleasing] = useState<string | null>(null)
+
+  const reservationsQuery = useQuery({
+    queryKey: ['inventory-reservations', outletId, row.item_type, row.product_id ?? row.ingredient_id],
+    queryFn: () =>
+      inventoryApi.listReservations({
+        outlet_id: outletId,
+        item_type: row.item_type,
+        product_id: row.product_id ?? '',
+        ingredient_id: row.ingredient_id ?? '',
+        status: 'ACTIVE',
+        limit: 50,
+      }),
+  })
+
+  const lockMutation = useMutation({
+    mutationFn: (reservationId: string) => {
+      setReleasing(reservationId)
+      return inventoryApi.releaseReservation(reservationId, 'Dilepas dari halaman saldo stok')
+    },
+    onSuccess: () => {
+      setError(null)
+      setReleasing(null)
+      void queryClient.invalidateQueries({ queryKey: ['inventory-reservations'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-stocks'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-stocks-low'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-item-search'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-audit'] })
+    },
+    onError: (err) => {
+      setReleasing(null)
+      setError(extractErrorMessage(err, 'Gagal melepas kunci stok'))
+    },
+  })
+
+  const reservations: ReservationRow[] = reservationsQuery.data?.data ?? []
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+      <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-card)] pb-4">
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)]">Kunci Stok Aktif</h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              {row.item_name} · {row.item_code} · {outletName}
+            </p>
+          </div>
+          <Button variant="ghost" onClick={onClose} aria-label="Tutup">
+            Tutup
+          </Button>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Saldo</p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">{qty(row.quantity, row.unit_code)}</p>
+          </div>
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Tersedia (Real ATP)</p>
+            <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">{qty(row.effective_available_quantity, row.unit_code)}</p>
+          </div>
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Terkunci</p>
+            <p className="mt-1 text-sm font-semibold text-amber-600 dark:text-amber-400">{qty(row.reserved_quantity, row.unit_code)}</p>
+          </div>
+        </div>
+
+        {error && (
+          <div className="mt-4">
+            <Alert tone="error" onClose={() => setError(null)}>
+              {error}
+            </Alert>
+          </div>
+        )}
+
+        {reservationsQuery.isLoading ? (
+          <div className="mt-4">
+            <LoadingBlock label="Memuat dokumen pengunci..." />
+          </div>
+        ) : reservations.length === 0 ? (
+          <div className="mt-4">
+            <EmptyState
+              icon={Lock}
+              title="Tidak ada kunci stok aktif"
+              description="Kunci stok dibuat otomatis oleh transaksi tertunda, pesanan, tindakan, atau pengajuan transfer."
+            />
+          </div>
+        ) : (
+          <div className="mt-4 overflow-hidden rounded-xl border border-[var(--border-card)]">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/50 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <th className="px-3 py-2">Referensi</th>
+                  <th className="px-3 py-2">Jenis</th>
+                  <th className="px-3 py-2 text-right">Kuantitas</th>
+                  <th className="px-3 py-2">Batch</th>
+                  <th className="px-3 py-2">Berlaku Sampai</th>
+                  <th className="px-3 py-2 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reservations.map((reservation) => (
+                  <tr key={reservation.id} className="border-b border-[var(--border-card)] last:border-b-0">
+                    <td className="px-3 py-2">
+                      <p className="font-semibold text-[var(--text-primary)]">{reservation.reference_number || 'Tanpa referensi'}</p>
+                      <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                        {RESERVATION_SOURCE_LABEL[reservation.source_type] ?? reservation.source_type} · {reservation.created_by_name || 'Sistem'}
+                      </p>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge tone={reservationStatusTone(reservation.status)}>
+                        {RESERVATION_TYPE_LABEL[reservation.reservation_type] ?? reservation.reservation_type}
+                      </Badge>
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
+                      {qty(reservation.quantity, row.unit_code)}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[10px] text-[var(--text-secondary)]">
+                      {reservation.batch_number || '—'}
+                    </td>
+                    <td className="px-3 py-2 text-[var(--text-secondary)]">
+                      {reservation.expires_at ? formatDateTime(reservation.expires_at) : 'Tanpa batas'}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <PermissionGuard permission="inventory:reservation:manage">
+                        <Button
+                          variant="danger"
+                          disabled={lockMutation.isPending}
+                          onClick={() => lockMutation.mutate(reservation.id)}
+                        >
+                          {releasing === reservation.id ? 'Melepas...' : 'Lepas Kunci'}
+                        </Button>
+                      </PermissionGuard>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   )

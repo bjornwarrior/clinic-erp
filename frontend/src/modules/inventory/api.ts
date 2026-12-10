@@ -1,8 +1,14 @@
 import { apiClient, type ApiEnvelope } from '../../api/client'
 import type {
+  AdjustmentCreatePayload,
+  AdjustmentFilter,
+  AdjustmentRow,
   AuditFilter,
   BatchFilter,
   BatchRow,
+  CostAdjustmentPayload,
+  CostAdjustmentRow,
+  CourierOption,
   FEFORequestPayload,
   FEFOResult,
   InventoryAuditRow,
@@ -13,9 +19,27 @@ import type {
   MovementRow,
   OpeningBalancePayload,
   ReorderPointPayload,
+  ReservationCreatePayload,
+  ReservationFilter,
+  ReservationRow,
   SearchItem,
+  SerialNumberCreatePayload,
+  SerialNumberFilter,
+  SerialNumberRow,
+  SerialNumberUpdatePayload,
+  StockCountCreatePayload,
+  StockCountFilter,
+  StockCountRow,
+  StockCountUpdatePayload,
   StockFilter,
   StockRow,
+  TransferCreatePayload,
+  TransferFilter,
+  TransferReceivePayload,
+  TransferRow,
+  TransferShipPayload,
+  ValuationFilter,
+  ValuationReport,
 } from './types'
 
 function cleanParams(params: Record<string, unknown>): Record<string, string | number | boolean> {
@@ -83,5 +107,131 @@ export const inventoryApi = {
       params: cleanParams({ page: 1, limit: 20, ...filter }),
     })
     return res.data
+  },
+
+  // --- Sprint 3.2: Reservasi stok (Real ATP) -------------------------------
+  listReservations: async (filter: ReservationFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<ReservationRow[]>>('/inventory/reservations', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  createReservation: async (payload: ReservationCreatePayload) => {
+    const res = await apiClient.post<ApiEnvelope<ReservationRow>>('/inventory/reservations', payload)
+    return res.data.data
+  },
+  releaseReservation: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/reservations/${id}/release`, { reason })
+    return res.data
+  },
+
+  // --- Sprint 3.2: Transfer antar-cabang ------------------------------------
+  listTransfers: async (filter: TransferFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<TransferRow[]>>('/inventory/transfers', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getTransfer: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<TransferRow>>(`/inventory/transfers/${id}`)
+    return res.data.data
+  },
+  createTransfer: async (payload: TransferCreatePayload) => {
+    const res = await apiClient.post<ApiEnvelope<TransferRow>>('/inventory/transfers', payload)
+    return res.data.data
+  },
+  approveTransfer: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<TransferRow>>(`/inventory/transfers/${id}/approve`)
+    return res.data.data
+  },
+  shipTransfer: async (id: string, payload: TransferShipPayload) => {
+    const res = await apiClient.post<ApiEnvelope<TransferRow>>(`/inventory/transfers/${id}/ship`, payload)
+    return res.data.data
+  },
+  receiveTransfer: async (id: string, payload: TransferReceivePayload) => {
+    const res = await apiClient.post<ApiEnvelope<TransferRow>>(`/inventory/transfers/${id}/receive`, payload)
+    return res.data.data
+  },
+  cancelTransfer: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<TransferRow>>(`/inventory/transfers/${id}/cancel`, { reason })
+    return res.data.data
+  },
+  listCouriers: async () => {
+    const res = await apiClient.get<ApiEnvelope<CourierOption[]>>('/inventory/couriers')
+    return res.data.data ?? []
+  },
+
+  // --- Sprint 3.2: Stock opname & penyesuaian ------------------------------
+  listStockCounts: async (filter: StockCountFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<StockCountRow[]>>('/inventory/opname', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getStockCount: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<StockCountRow>>(`/inventory/opname/${id}`)
+    return res.data.data
+  },
+  createStockCount: async (payload: StockCountCreatePayload) => {
+    const res = await apiClient.post<ApiEnvelope<StockCountRow>>('/inventory/opname', payload)
+    return res.data.data
+  },
+  updateStockCountItems: async (id: string, payload: StockCountUpdatePayload) => {
+    const res = await apiClient.put<ApiEnvelope<StockCountRow>>(`/inventory/opname/${id}/items`, payload)
+    return res.data.data
+  },
+  submitStockCount: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<StockCountRow>>(`/inventory/opname/${id}/submit`)
+    return res.data.data
+  },
+  listAdjustments: async (filter: AdjustmentFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<AdjustmentRow[]>>('/inventory/adjustments', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getAdjustment: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<AdjustmentRow>>(`/inventory/adjustments/${id}`)
+    return res.data.data
+  },
+  createAdjustment: async (payload: AdjustmentCreatePayload) => {
+    const res = await apiClient.post<ApiEnvelope<AdjustmentRow>>('/inventory/adjustments', payload)
+    return res.data.data
+  },
+  postAdjustment: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<AdjustmentRow>>(`/inventory/adjustments/${id}/post`)
+    return res.data.data
+  },
+
+  // --- Sprint 3.2: Valuasi & landed cost -----------------------------------
+  getValuation: async (filter: ValuationFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<ValuationReport>>('/inventory/valuation', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data.data
+  },
+  listCostAdjustments: async () => {
+    const res = await apiClient.get<ApiEnvelope<CostAdjustmentRow[]>>('/inventory/cost-adjustments')
+    return res.data.data ?? []
+  },
+  createCostAdjustment: async (payload: CostAdjustmentPayload) => {
+    const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/inventory/cost-adjustments', payload)
+    return res.data.data
+  },
+
+  // --- Sprint 3.2: Nomor seri & garansi ------------------------------------
+  listSerialNumbers: async (filter: SerialNumberFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<SerialNumberRow[]>>('/inventory/serial-numbers', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  createSerialNumber: async (payload: SerialNumberCreatePayload) => {
+    const res = await apiClient.post<ApiEnvelope<SerialNumberRow>>('/inventory/serial-numbers', payload)
+    return res.data.data
+  },
+  updateSerialNumber: async (id: string, payload: SerialNumberUpdatePayload) => {
+    const res = await apiClient.patch<ApiEnvelope<SerialNumberRow>>(`/inventory/serial-numbers/${id}`, payload)
+    return res.data.data
   },
 }

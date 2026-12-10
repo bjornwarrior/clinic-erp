@@ -4,36 +4,38 @@ import "time"
 
 // StockRow is the live balance of one SKU/ingredient at one outlet.
 type StockRow struct {
-	ID                  string                 `json:"id"`
-	ItemType            string                 `json:"item_type"`
-	ProductID           *int                   `json:"product_id"`
-	IngredientID        *int                   `json:"ingredient_id"`
-	ItemCode            string                 `json:"item_code"`
-	ItemName            string                 `json:"item_name"`
-	OutletID            int                    `json:"outlet_id"`
-	OutletName          string                 `json:"outlet_name"`
-	LocationCode        string                 `json:"location_code"`
-	Quantity            float64                `json:"quantity"`
-	ReservedQty         float64                `json:"reserved_quantity"`
-	AvailableQty        float64                `json:"available_quantity"`
-	ReorderPoint        float64                `json:"reorder_point"`
-	MinStockAlert       float64                `json:"min_stock_alert"`
-	IsLowStock          bool                   `json:"is_low_stock"`
-	NearestExpiry       *string                `json:"nearest_expiry"`
-	BatchCount          int                    `json:"batch_count"`
-	CriticalBatchCount  int                    `json:"critical_batch_count"`
-	ExpiredBatchCount   int                    `json:"expired_batch_count"`
-	NearBatchCount      int                    `json:"near_batch_count"`
-	StatusCode          string                 `json:"status_code"`
-	StatusLabel         string                 `json:"status_label"`
-	StatusPriority      int                    `json:"status_priority"`
-	SecondaryStatusNote *string                `json:"secondary_status_note"`
-	UnitCode            string                 `json:"unit_code"`
-	UnitName            string                 `json:"unit_name"`
-	BaseUnitID          *int                   `json:"base_unit_id"`
-	Consolidated        bool                   `json:"consolidated"`
-	Batches             []StockBatch           `json:"batches"`
-	OutletBreakdowns    []StockOutletBreakdown `json:"outlet_breakdowns"`
+	ID                    string                 `json:"id"`
+	ItemType              string                 `json:"item_type"`
+	ProductID             *int                   `json:"product_id"`
+	IngredientID          *int                   `json:"ingredient_id"`
+	ItemCode              string                 `json:"item_code"`
+	ItemName              string                 `json:"item_name"`
+	OutletID              int                    `json:"outlet_id"`
+	OutletName            string                 `json:"outlet_name"`
+	LocationCode          string                 `json:"location_code"`
+	Quantity              float64                `json:"quantity"`
+	ReservedQty           float64                `json:"reserved_quantity"`
+	AvailableQty          float64                `json:"available_quantity"`
+	UnavailableBatchQty   float64                `json:"unavailable_batch_qty"`
+	EffectiveAvailableQty float64                `json:"effective_available_quantity"`
+	ReorderPoint          float64                `json:"reorder_point"`
+	MinStockAlert         float64                `json:"min_stock_alert"`
+	IsLowStock            bool                   `json:"is_low_stock"`
+	NearestExpiry         *string                `json:"nearest_expiry"`
+	BatchCount            int                    `json:"batch_count"`
+	CriticalBatchCount    int                    `json:"critical_batch_count"`
+	ExpiredBatchCount     int                    `json:"expired_batch_count"`
+	NearBatchCount        int                    `json:"near_batch_count"`
+	StatusCode            string                 `json:"status_code"`
+	StatusLabel           string                 `json:"status_label"`
+	StatusPriority        int                    `json:"status_priority"`
+	SecondaryStatusNote   *string                `json:"secondary_status_note"`
+	UnitCode              string                 `json:"unit_code"`
+	UnitName              string                 `json:"unit_name"`
+	BaseUnitID            *int                   `json:"base_unit_id"`
+	Consolidated          bool                   `json:"consolidated"`
+	Batches               []StockBatch           `json:"batches"`
+	OutletBreakdowns      []StockOutletBreakdown `json:"outlet_breakdowns"`
 }
 
 // StockBatch is one active lot shown in the expandable stock row.
@@ -48,21 +50,23 @@ type StockBatch struct {
 
 // StockOutletBreakdown is one outlet line inside a consolidated stock row.
 type StockOutletBreakdown struct {
-	StockID            string  `json:"stock_id"`
-	OutletID           int     `json:"outlet_id"`
-	OutletName         string  `json:"outlet_name"`
-	LocationCode       string  `json:"location_code"`
-	Quantity           float64 `json:"quantity"`
-	ReservedQty        float64 `json:"reserved_quantity"`
-	AvailableQty       float64 `json:"available_quantity"`
-	ReorderPoint       float64 `json:"reorder_point"`
-	MinStockAlert      float64 `json:"min_stock_alert"`
-	IsLowStock         bool    `json:"is_low_stock"`
-	NearestExpiry      *string `json:"nearest_expiry"`
-	BatchCount         int     `json:"batch_count"`
-	CriticalBatchCount int     `json:"critical_batch_count"`
-	ExpiredBatchCount  int     `json:"expired_batch_count"`
-	NearBatchCount     int     `json:"near_batch_count"`
+	StockID               string  `json:"stock_id"`
+	OutletID              int     `json:"outlet_id"`
+	OutletName            string  `json:"outlet_name"`
+	LocationCode          string  `json:"location_code"`
+	Quantity              float64 `json:"quantity"`
+	ReservedQty           float64 `json:"reserved_quantity"`
+	AvailableQty          float64 `json:"available_quantity"`
+	UnavailableBatchQty   float64 `json:"unavailable_batch_qty"`
+	EffectiveAvailableQty float64 `json:"effective_available_quantity"`
+	ReorderPoint          float64 `json:"reorder_point"`
+	MinStockAlert         float64 `json:"min_stock_alert"`
+	IsLowStock            bool    `json:"is_low_stock"`
+	NearestExpiry         *string `json:"nearest_expiry"`
+	BatchCount            int     `json:"batch_count"`
+	CriticalBatchCount    int     `json:"critical_batch_count"`
+	ExpiredBatchCount     int     `json:"expired_batch_count"`
+	NearBatchCount        int     `json:"near_batch_count"`
 }
 
 // SearchItem is an AJAX item-search result including its base unit and

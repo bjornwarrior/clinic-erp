@@ -84,6 +84,8 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		s.outlet_id, o.name AS outlet_name, s.location_code,
 		s.quantity::float8 AS quantity, s.reserved_quantity::float8 AS reserved_quantity,
 		s.available_quantity::float8 AS available_quantity,
+		` + unavailableBatchExpression("s", "s") + ` AS unavailable_batch_qty,
+		GREATEST(0, s.quantity - s.reserved_quantity - (` + unavailableBatchExpression("s", "s") + `))::float8 AS effective_available_quantity,
 		s.reorder_point::float8 AS reorder_point,
 		COALESCE(p.min_stock_alert, i.min_stock_alert, 0)::float8 AS min_stock_alert,
 		(s.available_quantity <= GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0))) AS is_low_stock,
@@ -146,6 +148,7 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		var it domain.StockRow
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.OutletID, &it.OutletName, &it.LocationCode, &it.Quantity, &it.ReservedQty, &it.AvailableQty,
+			&it.UnavailableBatchQty, &it.EffectiveAvailableQty,
 			&it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock, &it.NearestExpiry, &it.BatchCount,
 			&it.ExpiredBatchCount, &it.CriticalBatchCount, &it.NearBatchCount, &it.UnitCode, &it.UnitName,
 			&it.BaseUnitID, &it.StatusPriority); err != nil {
@@ -160,6 +163,25 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		return nil, 0, err
 	}
 	return items, total, rows.Err()
+}
+
+// unavailableBatchExpression returns the SQL that computes the quantity held in
+// quarantined or expired batches, net of the active reservations already tied to
+// those batches (so the same units are never deducted twice from Real ATP).
+func unavailableBatchExpression(stockAlias, reservationAlias string) string {
+	return `GREATEST(0,
+		COALESCE((SELECT SUM(bs.quantity) FROM inventory.batch_stocks bs
+			JOIN inventory.item_batches b ON b.id = bs.batch_id
+			WHERE bs.outlet_id = ` + stockAlias + `.outlet_id AND bs.quantity > 0
+			  AND (b.is_active = false OR (b.expiry_date IS NOT NULL AND b.expiry_date < CURRENT_DATE))
+			  AND ((` + stockAlias + `.product_id IS NOT NULL AND b.product_id = ` + stockAlias + `.product_id)
+			       OR (` + stockAlias + `.ingredient_id IS NOT NULL AND b.ingredient_id = ` + stockAlias + `.ingredient_id))), 0)
+		- COALESCE((SELECT SUM(r.quantity) FROM inventory.stock_reservations r
+			JOIN inventory.item_batches b ON b.id = r.batch_id
+			WHERE r.status = 'ACTIVE' AND r.batch_id IS NOT NULL AND r.outlet_id = ` + reservationAlias + `.outlet_id
+			  AND (b.is_active = false OR (b.expiry_date IS NOT NULL AND b.expiry_date < CURRENT_DATE))
+			  AND ((` + stockAlias + `.product_id IS NOT NULL AND r.product_id = ` + stockAlias + `.product_id)
+			       OR (` + stockAlias + `.ingredient_id IS NOT NULL AND r.ingredient_id = ` + stockAlias + `.ingredient_id))), 0))`
 }
 
 // expiryUrgencyCondition builds a whitelisted EXISTS predicate for the
@@ -393,6 +415,8 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		0 AS outlet_id, ''::text AS outlet_name, 'ALL'::text AS location_code,
 		SUM(s.quantity)::float8 AS quantity, SUM(s.reserved_quantity)::float8 AS reserved_quantity,
 		SUM(s.available_quantity)::float8 AS available_quantity,
+		SUM(` + unavailableBatchExpression("s", "s") + `)::float8 AS unavailable_batch_qty,
+		SUM(GREATEST(0, s.quantity - s.reserved_quantity - (` + unavailableBatchExpression("s", "s") + `)))::float8 AS effective_available_quantity,
 		SUM(s.reorder_point)::float8 AS reorder_point,
 		SUM(COALESCE(p.min_stock_alert, i.min_stock_alert, 0))::float8 AS min_stock_alert,
 		(SUM(s.available_quantity) <= SUM(GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)))) AS is_low_stock,
@@ -448,6 +472,7 @@ LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 		var it domain.StockRow
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.OutletID, &it.OutletName, &it.LocationCode, &it.Quantity, &it.ReservedQty, &it.AvailableQty,
+			&it.UnavailableBatchQty, &it.EffectiveAvailableQty,
 			&it.ReorderPoint, &it.MinStockAlert, &it.IsLowStock, &it.NearestExpiry, &it.BatchCount,
 			&it.ExpiredBatchCount, &it.CriticalBatchCount, &it.NearBatchCount, &it.UnitCode, &it.UnitName,
 			&it.BaseUnitID, &it.StatusPriority); err != nil {
@@ -485,6 +510,8 @@ func (r *Repository) loadOutletBreakdowns(ctx context.Context, items []domain.St
 	rows, err := r.db.Query(ctx, `SELECT s.id::text, s.item_type, s.product_id, s.ingredient_id,
 		s.outlet_id, o.name, s.location_code,
 		s.quantity::float8, s.reserved_quantity::float8, s.available_quantity::float8,
+		`+unavailableBatchExpression("s", "s")+`::float8,
+		GREATEST(0, s.quantity - s.reserved_quantity - (`+unavailableBatchExpression("s", "s")+`))::float8,
 		s.reorder_point::float8, COALESCE(p.min_stock_alert, i.min_stock_alert, 0)::float8,
 		(s.available_quantity <= GREATEST(s.reorder_point, COALESCE(p.min_stock_alert, i.min_stock_alert, 0))) AS is_low_stock,
 		(SELECT MIN(b.expiry_date)::text FROM inventory.batch_stocks bs
@@ -539,6 +566,7 @@ func (r *Repository) loadOutletBreakdowns(ctx context.Context, items []domain.St
 		var productID, ingredientID *int
 		if err := rows.Scan(&b.StockID, &itemType, &productID, &ingredientID,
 			&b.OutletID, &b.OutletName, &b.LocationCode, &b.Quantity, &b.ReservedQty, &b.AvailableQty,
+			&b.UnavailableBatchQty, &b.EffectiveAvailableQty,
 			&b.ReorderPoint, &b.MinStockAlert, &b.IsLowStock, &b.NearestExpiry, &b.BatchCount,
 			&b.ExpiredBatchCount, &b.CriticalBatchCount, &b.NearBatchCount); err != nil {
 			return err

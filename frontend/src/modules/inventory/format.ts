@@ -143,3 +143,159 @@ export function auditEntries(values: Record<string, unknown> | null | undefined)
     return true
   })
 }
+
+export const TRANSFER_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draf',
+  PENDING_APPROVAL: 'Menunggu Persetujuan',
+  APPROVED: 'Disetujui',
+  IN_TRANSIT: 'Dalam Pengiriman',
+  COMPLETED: 'Selesai',
+  CANCELLED: 'Dibatalkan',
+}
+
+export function transferStatusLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return TRANSFER_STATUS_LABEL[value] ?? humanize(value)
+}
+
+export function transferStatusTone(value: string): BadgeTone {
+  switch (value) {
+    case 'COMPLETED':
+      return 'success'
+    case 'IN_TRANSIT':
+      return 'info'
+    case 'APPROVED':
+      return 'primary'
+    case 'PENDING_APPROVAL':
+      return 'warning'
+    case 'CANCELLED':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
+}
+
+export const RESERVATION_TYPE_LABEL: Record<string, string> = {
+  ORDER: 'Pesanan',
+  HOLD: 'Kunci Kasir',
+  PRE_ORDER: 'Pra-Pesan',
+  TRANSFER: 'Transfer',
+  TREATMENT: 'Tindakan',
+}
+
+export const RESERVATION_SOURCE_LABEL: Record<string, string> = {
+  PENDING_TX: 'Transaksi Tertunda',
+  FULFILLMENT: 'Pemenuhan Pesanan',
+  TRANSFER: 'Transfer Antar-Cabang',
+  TREATMENT: 'Tindakan Klinik',
+  MANUAL: 'Manual',
+}
+
+export const RESERVATION_STATUS_LABEL: Record<string, string> = {
+  ACTIVE: 'Aktif',
+  RELEASED: 'Dilepas',
+  EXPIRED: 'Kedaluwarsa',
+  CONSUMED: 'Terpakai',
+}
+
+export function reservationStatusTone(value: string): BadgeTone {
+  switch (value) {
+    case 'ACTIVE':
+      return 'warning'
+    case 'CONSUMED':
+      return 'success'
+    case 'RELEASED':
+      return 'neutral'
+    case 'EXPIRED':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
+}
+
+export const STOCK_COUNT_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draf',
+  IN_PROGRESS: 'Sedang Dihitung',
+  DIFFERENCE_FOUND: 'Selisih Ditemukan',
+  RECONCILED: 'Rekonsiliasi Selesai',
+  CANCELLED: 'Dibatalkan',
+}
+
+export const STOCK_COUNT_TYPE_LABEL: Record<string, string> = {
+  FULL: 'Opname Penuh',
+  CYCLE: 'Siklus',
+  SPOT: 'Spot',
+  RECOUNT: 'Hitung Ulang',
+}
+
+export function stockCountStatusTone(value: string): BadgeTone {
+  switch (value) {
+    case 'RECONCILED':
+      return 'success'
+    case 'DIFFERENCE_FOUND':
+      return 'warning'
+    case 'IN_PROGRESS':
+      return 'info'
+    case 'CANCELLED':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
+}
+
+export const ADJUSTMENT_TYPE_LABEL: Record<string, string> = {
+  OPNAME_VARIANCE: 'Selisih Opname',
+  DAMAGED: 'Barang Rusak',
+  EXPIRED: 'Kedaluwarsa',
+  FOUND: 'Ditemukan',
+  LOST: 'Hilang',
+  OTHER: 'Lainnya',
+}
+
+export const ADJUSTMENT_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draf',
+  PENDING_APPROVAL: 'Menunggu Persetujuan',
+  POSTED: 'Diposting',
+  CANCELLED: 'Dibatalkan',
+}
+
+export const LANDED_COST_TYPE_LABEL: Record<string, string> = {
+  FREIGHT: 'Ongkos Kirim',
+  DUTY_IMPORT: 'Bea Masuk',
+  HANDLING: 'Biaya Handling',
+  LANDED_COST: 'Landed Cost',
+  OTHER: 'Lainnya',
+}
+
+export const SERIAL_STATUS_LABEL: Record<string, string> = {
+  IN_STOCK: 'Tersedia',
+  RESERVED: 'Terkunci',
+  SOLD: 'Terjual',
+  RETURNED: 'Dikembalikan',
+  SCRAPPED: 'Rusak / Afir',
+  IN_TRANSIT: 'Dalam Pengiriman',
+}
+
+export function serialStatusTone(value: string): BadgeTone {
+  switch (value) {
+    case 'IN_STOCK':
+      return 'success'
+    case 'RESERVED':
+      return 'warning'
+    case 'IN_TRANSIT':
+      return 'info'
+    case 'SOLD':
+      return 'primary'
+    case 'SCRAPPED':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
+}
+
+export const WARRANTY_STATE_LABEL: Record<string, string> = {
+  ACTIVE: 'Garansi Aktif',
+  EXPIRING: 'Garansi Hampir Habis',
+  EXPIRED: 'Garansi Berakhir',
+  NONE: 'Tanpa Garansi',
+}
