@@ -106,24 +106,25 @@ type ItemSearchFilter struct {
 
 // BatchRow is a batch together with its balance at a single outlet.
 type BatchRow struct {
-	ID               string  `json:"id"`
-	ItemType         string  `json:"item_type"`
-	ProductID        *int    `json:"product_id"`
-	IngredientID     *int    `json:"ingredient_id"`
-	ItemCode         string  `json:"item_code"`
-	ItemName         string  `json:"item_name"`
-	BatchNumber      string  `json:"batch_number"`
-	SupplierID       *int    `json:"supplier_id"`
-	SupplierName     *string `json:"supplier_name"`
-	ManufacturedDate *string `json:"manufactured_date"`
-	ExpiryDate       *string `json:"expiry_date"`
-	InitialQuantity  float64 `json:"initial_quantity"`
-	Quantity         float64 `json:"quantity"`
-	OutletID         int     `json:"outlet_id"`
-	OutletName       string  `json:"outlet_name"`
-	IsActive         bool    `json:"is_active"`
-	DaysToExpiry     *int    `json:"days_to_expiry"`
-	ExpiryStatus     string  `json:"expiry_status"`
+	ID                    string  `json:"id"`
+	ItemType              string  `json:"item_type"`
+	ProductID             *int    `json:"product_id"`
+	IngredientID          *int    `json:"ingredient_id"`
+	ItemCode              string  `json:"item_code"`
+	ItemName              string  `json:"item_name"`
+	BatchNumber           string  `json:"batch_number"`
+	SupplierID            *int    `json:"supplier_id"`
+	SupplierName          *string `json:"supplier_name"`
+	ManufacturedDate      *string `json:"manufactured_date"`
+	ExpiryDate            *string `json:"expiry_date"`
+	InitialQuantity       float64 `json:"initial_quantity"`
+	GlobalInitialQuantity float64 `json:"global_initial_quantity"`
+	Quantity              float64 `json:"quantity"`
+	OutletID              int     `json:"outlet_id"`
+	OutletName            string  `json:"outlet_name"`
+	IsActive              bool    `json:"is_active"`
+	DaysToExpiry          *int    `json:"days_to_expiry"`
+	ExpiryStatus          string  `json:"expiry_status"`
 }
 
 // MovementDetail is one line/batch inside a stock movement.

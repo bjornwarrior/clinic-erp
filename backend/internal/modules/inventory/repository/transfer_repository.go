@@ -24,13 +24,13 @@ const transferSelect = `SELECT t.id::text, t.transfer_number, t.source_outlet_id
 // transferSortColumns is a strict whitelist: user input never reaches the SQL
 // string, only these pre-approved expressions.
 var transferSortColumns = map[string]string{
-	"transfer_number":   "t.transfer_number",
+	"transfer_number":    "t.transfer_number",
 	"source_outlet_name": "so.name",
 	"target_outlet_name": "to2.name",
-	"item_count":        "(SELECT COUNT(*) FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = t.id)",
-	"requested_at":      "t.requested_at",
-	"estimated_arrival": "s.estimated_arrival",
-	"status":            "t.status",
+	"item_count":         "(SELECT COUNT(*) FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = t.id)",
+	"requested_at":       "t.requested_at",
+	"estimated_arrival":  "s.estimated_arrival",
+	"status":             "t.status",
 }
 
 func transferFilterWhere(f domain.TransferFilter) (string, []any) {

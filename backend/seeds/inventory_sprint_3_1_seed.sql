@@ -315,9 +315,10 @@ BEGIN
             RETURNING id INTO v_batch_id;
         END IF;
 
-        INSERT INTO inventory.batch_stocks (batch_id, outlet_id, quantity)
-        VALUES (v_batch_id, 14, r.quantity)
-        ON CONFLICT (batch_id, outlet_id) DO NOTHING;
+        INSERT INTO inventory.batch_stocks (batch_id, outlet_id, quantity, initial_quantity)
+        VALUES (v_batch_id, 14, r.quantity, r.quantity)
+        ON CONFLICT (batch_id, outlet_id) DO UPDATE SET
+            initial_quantity = GREATEST(inventory.batch_stocks.initial_quantity, EXCLUDED.initial_quantity);
 
         IF r.item_type = 'PRODUCT' THEN
             INSERT INTO inventory.product_stocks

@@ -705,7 +705,7 @@ LEFT JOIN master.vendors v ON v.id = b.supplier_id`
 	query := `SELECT b.id::text, b.item_type, b.product_id, b.ingredient_id,
 		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), b.batch_number,
 		b.supplier_id, v.name, b.manufactured_date::text, b.expiry_date::text,
-		b.initial_quantity::float8, bs.quantity::float8, bs.outlet_id, o.name, b.is_active,
+		bs.initial_quantity::float8, b.initial_quantity::float8, bs.quantity::float8, bs.outlet_id, o.name, b.is_active,
 		CASE WHEN b.expiry_date IS NULL THEN NULL ELSE (b.expiry_date - CURRENT_DATE) END,
 		CASE WHEN b.expiry_date IS NULL THEN 'NO_EXPIRY'
 		     WHEN b.expiry_date < CURRENT_DATE THEN 'EXPIRED'
@@ -725,7 +725,7 @@ LEFT JOIN master.vendors v ON v.id = b.supplier_id`
 		var it domain.BatchRow
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.BatchNumber, &it.SupplierID, &it.SupplierName, &it.ManufacturedDate, &it.ExpiryDate,
-			&it.InitialQuantity, &it.Quantity, &it.OutletID, &it.OutletName, &it.IsActive,
+			&it.InitialQuantity, &it.GlobalInitialQuantity, &it.Quantity, &it.OutletID, &it.OutletName, &it.IsActive,
 			&it.DaysToExpiry, &it.ExpiryStatus); err != nil {
 			return nil, 0, err
 		}
@@ -1345,9 +1345,12 @@ func (r *Repository) AddBatchStock(ctx context.Context, exec DBTX, batchID strin
 		}
 		return nil
 	}
-	_, err := exec.Exec(ctx, `INSERT INTO inventory.batch_stocks (batch_id, outlet_id, quantity)
-		VALUES ($1::uuid, $2, $3)
-		ON CONFLICT (batch_id, outlet_id) DO UPDATE SET quantity = inventory.batch_stocks.quantity + EXCLUDED.quantity, updated_at = NOW()`,
+	_, err := exec.Exec(ctx, `INSERT INTO inventory.batch_stocks (batch_id, outlet_id, quantity, initial_quantity)
+		VALUES ($1::uuid, $2, $3, $3)
+		ON CONFLICT (batch_id, outlet_id) DO UPDATE SET
+			quantity = inventory.batch_stocks.quantity + EXCLUDED.quantity,
+			initial_quantity = inventory.batch_stocks.initial_quantity + EXCLUDED.initial_quantity,
+			updated_at = NOW()`,
 		batchID, outletID, delta)
 	if err != nil {
 		return fmt.Errorf("update batch stock: %w", err)
