@@ -18,7 +18,7 @@ import {
   Search,
   ShieldAlert,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
@@ -230,6 +230,13 @@ export function InventoryStocksPage() {
     }
     setPage(1)
   }
+
+  // Keep the stock list scoped to the outlet selected in the header, including
+  // when the session/outlet resolves after the first render.
+  useEffect(() => {
+    setOutletId(activeOutletId ?? '')
+    setPage(1)
+  }, [activeOutletId])
 
   const resetFilters = () => {
     setOutletId(activeOutletId ?? '')

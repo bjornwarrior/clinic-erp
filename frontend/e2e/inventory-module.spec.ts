@@ -45,6 +45,8 @@ import { execFileSync } from 'node:child_process'
  *     layer, leaving the other batches untouched.
  * 20. Transfer, opname and valuation filter grids use the 12-column layout with
  *     date ranges and server-side sortable headers.
+ * 21. The batch page opens scoped to the active outlet (first request already
+ *     sends outlet_id) and shows the per-outlet "Sisa / Awal" quantity.
  */
 
 const ACCESS_TOKEN_KEY = 'access_token'
@@ -72,6 +74,7 @@ const TRANSFER_SHIPPING_COST = 25000
 const BATCH_LANDED_COST = 2000
 const NEW_SERIAL = `E2E-SER-${STAMP}`
 const TARGET_OUTLET_ID = 15
+const TARGET_OUTLET_NAME = 'Glory Clinic Kemang'
 const LED_PRODUCT_SKU = 'PRD-LED-MASK'
 
 const numberFormat = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 })
@@ -1106,6 +1109,69 @@ test('inter-branch transfer is created, approved, shipped and received with dama
   const freightRow = page.getByRole('row').filter({ hasText: 'Transfer Antar-Cabang' }).first()
   await expect(freightRow).toBeVisible()
   await expect(freightRow.getByText(/Rp\s*25\.000/).first()).toBeVisible()
+})
+
+test('batch page opens scoped to the active outlet and shows remaining vs initial per outlet', async ({ page }) => {
+  // The header outlet is the transfer target branch, which just received 1 of
+  // the 2 shipped units (FEFO picks the nearest-expiry batch that still has
+  // stock, so the received batch is resolved from the database).
+  const received = psql(
+    `SELECT b.batch_number || '|' || bs.quantity::text || '|' || bs.initial_quantity::text || '|' || b.initial_quantity::text
+       FROM inventory.batch_stocks bs
+       JOIN inventory.item_batches b ON b.id = bs.batch_id
+      WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${TARGET_OUTLET_ID}
+      LIMIT 1;`,
+  )
+  const [receivedBatch, receivedQuantity, receivedInitial, globalInitial] = received.split('|')
+  expect(receivedBatch).toBeTruthy()
+  expect(Number(receivedQuantity)).toBe(1)
+  expect(Number(receivedInitial)).toBe(1)
+  expect(Number(globalInitial)).toBe(5)
+
+  await page.addInitScript(
+    ([accessKey, outletKey, accessValue, outletValue]) => {
+      window.localStorage.setItem(accessKey, accessValue)
+      window.localStorage.setItem(outletKey, outletValue)
+    },
+    [ACCESS_TOKEN_KEY, ACTIVE_OUTLET_KEY, token, String(TARGET_OUTLET_ID)] as [string, string, string, string],
+  )
+
+  const batchQueries: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname !== '/api/v1/inventory/batches') return
+    batchQueries.push(url.search)
+  })
+
+  await page.goto('/inventory/batches')
+  await page.waitForLoadState('networkidle')
+
+  // The very first fetch is already scoped to the active branch instead of
+  // loading every outlet and filtering client-side.
+  expect(batchQueries.length, 'halaman batch harus memuat data').toBeGreaterThan(0)
+  expect(new URLSearchParams(batchQueries[0]).get('outlet_id')).toBe(String(TARGET_OUTLET_ID))
+  expect(
+    batchQueries.every((query) => new URLSearchParams(query).get('outlet_id') === String(TARGET_OUTLET_ID)),
+    'setiap fetch batch harus membawa cabang aktif',
+  ).toBe(true)
+
+  // No row from another branch may leak into the first render.
+  await expect(page.getByRole('cell', { name: OUTLET_NAME, exact: true })).toHaveCount(0)
+
+  await page.getByLabel('Cari batch').fill(receivedBatch)
+  await page.waitForLoadState('networkidle')
+
+  const row = page.getByRole('row').filter({ hasText: receivedBatch }).first()
+  await expect(row).toBeVisible()
+  await expect(row).toContainText(TARGET_OUTLET_NAME)
+  // Per-outlet remaining / initial: 1 received of 1 inbound at this branch,
+  // not the global lot size of 5.
+  await expect(row.getByTestId('batch-quantity')).toHaveText(/^1\s*\/\s*1$/)
+  await expect(row.locator('[title^="Total lot global"]')).toHaveAttribute('title', /Total lot global: 5/)
+
+  await page.getByRole('button', { name: 'Reset Filter Batch' }).click()
+  await expect(page.getByLabel('Cari batch')).toHaveValue('')
+  await expect(page.getByLabel('Filter cabang')).toHaveValue(String(TARGET_OUTLET_ID))
 })
 
 test('stock opname records the physical variance and posts the adjustment', async ({ page }) => {

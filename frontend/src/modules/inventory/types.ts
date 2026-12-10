@@ -162,6 +162,7 @@ export interface BatchRow {
   manufactured_date: string | null
   expiry_date: string | null
   initial_quantity: number
+  global_initial_quantity: number
   quantity: number
   outlet_id: number
   outlet_name: string

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClock, Fingerprint, Layers, Pencil, Plus, Search, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
+import { CalendarClock, Fingerprint, Info, Layers, Pencil, Plus, Search, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -43,7 +43,7 @@ const PAGE_SIZE = 20
 
 function BatchExpiryTab() {
   const { activeOutletId } = useAuth()
-  const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
+  const [outletId, setOutletId] = useState<number | ''>(() => activeOutletId ?? '')
   const [itemType, setItemType] = useState<InventoryItemType | ''>('')
   const [expiryStatus, setExpiryStatus] = useState('')
   const [includeInactive, setIncludeInactive] = useState(false)
@@ -51,6 +51,23 @@ function BatchExpiryTab() {
   const [item, setItem] = useState<SearchItem | null>(null)
   const [page, setPage] = useState(1)
   const [quarantineTarget, setQuarantineTarget] = useState<BatchRow | null>(null)
+
+  // Keep the page scoped to the outlet selected in the header, including when
+  // the session/outlet resolves after the first render.
+  useEffect(() => {
+    setOutletId(activeOutletId ?? '')
+    setPage(1)
+  }, [activeOutletId])
+
+  const resetFilters = () => {
+    setOutletId(activeOutletId ?? '')
+    setItemType('')
+    setExpiryStatus('')
+    setIncludeInactive(false)
+    setSearch('')
+    setItem(null)
+    setPage(1)
+  }
 
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
   const filter: BatchFilter = {
@@ -180,6 +197,11 @@ function BatchExpiryTab() {
               </Button>
             </Field>
           </div>
+          <div className="flex justify-end md:col-span-2 lg:col-span-12">
+            <Button variant="ghost" onClick={resetFilters} aria-label="Reset Filter Batch">
+              Reset Filter
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -224,9 +246,20 @@ function BatchExpiryTab() {
                       </div>
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.outlet_name}</td>
-                    <td className="px-3 py-3 text-right">
+                    <td className="px-3 py-3 text-right" data-testid="batch-quantity">
                       <span className="text-sm font-semibold text-[var(--text-primary)]">{formatNumber(row.quantity)}</span>
                       <span className="ml-1 text-[11px] text-[var(--text-secondary)]">/ {formatNumber(row.initial_quantity)}</span>
+                      {row.global_initial_quantity !== row.initial_quantity && (
+                        <span
+                          className="ml-1 inline-flex cursor-help align-middle text-[var(--text-secondary)]"
+                          title={`Total lot global: ${formatNumber(row.global_initial_quantity)}`}
+                        >
+                          <Info
+                            className="h-3 w-3"
+                            aria-label={`Total lot global ${formatNumber(row.global_initial_quantity)}`}
+                          />
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
                       <span className="inline-flex items-center gap-1.5">
@@ -381,12 +414,24 @@ export function InventoryBatchesPage() {
 
 function SerialNumbersTab() {
   const { activeOutletId } = useAuth()
-  const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
+  const [outletId, setOutletId] = useState<number | ''>(() => activeOutletId ?? '')
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [createOpen, setCreateOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<SerialNumberRow | null>(null)
+
+  useEffect(() => {
+    setOutletId(activeOutletId ?? '')
+    setPage(1)
+  }, [activeOutletId])
+
+  const resetFilters = () => {
+    setOutletId(activeOutletId ?? '')
+    setStatus('')
+    setSearch('')
+    setPage(1)
+  }
 
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
   const filter: SerialNumberFilter = { outlet_id: outletId, status, search, page, limit: PAGE_SIZE }
@@ -466,6 +511,11 @@ function SerialNumbersTab() {
                 Registrasi
               </Button>
             </PermissionGuard>
+          </div>
+          <div className="flex justify-end md:col-span-2 lg:col-span-12">
+            <Button variant="ghost" onClick={resetFilters} aria-label="Reset Filter Nomor Seri">
+              Reset Filter
+            </Button>
           </div>
         </div>
       </div>
