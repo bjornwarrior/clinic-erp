@@ -27,10 +27,11 @@ type Service struct {
 func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
 
 type PageResult[T any] struct {
-	Items []T   `json:"items"`
-	Total int64 `json:"total"`
-	Page  int   `json:"page"`
-	Limit int   `json:"limit"`
+	Items   []T   `json:"items"`
+	Total   int64 `json:"total"`
+	Page    int   `json:"page"`
+	Limit   int   `json:"limit"`
+	Summary any   `json:"summary,omitempty"`
 }
 
 func normalizePage(page, limit int) (int, int) {

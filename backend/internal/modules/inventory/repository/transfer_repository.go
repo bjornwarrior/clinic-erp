@@ -18,23 +18,31 @@ const transferSelect = `SELECT t.id::text, t.transfer_number, t.source_outlet_id
 	JOIN master.outlets so ON so.id = t.source_outlet_id
 	JOIN master.outlets to2 ON to2.id = t.target_outlet_id
 	LEFT JOIN iam.users ru ON ru.id = t.requested_by_user_id
-	LEFT JOIN iam.users au ON au.id = t.approved_by_user_id`
+	LEFT JOIN iam.users au ON au.id = t.approved_by_user_id
+	LEFT JOIN inventory.stock_transfer_shipments s ON s.stock_transfer_id = t.id`
 
-func scanTransferHeader(row pgx.Row) (*domain.TransferRow, error) {
-	var it domain.TransferRow
-	if err := row.Scan(&it.ID, &it.TransferNumber, &it.SourceOutletID, &it.SourceOutletName,
-		&it.TargetOutletID, &it.TargetOutletName, &it.Status, &it.RequestedByUserID, &it.RequestedByName,
-		&it.ApprovedByName, &it.RequestedAt, &it.ApprovedAt, &it.ReceivedAt, &it.Notes); err != nil {
-		return nil, err
-	}
-	it.Items = []domain.TransferItem{}
-	return &it, nil
+// transferSortColumns is a strict whitelist: user input never reaches the SQL
+// string, only these pre-approved expressions.
+var transferSortColumns = map[string]string{
+	"transfer_number":   "t.transfer_number",
+	"source_outlet_name": "so.name",
+	"target_outlet_name": "to2.name",
+	"item_count":        "(SELECT COUNT(*) FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = t.id)",
+	"requested_at":      "t.requested_at",
+	"estimated_arrival": "s.estimated_arrival",
+	"status":            "t.status",
 }
 
-func (r *Repository) ListTransfers(ctx context.Context, f domain.TransferFilter) ([]domain.TransferRow, int64, error) {
+func transferFilterWhere(f domain.TransferFilter) (string, []any) {
 	conditions := []string{"1=1"}
 	args := []any{}
 	idx := 1
+	if f.OutletID != nil {
+		p := "$" + strconv.Itoa(idx)
+		conditions = append(conditions, "(t.source_outlet_id = "+p+" OR t.target_outlet_id = "+p+")")
+		args = append(args, *f.OutletID)
+		idx++
+	}
 	if f.SourceOutletID != nil {
 		conditions = append(conditions, "t.source_outlet_id = $"+strconv.Itoa(idx))
 		args = append(args, *f.SourceOutletID)
@@ -50,31 +58,67 @@ func (r *Repository) ListTransfers(ctx context.Context, f domain.TransferFilter)
 		args = append(args, strings.ToUpper(strings.TrimSpace(f.Status)))
 		idx++
 	}
+	if strings.TrimSpace(f.DateFrom) != "" {
+		conditions = append(conditions, "t.requested_at::date >= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateFrom))
+		idx++
+	}
+	if strings.TrimSpace(f.DateTo) != "" {
+		conditions = append(conditions, "t.requested_at::date <= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateTo))
+		idx++
+	}
 	if strings.TrimSpace(f.Search) != "" {
 		p := "$" + strconv.Itoa(idx)
 		conditions = append(conditions, "(t.transfer_number ILIKE '%' || "+p+" || '%' OR t.notes ILIKE '%' || "+p+" || '%')")
 		args = append(args, strings.TrimSpace(f.Search))
 		idx++
 	}
-	where := " WHERE " + strings.Join(conditions, " AND ")
+	return " WHERE " + strings.Join(conditions, " AND "), args
+}
+
+func transferOrderBy(sortBy, sortDir string) string {
+	expr, ok := transferSortColumns[strings.TrimSpace(sortBy)]
+	if !ok {
+		return " ORDER BY t.requested_at DESC, t.id DESC"
+	}
+	dir := "ASC"
+	if strings.EqualFold(sortDir, "desc") {
+		dir = "DESC"
+	}
+	return " ORDER BY " + expr + " " + dir + " NULLS LAST, t.id DESC"
+}
+
+func scanTransferHeader(row pgx.Row) (*domain.TransferRow, error) {
+	var it domain.TransferRow
+	if err := row.Scan(&it.ID, &it.TransferNumber, &it.SourceOutletID, &it.SourceOutletName,
+		&it.TargetOutletID, &it.TargetOutletName, &it.Status, &it.RequestedByUserID, &it.RequestedByName,
+		&it.ApprovedByName, &it.RequestedAt, &it.ApprovedAt, &it.ReceivedAt, &it.Notes); err != nil {
+		return nil, err
+	}
+	it.Items = []domain.TransferItem{}
+	return &it, nil
+}
+
+func (r *Repository) ListTransfers(ctx context.Context, f domain.TransferFilter) ([]domain.TransferRow, int64, *domain.TransferSummary, error) {
+	where, args := transferFilterWhere(f)
 	base := ` FROM inventory.stock_transfers t
 		JOIN master.outlets so ON so.id = t.source_outlet_id
 		JOIN master.outlets to2 ON to2.id = t.target_outlet_id
 		LEFT JOIN iam.users ru ON ru.id = t.requested_by_user_id
-		LEFT JOIN iam.users au ON au.id = t.approved_by_user_id`
+		LEFT JOIN iam.users au ON au.id = t.approved_by_user_id
+		LEFT JOIN inventory.stock_transfer_shipments s ON s.stock_transfer_id = t.id`
 	var total int64
 	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+base+where, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count transfer: %w", err)
+		return nil, 0, nil, fmt.Errorf("count transfer: %w", err)
 	}
-	limitIdx := "$" + strconv.Itoa(idx)
-	args = append(args, f.Limit)
-	idx++
-	offsetIdx := "$" + strconv.Itoa(idx)
-	args = append(args, (f.Page-1)*f.Limit)
-	query := transferSelect + where + " ORDER BY t.requested_at DESC, t.id DESC LIMIT " + limitIdx + " OFFSET " + offsetIdx
-	rows, err := r.db.Query(ctx, query, args...)
+	limitIdx := "$" + strconv.Itoa(len(args)+1)
+	offsetIdx := "$" + strconv.Itoa(len(args)+2)
+	queryArgs := append(append([]any{}, args...), f.Limit, (f.Page-1)*f.Limit)
+	query := transferSelect + where + transferOrderBy(f.SortBy, f.SortDir) + " LIMIT " + limitIdx + " OFFSET " + offsetIdx
+	rows, err := r.db.Query(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list transfer: %w", err)
+		return nil, 0, nil, fmt.Errorf("list transfer: %w", err)
 	}
 	defer rows.Close()
 	items := make([]domain.TransferRow, 0)
@@ -82,18 +126,37 @@ func (r *Repository) ListTransfers(ctx context.Context, f domain.TransferFilter)
 	for rows.Next() {
 		it, err := scanTransferHeader(rows)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		items = append(items, *it)
 		ids = append(ids, it.ID)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if err := r.loadTransferChildren(ctx, r.db, items, ids); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	return items, total, nil
+	summary, err := r.transferSummary(ctx, base, where, args)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return items, total, summary, nil
+}
+
+func (r *Repository) transferSummary(ctx context.Context, base, where string, args []any) (*domain.TransferSummary, error) {
+	var s domain.TransferSummary
+	err := r.db.QueryRow(ctx, `SELECT
+		COUNT(*) FILTER (WHERE t.status IN ('DRAFT', 'REQUESTED')),
+		COUNT(*) FILTER (WHERE t.status = 'IN_TRANSIT'),
+		COUNT(*) FILTER (WHERE t.status = 'COMPLETED'
+			AND t.received_at IS NOT NULL
+			AND date_trunc('month', t.received_at) = date_trunc('month', NOW()))`+base+where, args...).
+		Scan(&s.PendingApproval, &s.InTransit, &s.CompletedThisMonth)
+	if err != nil {
+		return nil, fmt.Errorf("ringkasan transfer: %w", err)
+	}
+	return &s, nil
 }
 
 func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items []domain.TransferRow, ids []string) error {
@@ -130,7 +193,7 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		return err
 	}
 	srows, err := exec.Query(ctx, `SELECT s.stock_transfer_id::text, s.id::text, s.courier_id, c.name, s.tracking_number,
-		s.shipped_at::text, s.estimated_arrival::text, s.received_at::text, s.notes
+		s.shipped_at::text, s.estimated_arrival::text, s.received_at::text, s.shipping_cost::float8, s.notes
 		FROM inventory.stock_transfer_shipments s
 		LEFT JOIN master.couriers c ON c.id = s.courier_id
 		WHERE s.stock_transfer_id = ANY($1::uuid[])`, ids)
@@ -143,7 +206,7 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		var parent string
 		var sh domain.TransferShipment
 		if err := srows.Scan(&parent, &sh.ID, &sh.CourierID, &sh.CourierName, &sh.TrackingNumber,
-			&sh.ShippedAt, &sh.EstimatedArrival, &sh.ReceivedAt, &sh.Notes); err != nil {
+			&sh.ShippedAt, &sh.EstimatedArrival, &sh.ReceivedAt, &sh.ShippingCost, &sh.Notes); err != nil {
 			return err
 		}
 		shipments[parent] = &sh
@@ -243,15 +306,16 @@ func (r *Repository) SetTransferStatus(ctx context.Context, exec DBTX, id, statu
 	return nil
 }
 
-func (r *Repository) UpsertShipment(ctx context.Context, exec DBTX, transferID string, courierID *int, trackingNumber *string, estimatedArrival *string, notes *string) error {
+func (r *Repository) UpsertShipment(ctx context.Context, exec DBTX, transferID string, courierID *int, trackingNumber *string, estimatedArrival *string, shippingCost float64, notes *string) error {
 	_, err := exec.Exec(ctx, `INSERT INTO inventory.stock_transfer_shipments
-		(stock_transfer_id, courier_id, tracking_number, shipped_at, estimated_arrival, notes)
-		VALUES ($1::uuid, $2, $3, NOW(), $4::date, $5)
+		(stock_transfer_id, courier_id, tracking_number, shipped_at, estimated_arrival, shipping_cost, notes)
+		VALUES ($1::uuid, $2, $3, NOW(), $4::date, $5, $6)
 		ON CONFLICT (stock_transfer_id) DO UPDATE SET
 			courier_id = EXCLUDED.courier_id, tracking_number = EXCLUDED.tracking_number,
 			shipped_at = NOW(), estimated_arrival = EXCLUDED.estimated_arrival,
+			shipping_cost = EXCLUDED.shipping_cost,
 			notes = EXCLUDED.notes, updated_at = NOW()`,
-		transferID, courierID, trackingNumber, estimatedArrival, notes)
+		transferID, courierID, trackingNumber, estimatedArrival, shippingCost, notes)
 	if err != nil {
 		return fmt.Errorf("simpan pengiriman: %w", err)
 	}
@@ -265,6 +329,36 @@ func (r *Repository) MarkShipmentReceived(ctx context.Context, exec DBTX, transf
 		return fmt.Errorf("tandai pengiriman diterima: %w", err)
 	}
 	return nil
+}
+
+// TransferFreightPosted reports whether the shipping cost of a transfer has
+// already been distributed into landed cost, so a partial receive never charges
+// the same freight twice.
+func (r *Repository) TransferFreightPosted(ctx context.Context, exec DBTX, transferID string) (bool, error) {
+	var exists bool
+	err := exec.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM inventory.cost_adjustments
+		WHERE source_document_type = 'STOCK_TRANSFER' AND source_document_id = $1::uuid)`, transferID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("periksa landed cost transfer: %w", err)
+	}
+	return exists, nil
+}
+
+// InsertTransferFreightAdjustment stores one allocated freight cost row tied to
+// the source transfer document.
+func (r *Repository) InsertTransferFreightAdjustment(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int, outletID int, batchID *string, amount float64, notes, actorID, transferID string) (string, error) {
+	var id string
+	err := exec.QueryRow(ctx, `INSERT INTO inventory.cost_adjustments
+		(item_type, product_id, ingredient_id, outlet_id, batch_id, adjustment_type, amount,
+		 source_document_type, source_document_id, notes, posted_by_user_id)
+		VALUES ($1, $2, $3, $4, $5::uuid, 'FREIGHT', $6, 'STOCK_TRANSFER', $7::uuid, $8, $9::uuid)
+		RETURNING id::text`,
+		itemType, productID, ingredientID, outletID, batchID, amount, transferID, notes, actorID).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("simpan ongkos kirim transfer: %w", err)
+	}
+	return id, nil
 }
 
 // ---------------------------------------------------------------------------

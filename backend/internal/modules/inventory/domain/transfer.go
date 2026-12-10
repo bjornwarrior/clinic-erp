@@ -29,6 +29,7 @@ type TransferShipment struct {
 	ShippedAt        *string `json:"shipped_at"`
 	EstimatedArrival *string `json:"estimated_arrival"`
 	ReceivedAt       *string `json:"received_at"`
+	ShippingCost     float64 `json:"shipping_cost"`
 	Notes            *string `json:"notes"`
 }
 
@@ -79,6 +80,7 @@ type TransferShipRequest struct {
 	TrackingNumber   *string            `json:"tracking_number"`
 	EstimatedArrival *string            `json:"estimated_arrival"`
 	Notes            *string            `json:"notes"`
+	ShippingCost     float64            `json:"shipping_cost" validate:"gte=0"`
 	Items            []TransferShipItem `json:"items"`
 }
 
@@ -96,11 +98,24 @@ type TransferReceiveRequest struct {
 
 type TransferFilter struct {
 	Search         string `query:"search"`
+	OutletID       *int   `query:"outlet_id"`
 	SourceOutletID *int   `query:"source_outlet_id"`
 	TargetOutletID *int   `query:"target_outlet_id"`
 	Status         string `query:"status"`
+	DateFrom       string `query:"date_from"`
+	DateTo         string `query:"date_to"`
+	SortBy         string `query:"sort_by"`
+	SortDir        string `query:"sort_dir"`
 	Page           int    `query:"page"`
 	Limit          int    `query:"limit"`
+}
+
+// TransferSummary backs the KPI cards and always uses the same WHERE clause as
+// the transfer list (active outlet, status, date range, and search).
+type TransferSummary struct {
+	PendingApproval    int64 `json:"pending_approval"`
+	InTransit          int64 `json:"in_transit"`
+	CompletedThisMonth int64 `json:"completed_this_month"`
 }
 
 // --- Stock Opname & Penyesuaian ---------------------------------------------

@@ -23,11 +23,11 @@ func datePtr(raw *string) *string {
 
 func (s *Service) ListTransfers(ctx context.Context, f domain.TransferFilter) (*PageResult[domain.TransferRow], error) {
 	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
-	items, total, err := s.repo.ListTransfers(ctx, f)
+	items, total, summary, err := s.repo.ListTransfers(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	return &PageResult[domain.TransferRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+	return &PageResult[domain.TransferRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit, Summary: summary}, nil
 }
 
 func (s *Service) GetTransfer(ctx context.Context, id string) (*domain.TransferRow, error) {
@@ -202,8 +202,11 @@ func (s *Service) ShipTransfer(ctx context.Context, id string, req domain.Transf
 	if transfer.Status != "APPROVED" {
 		return nil, fmt.Errorf("%w: hanya transfer disetujui yang dapat dikirim", ErrInvalidRequest)
 	}
+	if req.ShippingCost < 0 {
+		return nil, fmt.Errorf("%w: biaya ongkos kirim tidak boleh negatif", ErrInvalidRequest)
+	}
 	if err := s.repo.UpsertShipment(ctx, tx, id, req.CourierID, trimmedPtr(req.TrackingNumber),
-		datePtr(req.EstimatedArrival), trimmedPtr(req.Notes)); err != nil {
+		datePtr(req.EstimatedArrival), req.ShippingCost, trimmedPtr(req.Notes)); err != nil {
 		return nil, err
 	}
 
@@ -390,6 +393,19 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	}
 	var movementWaste *string
 
+	// Received lines are collected first so the transfer shipping cost can be
+	// distributed proportionally before the destination valuation layers are
+	// written. This keeps freight and HPP in the same DBTX.
+	type receivedLayer struct {
+		itemType     string
+		productID    *int
+		ingredientID *int
+		batchID      string
+		quantity     float64
+		unitCost     float64
+	}
+	receivedLayers := make([]receivedLayer, 0)
+
 	for _, line := range transfer.Items {
 		recvReq, ok := requestByItem[line.ID]
 		if !ok {
@@ -431,11 +447,14 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 				transfer.TargetOutletID, "MAIN", recvReq.QuantityReceived); err != nil {
 				return nil, err
 			}
-			receivedAt := time.Now()
-			if err := s.repo.InsertValuationLayer(ctx, tx, line.ItemType, line.ProductID, line.IngredientID,
-				transfer.TargetOutletID, &batch.ID, recvReq.QuantityReceived, unitCost, "FIFO", &receivedAt); err != nil {
-				return nil, err
-			}
+			receivedLayers = append(receivedLayers, receivedLayer{
+				itemType:     line.ItemType,
+				productID:    line.ProductID,
+				ingredientID: line.IngredientID,
+				batchID:      batch.ID,
+				quantity:     recvReq.QuantityReceived,
+				unitCost:     unitCost,
+			})
 			if err := s.repo.InsertMovementDetail(ctx, tx, movementIn, line.ItemType, line.ProductID, line.IngredientID,
 				recvReq.QuantityReceived, &unitCost, &batch.ID); err != nil {
 				return nil, err
@@ -467,6 +486,84 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 
 		if err := s.repo.UpdateTransferItemReceived(ctx, tx, line.ID, recvReq.QuantityReceived, recvReq.QuantityDamaged); err != nil {
+			return nil, err
+		}
+	}
+
+	// Distribute the shipment shipping cost proportionally across the lines
+	// received in this transaction, then write the destination valuation layers
+	// with the freight uplift included in the unit cost.
+	shippingCost := 0.0
+	if transfer.Shipment != nil {
+		shippingCost = transfer.Shipment.ShippingCost
+	}
+	if shippingCost < 0 {
+		shippingCost = 0
+	}
+	freightPosted := false
+	if shippingCost > 0 && len(receivedLayers) > 0 {
+		posted, err := s.repo.TransferFreightPosted(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		freightPosted = posted
+	}
+	shipCost := decimal.NewFromFloat(shippingCost)
+	allocations := make([]decimal.Decimal, len(receivedLayers))
+	if shippingCost > 0 && !freightPosted && len(receivedLayers) > 0 {
+		weights := make([]decimal.Decimal, len(receivedLayers))
+		totalWeight := decimal.Zero
+		for i, l := range receivedLayers {
+			weight := decimal.NewFromFloat(l.quantity).Mul(decimal.NewFromFloat(l.unitCost))
+			if weight.LessThanOrEqual(decimal.Zero) {
+				weight = decimal.NewFromFloat(l.quantity)
+			}
+			weights[i] = weight
+			totalWeight = totalWeight.Add(weight)
+		}
+		if totalWeight.GreaterThan(decimal.Zero) {
+			running := decimal.Zero
+			for i := range receivedLayers {
+				if i == len(receivedLayers)-1 {
+					allocations[i] = shipCost.Sub(running)
+				} else {
+					allocated := shipCost.Mul(weights[i]).Div(totalWeight).Round(4)
+					allocations[i] = allocated
+					running = running.Add(allocated)
+				}
+			}
+		}
+	}
+	receivedAt := time.Now()
+	for i, layer := range receivedLayers {
+		finalUnitCost := layer.unitCost
+		if shippingCost > 0 && !freightPosted {
+			allocated := allocations[i]
+			if allocated.GreaterThan(decimal.Zero) && layer.quantity > 0 {
+				perUnit := allocated.Div(decimal.NewFromFloat(layer.quantity)).InexactFloat64()
+				finalUnitCost = layer.unitCost + perUnit
+				freightNotes := "Ongkos kirim transfer " + transfer.TransferNumber
+				batchID := layer.batchID
+				adjustmentID, err := s.repo.InsertTransferFreightAdjustment(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
+					transfer.TargetOutletID, &batchID, allocated.InexactFloat64(), freightNotes, actorID, id)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.repo.InsertAudit(ctx, tx, "COST_ADJUSTMENT", adjustmentID, "POSTED", &transfer.TargetOutletID, actorID, &freightNotes,
+					nil, map[string]any{
+						"item_type":            layer.itemType,
+						"batch_id":             layer.batchID,
+						"amount":               allocated.InexactFloat64(),
+						"per_unit":             perUnit,
+						"source_document_type": "STOCK_TRANSFER",
+						"transfer_number":      transfer.TransferNumber,
+					}); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := s.repo.InsertValuationLayer(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
+			transfer.TargetOutletID, &layer.batchID, layer.quantity, finalUnitCost, "FIFO", &receivedAt); err != nil {
 			return nil, err
 		}
 	}
