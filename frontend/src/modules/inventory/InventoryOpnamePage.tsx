@@ -14,6 +14,7 @@ import {
   LoadingBlock,
   PageHeader,
   SelectInput,
+  StatCard,
   TabBar,
   TextInput,
 } from '../catalog/ui'
@@ -27,10 +28,12 @@ import {
   STOCK_COUNT_TYPE_LABEL,
   stockCountStatusTone,
 } from './format'
+import { nextSortState, SortableHeader } from './SortableHeader'
 import type {
   AdjustmentFilter,
   InventoryItemType,
   InventoryOption,
+  OpnameSummary,
   StockCountFilter,
 } from './types'
 
@@ -42,6 +45,11 @@ const COUNT_TYPE_OPTIONS = [
   { value: 'SPOT', label: 'Spot' },
   { value: 'RECOUNT', label: 'Hitung Ulang' },
 ]
+
+function UnitVarianceText({ summary, net }: { summary: string; net: number }) {
+  const tone = net > 0 ? 'text-emerald-600 dark:text-emerald-400' : net < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-[var(--text-secondary)]'
+  return <span className={`text-xs font-semibold ${tone}`}>{summary || '0 (Sesuai)'}</span>
+}
 
 export function InventoryOpnamePage() {
   const [tab, setTab] = useState('sessions')
@@ -71,13 +79,28 @@ function StockCountTab() {
   const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
   const [countType, setCountType] = useState('')
   const [status, setStatus] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [sortBy, setSortBy] = useState('')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [createOpen, setCreateOpen] = useState(false)
   const [detailId, setDetailId] = useState<string | null>(null)
 
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
-  const filter: StockCountFilter = { outlet_id: outletId, count_type: countType, status, search, page, limit: PAGE_SIZE }
+  const filter: StockCountFilter = {
+    outlet_id: outletId,
+    count_type: countType,
+    status,
+    date_from: dateFrom,
+    date_to: dateTo,
+    search,
+    sort_by: sortBy || undefined,
+    sort_dir: sortDir || undefined,
+    page,
+    limit: PAGE_SIZE,
+  }
   const countsQuery = useQuery({
     queryKey: ['inventory-stock-counts', filter],
     queryFn: () => inventoryApi.listStockCounts(filter),
@@ -85,14 +108,61 @@ function StockCountTab() {
 
   const rows = countsQuery.data?.data ?? []
   const meta = countsQuery.data?.meta
+  const summary: Partial<OpnameSummary> = meta?.summary ?? {}
   const totalPages = meta?.total_pages ?? 1
   const currentPage = Math.min(page, Math.max(1, totalPages))
 
+  const changeSort = (column: string) => {
+    const next = nextSortState(sortBy, sortDir, column)
+    setSortBy(next.sortBy)
+    setSortDir(next.sortDir)
+    setPage(1)
+  }
+
+  const resetFilter = () => {
+    setOutletId(activeOutletId ?? '')
+    setCountType('')
+    setStatus('')
+    setDateFrom('')
+    setDateTo('')
+    setSearch('')
+    setSortBy('')
+    setSortDir('')
+    setPage(1)
+  }
+
   return (
     <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          label="Total Sesi Opname"
+          value={formatNumber(summary.total_sessions ?? 0)}
+          subtext="Sesuai cabang & filter aktif"
+          tone="primary"
+        />
+        <StatCard
+          label="Sedang Dihitung"
+          value={formatNumber(summary.in_progress_count ?? 0)}
+          subtext="Draf & proses hitung"
+          tone="info"
+        />
+        <StatCard
+          label="Ditemukan Selisih"
+          value={formatNumber(summary.difference_found_count ?? 0)}
+          subtext="Perlu rekonsiliasi"
+          tone="warning"
+        />
+        <StatCard
+          label="Total Selisih Nilai"
+          value={formatRupiah(summary.total_variance_value ?? 0)}
+          subtext="Akumulasi nilai selisih"
+          tone="danger"
+        />
+      </div>
+
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <Field label="Cabang">
               <SelectInput
                 aria-label="Filter cabang opname"
@@ -149,7 +219,33 @@ function StockCountTab() {
               </SelectInput>
             </Field>
           </div>
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
+            <Field label="Dari Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter opname dari tanggal"
+                value={dateFrom}
+                onChange={(event) => {
+                  setDateFrom(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Sampai Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter opname sampai tanggal"
+                value={dateTo}
+                onChange={(event) => {
+                  setDateTo(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
             <Field label="Cari">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
@@ -166,9 +262,12 @@ function StockCountTab() {
               </div>
             </Field>
           </div>
-          <div className="lg:col-span-2">
+          <div className="flex items-center justify-end gap-2 md:col-span-2 lg:col-span-12">
+            <Button variant="ghost" onClick={resetFilter}>
+              Reset Filter
+            </Button>
             <PermissionGuard permission="inventory:opname:manage">
-              <Button variant="primary" className="w-full" onClick={() => setCreateOpen(true)}>
+              <Button variant="primary" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
                 Mulai Sesi
               </Button>
@@ -193,13 +292,14 @@ function StockCountTab() {
             <table className="w-full min-w-[980px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <th className="px-3 py-3">Nomor Opname</th>
-                  <th className="px-3 py-3">Cabang / Lokasi</th>
-                  <th className="px-3 py-3">Tipe</th>
-                  <th className="px-3 py-3">Jadwal</th>
-                  <th className="px-3 py-3 text-center">Baris</th>
-                  <th className="px-3 py-3 text-right">Nilai Selisih</th>
-                  <th className="px-3 py-3">Status</th>
+                  <SortableHeader column="count_number" label="Nomor Opname" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="outlet_name" label="Cabang / Lokasi" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="count_type" label="Tipe" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="scheduled_date" label="Jadwal" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="item_count" label="Baris" align="center" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="variance_value" label="Selisih Nilai" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="net_variance_qty" label="Selisih Satuan" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="status" label="Status" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
@@ -220,9 +320,12 @@ function StockCountTab() {
                       {STOCK_COUNT_TYPE_LABEL[row.count_type] ?? humanize(row.count_type)}
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDate(row.scheduled_date)}</td>
-                    <td className="px-3 py-3 text-center text-xs font-semibold text-[var(--text-primary)]">{row.items.length}</td>
+                    <td className="px-3 py-3 text-center text-xs font-semibold text-[var(--text-primary)]">{formatNumber(row.item_count)}</td>
                     <td className="px-3 py-3 text-right text-xs font-semibold text-[var(--text-primary)]">
-                      {formatRupiah(row.variance_value)}
+                      {formatRupiah(row.total_variance_value ?? row.variance_value)}
+                    </td>
+                    <td className="px-3 py-3 text-right">
+                      <UnitVarianceText summary={row.unit_variance_summary} net={row.net_variance_qty} />
                     </td>
                     <td className="px-3 py-3">
                       <Badge tone={stockCountStatusTone(row.status)}>
@@ -636,12 +739,27 @@ function AdjustmentTab() {
   const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
   const [adjustmentType, setAdjustmentType] = useState('')
   const [status, setStatus] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [sortBy, setSortBy] = useState('')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [detailId, setDetailId] = useState<string | null>(null)
 
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
-  const filter: AdjustmentFilter = { outlet_id: outletId, adjustment_type: adjustmentType, status, search, page, limit: PAGE_SIZE }
+  const filter: AdjustmentFilter = {
+    outlet_id: outletId,
+    adjustment_type: adjustmentType,
+    status,
+    date_from: dateFrom,
+    date_to: dateTo,
+    search,
+    sort_by: sortBy || undefined,
+    sort_dir: sortDir || undefined,
+    page,
+    limit: PAGE_SIZE,
+  }
   const adjustmentsQuery = useQuery({
     queryKey: ['inventory-adjustments', filter],
     queryFn: () => inventoryApi.listAdjustments(filter),
@@ -652,11 +770,30 @@ function AdjustmentTab() {
   const totalPages = meta?.total_pages ?? 1
   const currentPage = Math.min(page, Math.max(1, totalPages))
 
+  const changeSort = (column: string) => {
+    const next = nextSortState(sortBy, sortDir, column)
+    setSortBy(next.sortBy)
+    setSortDir(next.sortDir)
+    setPage(1)
+  }
+
+  const resetFilter = () => {
+    setOutletId(activeOutletId ?? '')
+    setAdjustmentType('')
+    setStatus('')
+    setDateFrom('')
+    setDateTo('')
+    setSearch('')
+    setSortBy('')
+    setSortDir('')
+    setPage(1)
+  }
+
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <Field label="Cabang">
               <SelectInput
                 aria-label="Filter cabang penyesuaian"
@@ -675,7 +812,7 @@ function AdjustmentTab() {
               </SelectInput>
             </Field>
           </div>
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <Field label="Jenis Penyesuaian">
               <SelectInput
                 aria-label="Filter jenis penyesuaian"
@@ -713,7 +850,33 @@ function AdjustmentTab() {
               </SelectInput>
             </Field>
           </div>
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-2">
+            <Field label="Dari Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter penyesuaian dari tanggal"
+                value={dateFrom}
+                onChange={(event) => {
+                  setDateFrom(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Sampai Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter penyesuaian sampai tanggal"
+                value={dateTo}
+                onChange={(event) => {
+                  setDateTo(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
             <Field label="Cari">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
@@ -729,6 +892,11 @@ function AdjustmentTab() {
                 />
               </div>
             </Field>
+          </div>
+          <div className="flex justify-end md:col-span-2 lg:col-span-12">
+            <Button variant="ghost" onClick={resetFilter}>
+              Reset Filter
+            </Button>
           </div>
         </div>
       </div>
@@ -751,12 +919,14 @@ function AdjustmentTab() {
             <table className="w-full min-w-[980px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <th className="px-3 py-3">Nomor</th>
-                  <th className="px-3 py-3">Cabang</th>
-                  <th className="px-3 py-3">Jenis</th>
+                  <SortableHeader column="adjustment_number" label="Nomor" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="outlet_name" label="Cabang" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="adjustment_type" label="Jenis" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3">Alasan</th>
-                  <th className="px-3 py-3 text-center">Item</th>
-                  <th className="px-3 py-3">Status</th>
+                  <SortableHeader column="item_count" label="Item" align="center" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="total_variance_value" label="Selisih Nilai" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="net_variance_qty" label="Selisih Satuan" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="status" label="Status" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
@@ -772,7 +942,13 @@ function AdjustmentTab() {
                       {ADJUSTMENT_TYPE_LABEL[row.adjustment_type] ?? humanize(row.adjustment_type)}
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.reason}</td>
-                    <td className="px-3 py-3 text-center text-xs font-semibold text-[var(--text-primary)]">{row.items.length}</td>
+                    <td className="px-3 py-3 text-center text-xs font-semibold text-[var(--text-primary)]">{formatNumber(row.item_count)}</td>
+                    <td className="px-3 py-3 text-right text-xs font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(row.total_variance_value)}
+                    </td>
+                    <td className="px-3 py-3 text-right">
+                      <UnitVarianceText summary={row.unit_variance_summary} net={row.net_variance_qty} />
+                    </td>
                     <td className="px-3 py-3">
                       <Badge tone={row.status === 'POSTED' ? 'success' : row.status === 'DRAFT' ? 'warning' : 'neutral'}>
                         {ADJUSTMENT_STATUS_LABEL[row.status] ?? humanize(row.status)}

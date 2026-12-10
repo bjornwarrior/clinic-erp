@@ -272,6 +272,39 @@ export const LANDED_COST_TYPE_LABEL: Record<string, string> = {
   OTHER: 'Lainnya',
 }
 
+export const SOURCE_DOCUMENT_LABELS: Record<string, string> = {
+  MANUAL: 'Input Manual',
+  OPENING_BALANCE: 'Saldo Awal',
+  PURCHASE_RECEIPT: 'Penerimaan Barang (GRN)',
+  PURCHASE_ORDER: 'Pesanan Pembelian (PO)',
+  GRN: 'Penerimaan Barang (GRN)',
+  SALE: 'Penjualan Kasir',
+  SALES_INVOICE: 'Faktur Penjualan',
+  INVOICE: 'Faktur Penjualan',
+  STOCK_TRANSFER: 'Transfer Antar-Cabang',
+  TRANSFER: 'Transfer Antar-Cabang',
+  STOCK_COUNT: 'Stock Opname',
+  STOCK_OPNAME: 'Stock Opname',
+  OPNAME: 'Stock Opname',
+  STOCK_ADJUSTMENT: 'Berita Acara Penyesuaian',
+  ADJUSTMENT: 'Penyesuaian Stok',
+  TREATMENT: 'Tindakan Medis (BOM)',
+  TREATMENT_BOM: 'Tindakan Medis (BOM)',
+  RECIPE: 'Formula Racikan',
+  RECIPE_DEDUCT: 'Pemakaian Bahan Racikan',
+  BOM_DEDUCT: 'Pemakaian Bahan Tindakan',
+  RETURN: 'Retur Barang',
+  RETURN_IN: 'Retur Masuk',
+  WASTE: 'Barang Rusak / Kedaluwarsa',
+  DELTA_SYNC: 'Sinkronisasi Offline',
+}
+
+export function sourceDocumentLabel(value: string | null | undefined): string {
+  if (!value) return '—'
+  const normalized = value.trim().toUpperCase()
+  return SOURCE_DOCUMENT_LABELS[normalized] ?? humanize(normalized)
+}
+
 export const SERIAL_STATUS_LABEL: Record<string, string> = {
   IN_STOCK: 'Tersedia',
   RESERVED: 'Terkunci',

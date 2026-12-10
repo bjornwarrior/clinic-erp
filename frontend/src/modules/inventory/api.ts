@@ -7,7 +7,8 @@ import type {
   BatchFilter,
   BatchRow,
   CostAdjustmentPayload,
-  CostAdjustmentRow,
+  CostAdjustmentFilter,
+  CostAdjustmentPage,
   CourierOption,
   FEFORequestPayload,
   FEFOResult,
@@ -210,9 +211,11 @@ export const inventoryApi = {
     })
     return res.data.data
   },
-  listCostAdjustments: async () => {
-    const res = await apiClient.get<ApiEnvelope<CostAdjustmentRow[]>>('/inventory/cost-adjustments')
-    return res.data.data ?? []
+  listCostAdjustments: async (filter: CostAdjustmentFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<CostAdjustmentPage>>('/inventory/cost-adjustments', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data.data
   },
   createCostAdjustment: async (payload: CostAdjustmentPayload) => {
     const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/inventory/cost-adjustments', payload)

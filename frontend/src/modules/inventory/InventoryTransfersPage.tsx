@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
-import { formatDateTime, formatNumber, todayDateInput } from '../catalog/format'
+import { formatDateTime, formatNumber, formatRupiah, todayDateInput } from '../catalog/format'
 import {
   Alert,
   Badge,
@@ -21,6 +21,7 @@ import {
 import { inventoryApi } from './api'
 import { itemTypeLabel, transferStatusLabel, transferStatusTone } from './format'
 import { DebouncedItemSelect } from './ItemPicker'
+import { nextSortState, SortableHeader } from './SortableHeader'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
 import type {
   InventoryItemType,
@@ -47,11 +48,15 @@ const TRANSFER_STATUS_TABS = [
 
 export function InventoryTransfersPage() {
   const { activeOutletId } = useAuth()
-  const [sourceOutletId, setSourceOutletId] = useState<number | ''>(activeOutletId ?? '')
+  const [sourceOutletId, setSourceOutletId] = useState<number | ''>('')
   const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
   const [status, setStatus] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
+  const [sortBy, setSortBy] = useState('')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [createOpen, setCreateOpen] = useState(false)
   const [detailId, setDetailId] = useState<string | null>(null)
 
@@ -60,9 +65,14 @@ export function InventoryTransfersPage() {
 
   const filter: TransferFilter = {
     search,
+    outlet_id: activeOutletId ?? '',
     source_outlet_id: sourceOutletId,
     target_outlet_id: targetOutletId,
     status,
+    date_from: dateFrom,
+    date_to: dateTo,
+    sort_by: sortBy || undefined,
+    sort_dir: sortDir || undefined,
     page,
     limit: PAGE_SIZE,
   }
@@ -71,30 +81,30 @@ export function InventoryTransfersPage() {
     queryFn: () => inventoryApi.listTransfers(filter),
   })
 
-  const pendingQuery = useQuery({
-    queryKey: ['inventory-transfers-kpi', 'REQUESTED'],
-    queryFn: () => inventoryApi.listTransfers({ status: 'REQUESTED', limit: 1 }),
-  })
-  const transitQuery = useQuery({
-    queryKey: ['inventory-transfers-kpi', 'IN_TRANSIT'],
-    queryFn: () => inventoryApi.listTransfers({ status: 'IN_TRANSIT', limit: 1 }),
-  })
-  const completedQuery = useQuery({
-    queryKey: ['inventory-transfers-kpi', 'COMPLETED'],
-    queryFn: () => inventoryApi.listTransfers({ status: 'COMPLETED', limit: 100 }),
-  })
-
   const rows = transfersQuery.data?.data ?? []
   const meta = transfersQuery.data?.meta
+  const summary = meta?.summary
   const totalPages = meta?.total_pages ?? 1
   const currentPage = Math.min(page, Math.max(1, totalPages))
 
-  const now = new Date()
-  const completedThisMonth = (completedQuery.data?.data ?? []).filter((row) => {
-    if (!row.received_at) return false
-    const received = new Date(row.received_at)
-    return received.getFullYear() === now.getFullYear() && received.getMonth() === now.getMonth()
-  }).length
+  const changeSort = (column: string) => {
+    const next = nextSortState(sortBy, sortDir, column)
+    setSortBy(next.sortBy)
+    setSortDir(next.sortDir)
+    setPage(1)
+  }
+
+  const resetFilter = () => {
+    setSourceOutletId('')
+    setTargetOutletId('')
+    setStatus('')
+    setDateFrom('')
+    setDateTo('')
+    setSearch('')
+    setSortBy('')
+    setSortDir('')
+    setPage(1)
+  }
 
   return (
     <div className="space-y-6">
@@ -115,19 +125,19 @@ export function InventoryTransfersPage() {
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard
           label="Menunggu Persetujuan"
-          value={formatNumber(pendingQuery.data?.meta?.total_items ?? 0)}
+          value={formatNumber(summary?.pending_approval ?? 0)}
           subtext="Perlu persetujuan"
           tone="warning"
         />
         <StatCard
           label="Dalam Pengiriman"
-          value={formatNumber(transitQuery.data?.meta?.total_items ?? 0)}
+          value={formatNumber(summary?.in_transit ?? 0)}
           subtext="Stok asal telah dipotong"
           tone="info"
         />
         <StatCard
           label="Selesai Bulan Ini"
-          value={formatNumber(completedThisMonth)}
+          value={formatNumber(summary?.completed_this_month ?? 0)}
           subtext="Transfer diterima"
           tone="success"
         />
@@ -135,7 +145,7 @@ export function InventoryTransfersPage() {
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <Field label="Cabang Asal">
               <SelectInput
                 aria-label="Filter cabang asal"
@@ -154,7 +164,7 @@ export function InventoryTransfersPage() {
               </SelectInput>
             </Field>
           </div>
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <Field label="Cabang Tujuan">
               <SelectInput
                 aria-label="Filter cabang tujuan"
@@ -191,7 +201,33 @@ export function InventoryTransfersPage() {
               </SelectInput>
             </Field>
           </div>
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-2">
+            <Field label="Dari Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter transfer dari tanggal"
+                value={dateFrom}
+                onChange={(event) => {
+                  setDateFrom(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Sampai Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter transfer sampai tanggal"
+                value={dateTo}
+                onChange={(event) => {
+                  setDateTo(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
             <Field label="Cari">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
@@ -207,6 +243,11 @@ export function InventoryTransfersPage() {
                 />
               </div>
             </Field>
+          </div>
+          <div className="flex justify-end md:col-span-2 lg:col-span-12">
+            <Button variant="ghost" onClick={resetFilter}>
+              Reset Filter
+            </Button>
           </div>
         </div>
       </div>
@@ -237,11 +278,13 @@ export function InventoryTransfersPage() {
             <table className="w-full min-w-[1020px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <th className="px-3 py-3">Nomor Transfer</th>
-                  <th className="px-3 py-3">Rute</th>
-                  <th className="px-3 py-3">Diajukan</th>
-                  <th className="px-3 py-3 text-center">Item</th>
-                  <th className="px-3 py-3">Status</th>
+                  <SortableHeader column="transfer_number" label="Nomor Transfer" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="source_outlet_name" label="Cabang Asal" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="target_outlet_name" label="Cabang Tujuan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="requested_at" label="Diajukan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="estimated_arrival" label="Estimasi Tiba" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="item_count" label="Item" align="center" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="status" label="Status" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3">Kurir / Resi</th>
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
@@ -253,12 +296,12 @@ export function InventoryTransfersPage() {
                       <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.transfer_number}</p>
                       <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{row.requested_by_name || 'Sistem'}</p>
                     </td>
-                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
-                      {row.source_outlet_name}
-                      <span className="mx-1.5 text-[var(--text-primary)]">→</span>
-                      {row.target_outlet_name}
-                    </td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.source_outlet_name}</td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.target_outlet_name}</td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateTime(row.requested_at)}</td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
+                      {row.shipment?.estimated_arrival ? formatDateTime(row.shipment.estimated_arrival) : '—'}
+                    </td>
                     <td className="px-3 py-3 text-center text-xs font-semibold text-[var(--text-primary)]">{row.items.length}</td>
                     <td className="px-3 py-3">
                       <Badge tone={transferStatusTone(row.status)}>{transferStatusLabel(row.status)}</Badge>
@@ -268,6 +311,11 @@ export function InventoryTransfersPage() {
                         <>
                           <span className="block">{row.shipment.courier_name || 'Kurir internal'}</span>
                           <span className="font-mono text-[10px]">{row.shipment.tracking_number || 'Tanpa resi'}</span>
+                          {row.shipment.shipping_cost > 0 && (
+                            <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                              Ongkir {formatRupiah(row.shipment.shipping_cost)}
+                            </span>
+                          )}
                         </>
                       ) : (
                         '—'
@@ -649,7 +697,7 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
               )}
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Total Item</p>
                 <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">{transfer.items.length} baris</p>
@@ -670,6 +718,12 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Estimasi Tiba</p>
                 <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   {transfer.shipment?.estimated_arrival ? formatDateTime(transfer.shipment.estimated_arrival) : '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Ongkos Kirim</p>
+                <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                  {formatRupiah(transfer.shipment?.shipping_cost ?? 0)}
                 </p>
               </div>
             </div>
@@ -788,6 +842,7 @@ function ShipTransferForm({
   const [courierId, setCourierId] = useState<number | ''>('')
   const [trackingNumber, setTrackingNumber] = useState('')
   const [estimatedArrival, setEstimatedArrival] = useState('')
+  const [shippingCost, setShippingCost] = useState('0')
   const [notes, setNotes] = useState('')
   const [quantities, setQuantities] = useState<Record<string, string>>(() =>
     Object.fromEntries(transfer.items.map((item) => [item.id, String(item.quantity_requested)])),
@@ -800,6 +855,7 @@ function ShipTransferForm({
         courier_id: courierId === '' ? null : Number(courierId),
         tracking_number: trackingNumber.trim() ? trackingNumber.trim() : null,
         estimated_arrival: estimatedArrival ? `${estimatedArrival}T00:00:00` : null,
+        shipping_cost: Number(shippingCost) > 0 ? Number(shippingCost) : 0,
         notes: notes.trim() ? notes.trim() : null,
         items: transfer.items.map((item) => ({
           id: item.id,
@@ -849,12 +905,24 @@ function ShipTransferForm({
             <TextInput value={trackingNumber} onChange={(event) => setTrackingNumber(event.target.value)} placeholder="Contoh: JNE-00123" />
           </Field>
         </div>
-        <div className="lg:col-span-3">
+        <div className="lg:col-span-2">
           <Field label="Estimasi Tiba">
             <TextInput type="date" min={todayDateInput()} value={estimatedArrival} onChange={(event) => setEstimatedArrival(event.target.value)} />
           </Field>
         </div>
-        <div className="lg:col-span-3">
+        <div className="lg:col-span-2">
+          <Field label="Ongkos Kirim (Rp)" hint="Dibebankan otomatis sebagai landed cost saat barang diterima.">
+            <TextInput
+              type="number"
+              min="0"
+              step="0.01"
+              value={shippingCost}
+              onChange={(event) => setShippingCost(event.target.value)}
+              aria-label="Ongkos kirim transfer"
+            />
+          </Field>
+        </div>
+        <div className="lg:col-span-2">
           <Field label="Catatan">
             <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} />
           </Field>

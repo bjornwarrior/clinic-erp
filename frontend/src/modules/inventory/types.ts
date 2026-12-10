@@ -434,6 +434,7 @@ export interface TransferShipment {
   shipped_at: string | null
   estimated_arrival: string | null
   received_at: string | null
+  shipping_cost: number
   notes: string | null
 }
 
@@ -458,9 +459,14 @@ export interface TransferRow {
 
 export interface TransferFilter {
   search?: string
+  outlet_id?: number | ''
   source_outlet_id?: number | ''
   target_outlet_id?: number | ''
   status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
   page?: number
   limit?: number
 }
@@ -486,6 +492,7 @@ export interface TransferShipPayload {
   courier_id: number | null
   tracking_number: string | null
   estimated_arrival: string | null
+  shipping_cost: number
   notes: string | null
   items: Array<{ id: string; quantity_sent: number; serial_ids: string[] }>
 }
@@ -529,7 +536,13 @@ export interface StockCountRow {
   created_at: string
   items: StockCountItem[]
   variance_value: number
+  total_variance_value: number
   variance_lines: number
+  item_count: number
+  unit_variance_summary: string
+  surplus_qty: number
+  deficit_qty: number
+  net_variance_qty: number
 }
 
 export interface StockCountFilter {
@@ -537,8 +550,19 @@ export interface StockCountFilter {
   outlet_id?: number | ''
   count_type?: string
   status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
   page?: number
   limit?: number
+}
+
+export interface OpnameSummary {
+  total_sessions: number
+  in_progress_count: number
+  difference_found_count: number
+  total_variance_value: number
 }
 
 export interface StockCountCreatePayload {
@@ -583,6 +607,12 @@ export interface AdjustmentRow {
   created_by_name: string | null
   created_at: string
   items: AdjustmentItem[]
+  item_count: number
+  total_variance_value: number
+  unit_variance_summary: string
+  surplus_qty: number
+  deficit_qty: number
+  net_variance_qty: number
 }
 
 export interface AdjustmentFilter {
@@ -590,6 +620,10 @@ export interface AdjustmentFilter {
   outlet_id?: number | ''
   adjustment_type?: string
   status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
   page?: number
   limit?: number
 }
@@ -641,6 +675,9 @@ export interface ValuationFilter {
   outlet_id?: number | ''
   item_type?: InventoryItemType | ''
   method?: string
+  landed_period?: string
+  landed_from?: string
+  landed_to?: string
   page?: number
   limit?: number
 }
@@ -650,6 +687,8 @@ export interface ValuationReport {
   total_value: number
   total_sku: number
   landed_cost_this_month: number
+  landed_cost_period_total: number
+  landed_period: string
   page: number
   limit: number
   total: number
@@ -671,6 +710,26 @@ export interface CostAdjustmentRow {
   notes: string | null
   posted_by_name: string | null
   posted_at: string
+  source_document_type: string | null
+}
+
+export interface CostAdjustmentFilter {
+  search?: string
+  outlet_id?: number | ''
+  adjustment_type?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+
+export interface CostAdjustmentPage {
+  items: CostAdjustmentRow[]
+  total: number
+  page: number
+  limit: number
 }
 
 export interface CostAdjustmentPayload {

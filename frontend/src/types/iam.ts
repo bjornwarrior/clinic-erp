@@ -13,6 +13,7 @@ export interface PaginationMeta {
   limit: number
   total_items: number
   total_pages: number
+  summary?: Record<string, number>
 }
 
 export interface UserProfile {
