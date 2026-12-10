@@ -1,0 +1,113 @@
+package domain
+
+import "time"
+
+type TransferItem struct {
+	ID                   string   `json:"id"`
+	ItemType             string   `json:"item_type"`
+	ProductID            *int     `json:"product_id"`
+	IngredientID         *int     `json:"ingredient_id"`
+	ItemCode             string   `json:"item_code"`
+	ItemName             string   `json:"item_name"`
+	BatchID              *string  `json:"batch_id"`
+	BatchNumber          *string  `json:"batch_number"`
+	ExpiryDate           *string  `json:"expiry_date"`
+	BatchNumberInherited *string  `json:"batch_number_inherited"`
+	QuantityRequested    float64  `json:"quantity_requested"`
+	QuantitySent         float64  `json:"quantity_sent"`
+	QuantityReceived     float64  `json:"quantity_received"`
+	QuantityDamaged      float64  `json:"quantity_damaged"`
+	UnitCost             *float64 `json:"unit_cost"`
+	UnitCode             string   `json:"unit_code"`
+}
+
+type TransferShipment struct {
+	ID               string  `json:"id"`
+	CourierID        *int    `json:"courier_id"`
+	CourierName      *string `json:"courier_name"`
+	TrackingNumber   *string `json:"tracking_number"`
+	ShippedAt        *string `json:"shipped_at"`
+	EstimatedArrival *string `json:"estimated_arrival"`
+	ReceivedAt       *string `json:"received_at"`
+	Notes            *string `json:"notes"`
+}
+
+type TransferRow struct {
+	ID                string            `json:"id"`
+	TransferNumber    string            `json:"transfer_number"`
+	SourceOutletID    int               `json:"source_outlet_id"`
+	SourceOutletName  string            `json:"source_outlet_name"`
+	TargetOutletID    int               `json:"target_outlet_id"`
+	TargetOutletName  string            `json:"target_outlet_name"`
+	Status            string            `json:"status"`
+	RequestedByUserID string            `json:"requested_by_user_id"`
+	RequestedByName   *string           `json:"requested_by_name"`
+	ApprovedByName    *string           `json:"approved_by_name"`
+	RequestedAt       time.Time         `json:"requested_at"`
+	ApprovedAt        *time.Time        `json:"approved_at"`
+	ReceivedAt        *time.Time        `json:"received_at"`
+	Notes             *string           `json:"notes"`
+	Items             []TransferItem    `json:"items"`
+	Shipment          *TransferShipment `json:"shipment"`
+}
+
+type TransferItemRequest struct {
+	ItemType     string  `json:"item_type" validate:"required,oneof=PRODUCT INGREDIENT"`
+	ProductID    *int    `json:"product_id" validate:"omitempty,gt=0"`
+	IngredientID *int    `json:"ingredient_id" validate:"omitempty,gt=0"`
+	Quantity     float64 `json:"quantity" validate:"required,gt=0"`
+	InputUnitID  *int    `json:"input_unit_id" validate:"omitempty,gt=0"`
+	BatchID      *string `json:"batch_id"`
+}
+
+type TransferCreateRequest struct {
+	SourceOutletID *int                  `json:"source_outlet_id" validate:"omitempty,gt=0"`
+	TargetOutletID int                   `json:"target_outlet_id" validate:"required,gt=0"`
+	Status         string                `json:"status"`
+	Notes          *string               `json:"notes"`
+	Items          []TransferItemRequest `json:"items" validate:"required,min=1,dive"`
+}
+
+type TransferShipItem struct {
+	ID           string   `json:"id"`
+	QuantitySent float64  `json:"quantity_sent"`
+	SerialIDs    []string `json:"serial_ids"`
+}
+
+type TransferShipRequest struct {
+	CourierID        *int               `json:"courier_id" validate:"omitempty,gt=0"`
+	TrackingNumber   *string            `json:"tracking_number"`
+	EstimatedArrival *string            `json:"estimated_arrival"`
+	Notes            *string            `json:"notes"`
+	Items            []TransferShipItem `json:"items"`
+}
+
+type TransferReceiveItem struct {
+	ID               string   `json:"id"`
+	QuantityReceived float64  `json:"quantity_received"`
+	QuantityDamaged  float64  `json:"quantity_damaged"`
+	SerialIDs        []string `json:"serial_ids"`
+}
+
+type TransferReceiveRequest struct {
+	Notes *string               `json:"notes"`
+	Items []TransferReceiveItem `json:"items" validate:"required,min=1,dive"`
+}
+
+type TransferFilter struct {
+	Search         string `query:"search"`
+	SourceOutletID *int   `query:"source_outlet_id"`
+	TargetOutletID *int   `query:"target_outlet_id"`
+	Status         string `query:"status"`
+	Page           int    `query:"page"`
+	Limit          int    `query:"limit"`
+}
+
+// --- Stock Opname & Penyesuaian ---------------------------------------------
+
+// CourierOption powers the shipment form dropdown.
+type CourierOption struct {
+	ID   int    `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}

@@ -1,0 +1,533 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
+)
+
+const stockCountSelect = `SELECT c.id::text, c.count_number, c.outlet_id, o.name, c.count_type, c.location_code,
+	c.scheduled_date::text, c.counted_at, c.status, cu.full_name, au.full_name, c.notes, c.created_at
+	FROM inventory.stock_counts c
+	JOIN master.outlets o ON o.id = c.outlet_id
+	LEFT JOIN iam.users cu ON cu.id = c.counted_by_user_id
+	LEFT JOIN iam.users au ON au.id = c.approved_by_user_id`
+
+func scanStockCount(row pgx.Row) (*domain.StockCountRow, error) {
+	var it domain.StockCountRow
+	if err := row.Scan(&it.ID, &it.CountNumber, &it.OutletID, &it.OutletName, &it.CountType, &it.LocationCode,
+		&it.ScheduledDate, &it.CountedAt, &it.Status, &it.CountedByName, &it.ApprovedByName, &it.Notes, &it.CreatedAt); err != nil {
+		return nil, err
+	}
+	it.Items = []domain.StockCountItem{}
+	return &it, nil
+}
+
+func (r *Repository) ListStockCounts(ctx context.Context, f domain.StockCountFilter, outletScope *int) ([]domain.StockCountRow, int64, error) {
+	conditions := []string{"1=1"}
+	args := []any{}
+	idx := 1
+	if f.OutletID != nil {
+		conditions = append(conditions, "c.outlet_id = $"+strconv.Itoa(idx))
+		args = append(args, *f.OutletID)
+		idx++
+	} else if outletScope != nil {
+		conditions = append(conditions, "c.outlet_id = $"+strconv.Itoa(idx))
+		args = append(args, *outletScope)
+		idx++
+	}
+	if strings.TrimSpace(f.Status) != "" {
+		conditions = append(conditions, "c.status = $"+strconv.Itoa(idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(f.Status)))
+		idx++
+	}
+	if strings.TrimSpace(f.CountType) != "" {
+		conditions = append(conditions, "c.count_type = $"+strconv.Itoa(idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(f.CountType)))
+		idx++
+	}
+	if strings.TrimSpace(f.Search) != "" {
+		p := "$" + strconv.Itoa(idx)
+		conditions = append(conditions, "(c.count_number ILIKE '%' || "+p+" || '%' OR c.notes ILIKE '%' || "+p+" || '%')")
+		args = append(args, strings.TrimSpace(f.Search))
+		idx++
+	}
+	where := " WHERE " + strings.Join(conditions, " AND ")
+	base := ` FROM inventory.stock_counts c
+		JOIN master.outlets o ON o.id = c.outlet_id
+		LEFT JOIN iam.users cu ON cu.id = c.counted_by_user_id
+		LEFT JOIN iam.users au ON au.id = c.approved_by_user_id`
+	var total int64
+	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+base+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count opname: %w", err)
+	}
+	limitIdx := "$" + strconv.Itoa(idx)
+	args = append(args, f.Limit)
+	idx++
+	offsetIdx := "$" + strconv.Itoa(idx)
+	args = append(args, (f.Page-1)*f.Limit)
+	query := stockCountSelect + where + " ORDER BY c.created_at DESC LIMIT " + limitIdx + " OFFSET " + offsetIdx
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list opname: %w", err)
+	}
+	defer rows.Close()
+	items := make([]domain.StockCountRow, 0)
+	for rows.Next() {
+		it, err := scanStockCount(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, *it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := r.loadStockCountSummaries(ctx, items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+func (r *Repository) loadStockCountSummaries(ctx context.Context, items []domain.StockCountRow) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.ID)
+	}
+	rows, err := r.db.Query(ctx, `SELECT stock_count_id::text,
+		COUNT(*) FILTER (WHERE physical_qty <> system_qty)::int,
+		COALESCE(SUM(variance_value), 0)::float8
+		FROM inventory.stock_count_items WHERE stock_count_id = ANY($1::uuid[]) GROUP BY stock_count_id`, ids)
+	if err != nil {
+		return fmt.Errorf("ringkasan opname: %w", err)
+	}
+	defer rows.Close()
+	type summary struct {
+		lines int
+		value float64
+	}
+	m := map[string]summary{}
+	for rows.Next() {
+		var id string
+		var s summary
+		if err := rows.Scan(&id, &s.lines, &s.value); err != nil {
+			return err
+		}
+		m[id] = s
+	}
+	for i := range items {
+		if s, ok := m[items[i].ID]; ok {
+			items[i].VarianceLines = s.lines
+			items[i].VarianceValue = s.value
+		}
+	}
+	return rows.Err()
+}
+
+func (r *Repository) GetStockCount(ctx context.Context, exec DBTX, id string, forUpdate bool) (*domain.StockCountRow, error) {
+	if exec == nil {
+		exec = r.db
+	}
+	query := stockCountSelect + " WHERE c.id = $1::uuid"
+	if forUpdate {
+		query += " FOR UPDATE OF c"
+	}
+	it, err := scanStockCount(exec.QueryRow(ctx, query, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil opname: %w", err)
+	}
+	items, err := r.ListStockCountItems(ctx, exec, id)
+	if err != nil {
+		return nil, err
+	}
+	it.Items = items
+	return it, nil
+}
+
+func (r *Repository) ListStockCountItems(ctx context.Context, exec DBTX, countID string) ([]domain.StockCountItem, error) {
+	rows, err := exec.Query(ctx, `SELECT ci.id::text, ci.item_type, ci.product_id, ci.ingredient_id,
+		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), ci.batch_id::text, b.batch_number,
+		ci.system_qty::float8, ci.physical_qty::float8, ci.variance_qty::float8, ci.unit_cost::float8,
+		ci.variance_value::float8, COALESCE(u.code, ''), ci.note
+		FROM inventory.stock_count_items ci
+		LEFT JOIN master.products p ON p.id = ci.product_id
+		LEFT JOIN master.ingredients i ON i.id = ci.ingredient_id
+		LEFT JOIN inventory.item_batches b ON b.id = ci.batch_id
+		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
+		WHERE ci.stock_count_id = $1::uuid ORDER BY COALESCE(p.name, i.name), b.expiry_date ASC NULLS LAST`, countID)
+	if err != nil {
+		return nil, fmt.Errorf("item opname: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.StockCountItem, 0)
+	for rows.Next() {
+		var it domain.StockCountItem
+		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
+			&it.BatchID, &it.BatchNumber, &it.SystemQty, &it.PhysicalQty, &it.VarianceQty, &it.UnitCost,
+			&it.VarianceValue, &it.UnitCode, &it.Note); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) InsertStockCount(ctx context.Context, exec DBTX, number string, outletID int, countType string, locationCode *string, scheduledDate string, actorID, notes *string) (string, error) {
+	var id string
+	err := exec.QueryRow(ctx, `INSERT INTO inventory.stock_counts
+		(count_number, outlet_id, count_type, location_code, scheduled_date, status, counted_by_user_id, notes)
+		VALUES ($1, $2, $3, $4, COALESCE(NULLIF($5, ''), CURRENT_DATE::text)::date, 'IN_PROGRESS', $6::uuid, $7)
+		RETURNING id::text`, number, outletID, countType, locationCode, scheduledDate, actorID, notes).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return "", ErrDuplicate
+		}
+		return "", fmt.Errorf("buat opname: %w", err)
+	}
+	return id, nil
+}
+
+func (r *Repository) InsertStockCountItem(ctx context.Context, exec DBTX, countID, itemType string, productID, ingredientID *int, batchID *string, systemQty, unitCost float64) error {
+	_, err := exec.Exec(ctx, `INSERT INTO inventory.stock_count_items
+		(stock_count_id, item_type, product_id, ingredient_id, batch_id, system_qty, physical_qty, unit_cost)
+		VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $6, $7)`,
+		countID, itemType, productID, ingredientID, batchID, systemQty, unitCost)
+	if err != nil {
+		return fmt.Errorf("snapshot item opname: %w", err)
+	}
+	return nil
+}
+
+// SnapshotBatch is one frozen batch row captured when an opname session starts.
+type SnapshotBatch struct {
+	BatchID      string
+	ItemType     string
+	ProductID    *int
+	IngredientID *int
+	Quantity     float64
+	UnitCost     float64
+}
+
+func (r *Repository) SnapshotBatches(ctx context.Context, exec DBTX, outletID int, itemType, locationCode string) ([]SnapshotBatch, error) {
+	query := `SELECT b.id::text, b.item_type, b.product_id, b.ingredient_id, bs.quantity::float8,
+		COALESCE((SELECT SUM(v.quantity_remaining * v.unit_cost) / NULLIF(SUM(v.quantity_remaining), 0)
+			FROM inventory.valuation_layers v WHERE v.batch_id = b.id AND v.outlet_id = bs.outlet_id), 0)::float8
+		FROM inventory.batch_stocks bs
+		JOIN inventory.item_batches b ON b.id = bs.batch_id
+		JOIN inventory.product_stocks s ON s.outlet_id = bs.outlet_id AND s.is_active = true
+			AND ((s.product_id IS NOT NULL AND s.product_id = b.product_id)
+			     OR (s.ingredient_id IS NOT NULL AND s.ingredient_id = b.ingredient_id))
+		WHERE bs.outlet_id = $1 AND bs.quantity > 0 AND b.is_active = true
+		  AND ($2 = '' OR b.item_type = $2)
+		  AND ($3 = '' OR s.location_code = $3)
+		ORDER BY b.item_type, COALESCE(b.product_id, b.ingredient_id), b.expiry_date ASC NULLS LAST`
+	rows, err := exec.Query(ctx, query, outletID, strings.ToUpper(strings.TrimSpace(itemType)), strings.ToUpper(strings.TrimSpace(locationCode)))
+	if err != nil {
+		return nil, fmt.Errorf("snapshot batch opname: %w", err)
+	}
+	defer rows.Close()
+	out := make([]SnapshotBatch, 0)
+	for rows.Next() {
+		var s SnapshotBatch
+		if err := rows.Scan(&s.BatchID, &s.ItemType, &s.ProductID, &s.IngredientID, &s.Quantity, &s.UnitCost); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) UpdateStockCountItemPhysical(ctx context.Context, exec DBTX, itemID string, physical float64, note *string) (float64, error) {
+	var delta int64
+	var err error
+	if note != nil {
+		cmd, e := exec.Exec(ctx, `UPDATE inventory.stock_count_items SET physical_qty = $1, note = $2 WHERE id = $3::uuid`, physical, *note, itemID)
+		delta, err = cmd.RowsAffected(), e
+	} else {
+		cmd, e := exec.Exec(ctx, `UPDATE inventory.stock_count_items SET physical_qty = $1 WHERE id = $2::uuid`, physical, itemID)
+		delta, err = cmd.RowsAffected(), e
+	}
+	if err != nil {
+		return 0, fmt.Errorf("simpan hitung fisik: %w", err)
+	}
+	if delta == 0 {
+		return 0, ErrNotFound
+	}
+	return physical, nil
+}
+
+func (r *Repository) SetStockCountStatus(ctx context.Context, exec DBTX, id, status string, approvedBy *string) error {
+	query := `UPDATE inventory.stock_counts SET status = $1, updated_at = NOW()`
+	args := []any{status, id}
+	if status == "DIFFERENCE_FOUND" || status == "RECONCILED" {
+		query += `, counted_at = COALESCE(counted_at, NOW())`
+	}
+	if approvedBy != nil {
+		query += `, approved_by_user_id = $3::uuid`
+		args = append(args, *approvedBy)
+	}
+	query += ` WHERE id = $2::uuid`
+	if _, err := exec.Exec(ctx, query, args...); err != nil {
+		return fmt.Errorf("ubah status opname: %w", err)
+	}
+	return nil
+}
+
+// CountVariance is one differing opname line used to seed an adjustment doc.
+type CountVariance struct {
+	ItemType     string
+	ProductID    *int
+	IngredientID *int
+	BatchID      *string
+	VarianceQty  float64
+	UnitCost     *float64
+}
+
+func (r *Repository) ListCountVariances(ctx context.Context, exec DBTX, countID string) ([]CountVariance, error) {
+	rows, err := exec.Query(ctx, `SELECT item_type, product_id, ingredient_id, batch_id::text, variance_qty::float8, unit_cost::float8
+		FROM inventory.stock_count_items WHERE stock_count_id = $1::uuid AND variance_qty <> 0`, countID)
+	if err != nil {
+		return nil, fmt.Errorf("selisih opname: %w", err)
+	}
+	defer rows.Close()
+	out := make([]CountVariance, 0)
+	for rows.Next() {
+		var v CountVariance
+		if err := rows.Scan(&v.ItemType, &v.ProductID, &v.IngredientID, &v.BatchID, &v.VarianceQty, &v.UnitCost); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------------------
+// Adjustments
+// ---------------------------------------------------------------------------
+
+const adjustmentSelect = `SELECT a.id::text, a.adjustment_number, a.outlet_id, o.name, a.adjustment_type,
+	a.stock_count_id::text, a.status, au.full_name, a.approved_at, a.reason, cu.full_name, a.created_at
+	FROM inventory.stock_adjustments a
+	JOIN master.outlets o ON o.id = a.outlet_id
+	LEFT JOIN iam.users au ON au.id = a.approved_by_user_id
+	LEFT JOIN iam.users cu ON cu.id = a.created_by_user_id`
+
+func scanAdjustment(row pgx.Row) (*domain.AdjustmentRow, error) {
+	var it domain.AdjustmentRow
+	if err := row.Scan(&it.ID, &it.AdjustmentNumber, &it.OutletID, &it.OutletName, &it.AdjustmentType,
+		&it.StockCountID, &it.Status, &it.ApprovedByName, &it.ApprovedAt, &it.Reason, &it.CreatedByName, &it.CreatedAt); err != nil {
+		return nil, err
+	}
+	it.Items = []domain.AdjustmentItem{}
+	return &it, nil
+}
+
+func (r *Repository) ListAdjustments(ctx context.Context, f domain.AdjustmentFilter, outletScope *int) ([]domain.AdjustmentRow, int64, error) {
+	conditions := []string{"1=1"}
+	args := []any{}
+	idx := 1
+	if f.OutletID != nil {
+		conditions = append(conditions, "a.outlet_id = $"+strconv.Itoa(idx))
+		args = append(args, *f.OutletID)
+		idx++
+	} else if outletScope != nil {
+		conditions = append(conditions, "a.outlet_id = $"+strconv.Itoa(idx))
+		args = append(args, *outletScope)
+		idx++
+	}
+	if strings.TrimSpace(f.Status) != "" {
+		conditions = append(conditions, "a.status = $"+strconv.Itoa(idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(f.Status)))
+		idx++
+	}
+	if strings.TrimSpace(f.AdjustmentType) != "" {
+		conditions = append(conditions, "a.adjustment_type = $"+strconv.Itoa(idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(f.AdjustmentType)))
+		idx++
+	}
+	if strings.TrimSpace(f.Search) != "" {
+		p := "$" + strconv.Itoa(idx)
+		conditions = append(conditions, "(a.adjustment_number ILIKE '%' || "+p+" || '%' OR a.reason ILIKE '%' || "+p+" || '%')")
+		args = append(args, strings.TrimSpace(f.Search))
+		idx++
+	}
+	where := " WHERE " + strings.Join(conditions, " AND ")
+	base := ` FROM inventory.stock_adjustments a
+		JOIN master.outlets o ON o.id = a.outlet_id
+		LEFT JOIN iam.users au ON au.id = a.approved_by_user_id
+		LEFT JOIN iam.users cu ON cu.id = a.created_by_user_id`
+	var total int64
+	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+base+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count penyesuaian: %w", err)
+	}
+	limitIdx := "$" + strconv.Itoa(idx)
+	args = append(args, f.Limit)
+	idx++
+	offsetIdx := "$" + strconv.Itoa(idx)
+	args = append(args, (f.Page-1)*f.Limit)
+	query := adjustmentSelect + where + " ORDER BY a.created_at DESC LIMIT " + limitIdx + " OFFSET " + offsetIdx
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list penyesuaian: %w", err)
+	}
+	defer rows.Close()
+	items := make([]domain.AdjustmentRow, 0)
+	ids := make([]string, 0)
+	for rows.Next() {
+		it, err := scanAdjustment(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, *it)
+		ids = append(ids, it.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := r.loadAdjustmentItems(ctx, r.db, items, ids); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+func (r *Repository) loadAdjustmentItems(ctx context.Context, exec DBTX, items []domain.AdjustmentRow, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := exec.Query(ctx, `SELECT ai.stock_adjustment_id::text, ai.id::text, ai.item_type, ai.product_id, ai.ingredient_id,
+		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), ai.batch_id::text, b.batch_number,
+		ai.quantity_delta::float8, ai.unit_cost::float8, COALESCE(u.code, ''), ai.note
+		FROM inventory.stock_adjustment_items ai
+		LEFT JOIN master.products p ON p.id = ai.product_id
+		LEFT JOIN master.ingredients i ON i.id = ai.ingredient_id
+		LEFT JOIN inventory.item_batches b ON b.id = ai.batch_id
+		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
+		WHERE ai.stock_adjustment_id = ANY($1::uuid[]) ORDER BY COALESCE(p.name, i.name)`, ids)
+	if err != nil {
+		return fmt.Errorf("item penyesuaian: %w", err)
+	}
+	defer rows.Close()
+	byParent := map[string][]domain.AdjustmentItem{}
+	for rows.Next() {
+		var parent string
+		var it domain.AdjustmentItem
+		if err := rows.Scan(&parent, &it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
+			&it.BatchID, &it.BatchNumber, &it.QuantityDelta, &it.UnitCost, &it.UnitCode, &it.Note); err != nil {
+			return err
+		}
+		byParent[parent] = append(byParent[parent], it)
+	}
+	for i := range items {
+		if list, ok := byParent[items[i].ID]; ok {
+			items[i].Items = list
+		}
+	}
+	return rows.Err()
+}
+
+func (r *Repository) GetAdjustment(ctx context.Context, exec DBTX, id string, forUpdate bool) (*domain.AdjustmentRow, error) {
+	if exec == nil {
+		exec = r.db
+	}
+	query := adjustmentSelect + " WHERE a.id = $1::uuid"
+	if forUpdate {
+		query += " FOR UPDATE OF a"
+	}
+	it, err := scanAdjustment(exec.QueryRow(ctx, query, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil penyesuaian: %w", err)
+	}
+	list := []domain.AdjustmentRow{*it}
+	if err := r.loadAdjustmentItems(ctx, exec, list, []string{id}); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
+}
+
+func (r *Repository) InsertAdjustment(ctx context.Context, exec DBTX, number string, outletID int, adjustmentType string, stockCountID *string, reason string, createdBy string) (string, error) {
+	var id string
+	err := exec.QueryRow(ctx, `INSERT INTO inventory.stock_adjustments
+		(adjustment_number, outlet_id, adjustment_type, stock_count_id, status, reason, created_by_user_id)
+		VALUES ($1, $2, $3, $4::uuid, 'DRAFT', $5, $6::uuid) RETURNING id::text`,
+		number, outletID, adjustmentType, stockCountID, reason, createdBy).Scan(&id)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return "", ErrDuplicate
+		}
+		return "", fmt.Errorf("buat penyesuaian: %w", err)
+	}
+	return id, nil
+}
+
+func (r *Repository) InsertAdjustmentItem(ctx context.Context, exec DBTX, adjustmentID, itemType string, productID, ingredientID *int, batchID *string, delta float64, unitCost *float64, note *string) error {
+	_, err := exec.Exec(ctx, `INSERT INTO inventory.stock_adjustment_items
+		(stock_adjustment_id, item_type, product_id, ingredient_id, batch_id, quantity_delta, unit_cost, note)
+		VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6, $7, $8)`,
+		adjustmentID, itemType, productID, ingredientID, batchID, delta, unitCost, note)
+	if err != nil {
+		return fmt.Errorf("simpan item penyesuaian: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) SetAdjustmentPosted(ctx context.Context, exec DBTX, id, approvedBy string) error {
+	_, err := exec.Exec(ctx, `UPDATE inventory.stock_adjustments
+		SET status = 'POSTED', approved_by_user_id = $1::uuid, approved_at = NOW(), updated_at = NOW()
+		WHERE id = $2::uuid`, approvedBy, id)
+	if err != nil {
+		return fmt.Errorf("posting penyesuaian: %w", err)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Valuation report & cost adjustments
+// ---------------------------------------------------------------------------
+
+// CountStockCount returns the number of snapshot lines for a session.
+func (r *Repository) CountStockCountItems(ctx context.Context, exec DBTX, countID string) (int64, error) {
+	var total int64
+	if err := exec.QueryRow(ctx, `SELECT COUNT(*) FROM inventory.stock_count_items WHERE stock_count_id = $1::uuid`, countID).Scan(&total); err != nil {
+		return 0, fmt.Errorf("hitung item opname: %w", err)
+	}
+	return total, nil
+}
+
+// CountAdjustmentItems returns the number of lines for an adjustment document.
+func (r *Repository) CountAdjustmentItems(ctx context.Context, exec DBTX, adjustmentID string) (int64, error) {
+	var total int64
+	if err := exec.QueryRow(ctx, `SELECT COUNT(*) FROM inventory.stock_adjustment_items WHERE stock_adjustment_id = $1::uuid`, adjustmentID).Scan(&total); err != nil {
+		return 0, fmt.Errorf("hitung item penyesuaian: %w", err)
+	}
+	return total, nil
+}
+
+// GetAdjustmentItem locks one adjustment line before it is posted.
+func (r *Repository) GetAdjustmentItem(ctx context.Context, exec DBTX, id string) (*domain.AdjustmentItem, error) {
+	var it domain.AdjustmentItem
+	err := exec.QueryRow(ctx, `SELECT id::text, item_type, product_id, ingredient_id, batch_id::text,
+		quantity_delta::float8, unit_cost::float8, note
+		FROM inventory.stock_adjustment_items WHERE id = $1::uuid FOR UPDATE`, id).
+		Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.BatchID, &it.QuantityDelta, &it.UnitCost, &it.Note)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil item penyesuaian: %w", err)
+	}
+	return &it, nil
+}
