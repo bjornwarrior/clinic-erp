@@ -11,11 +11,11 @@ import (
 
 func (s *Service) ListStockCounts(ctx context.Context, f domain.StockCountFilter, outletScope *int) (*PageResult[domain.StockCountRow], error) {
 	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
-	items, total, err := s.repo.ListStockCounts(ctx, f, outletScope)
+	items, total, summary, err := s.repo.ListStockCounts(ctx, f, outletScope)
 	if err != nil {
 		return nil, err
 	}
-	return &PageResult[domain.StockCountRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+	return &PageResult[domain.StockCountRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit, Summary: summary}, nil
 }
 
 func (s *Service) GetStockCount(ctx context.Context, id string) (*domain.StockCountRow, error) {

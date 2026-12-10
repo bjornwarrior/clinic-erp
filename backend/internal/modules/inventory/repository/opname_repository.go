@@ -4,12 +4,81 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 )
+
+// roundQty normalises a base-unit quantity to four decimals (the NUMERIC(18,4)
+// scale used across inventory) before it is formatted or summed.
+func roundQty(v float64) float64 {
+	return math.Round(v*10000) / 10000
+}
+
+func formatQty(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+// buildUnitVariance renders per-base-unit variance lines such as
+// "+2 VIAL, -1 BOX" and returns the surplus/deficit/net totals used for sorting.
+func buildUnitVariance(sums map[string]float64) (summary string, surplus, deficit, net float64) {
+	units := make([]string, 0, len(sums))
+	for u := range sums {
+		units = append(units, u)
+	}
+	sort.Strings(units)
+	parts := make([]string, 0, len(units))
+	for _, u := range units {
+		qty := roundQty(sums[u])
+		if qty == 0 {
+			continue
+		}
+		if qty > 0 {
+			parts = append(parts, "+"+formatQty(qty)+" "+u)
+			surplus += qty
+		} else {
+			parts = append(parts, formatQty(qty)+" "+u)
+			deficit += -qty
+		}
+	}
+	if len(parts) == 0 {
+		return "0 (Sesuai)", 0, 0, 0
+	}
+	return strings.Join(parts, ", "), roundQty(surplus), roundQty(deficit), roundQty(surplus - deficit)
+}
+
+// stockCountSortColumns is a strict whitelist: user input never reaches the SQL
+// string, only these pre-approved expressions.
+var stockCountSortColumns = map[string]string{
+	"count_number":         "c.count_number",
+	"outlet_name":          "o.name",
+	"count_type":           "c.count_type",
+	"scheduled_date":       "c.scheduled_date",
+	"counted_at":           "c.counted_at",
+	"status":               "c.status",
+	"created_at":           "c.created_at",
+	"item_count":           "(SELECT COUNT(*) FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id)",
+	"variance_lines":       "(SELECT COUNT(*) FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id AND sci.physical_qty <> sci.system_qty)",
+	"variance_value":       "(SELECT COALESCE(SUM(sci.variance_value), 0) FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id)",
+	"total_variance_value": "(SELECT COALESCE(SUM(sci.variance_value), 0) FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id)",
+	"net_variance_qty":     "(SELECT COALESCE(SUM(sci.variance_qty), 0) FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id)",
+}
+
+func stockCountOrderBy(sortBy, sortDir string) string {
+	expr, ok := stockCountSortColumns[strings.TrimSpace(sortBy)]
+	if !ok {
+		return " ORDER BY c.created_at DESC, c.id DESC"
+	}
+	dir := "ASC"
+	if strings.EqualFold(sortDir, "desc") {
+		dir = "DESC"
+	}
+	return " ORDER BY " + expr + " " + dir + " NULLS LAST, c.id DESC"
+}
 
 const stockCountSelect = `SELECT c.id::text, c.count_number, c.outlet_id, o.name, c.count_type, c.location_code,
 	c.scheduled_date::text, c.counted_at, c.status, cu.full_name, au.full_name, c.notes, c.created_at
@@ -28,7 +97,7 @@ func scanStockCount(row pgx.Row) (*domain.StockCountRow, error) {
 	return &it, nil
 }
 
-func (r *Repository) ListStockCounts(ctx context.Context, f domain.StockCountFilter, outletScope *int) ([]domain.StockCountRow, int64, error) {
+func (r *Repository) ListStockCounts(ctx context.Context, f domain.StockCountFilter, outletScope *int) ([]domain.StockCountRow, int64, *domain.OpnameSummary, error) {
 	conditions := []string{"1=1"}
 	args := []any{}
 	idx := 1
@@ -51,6 +120,16 @@ func (r *Repository) ListStockCounts(ctx context.Context, f domain.StockCountFil
 		args = append(args, strings.ToUpper(strings.TrimSpace(f.CountType)))
 		idx++
 	}
+	if strings.TrimSpace(f.DateFrom) != "" {
+		conditions = append(conditions, "c.scheduled_date >= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateFrom))
+		idx++
+	}
+	if strings.TrimSpace(f.DateTo) != "" {
+		conditions = append(conditions, "c.scheduled_date <= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateTo))
+		idx++
+	}
 	if strings.TrimSpace(f.Search) != "" {
 		p := "$" + strconv.Itoa(idx)
 		conditions = append(conditions, "(c.count_number ILIKE '%' || "+p+" || '%' OR c.notes ILIKE '%' || "+p+" || '%')")
@@ -64,34 +143,53 @@ func (r *Repository) ListStockCounts(ctx context.Context, f domain.StockCountFil
 		LEFT JOIN iam.users au ON au.id = c.approved_by_user_id`
 	var total int64
 	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+base+where, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count opname: %w", err)
+		return nil, 0, nil, fmt.Errorf("count opname: %w", err)
 	}
 	limitIdx := "$" + strconv.Itoa(idx)
-	args = append(args, f.Limit)
+	queryArgs := append(append([]any{}, args...), f.Limit)
 	idx++
 	offsetIdx := "$" + strconv.Itoa(idx)
-	args = append(args, (f.Page-1)*f.Limit)
-	query := stockCountSelect + where + " ORDER BY c.created_at DESC LIMIT " + limitIdx + " OFFSET " + offsetIdx
-	rows, err := r.db.Query(ctx, query, args...)
+	queryArgs = append(queryArgs, (f.Page-1)*f.Limit)
+	query := stockCountSelect + where + stockCountOrderBy(f.SortBy, f.SortDir) + " LIMIT " + limitIdx + " OFFSET " + offsetIdx
+	rows, err := r.db.Query(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list opname: %w", err)
+		return nil, 0, nil, fmt.Errorf("list opname: %w", err)
 	}
 	defer rows.Close()
 	items := make([]domain.StockCountRow, 0)
 	for rows.Next() {
 		it, err := scanStockCount(rows)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		items = append(items, *it)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if err := r.loadStockCountSummaries(ctx, items); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	return items, total, nil
+	summary, err := r.opnameSummary(ctx, base, where, args)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return items, total, summary, nil
+}
+
+func (r *Repository) opnameSummary(ctx context.Context, base, where string, args []any) (*domain.OpnameSummary, error) {
+	var s domain.OpnameSummary
+	err := r.db.QueryRow(ctx, `SELECT
+		COUNT(*),
+		COUNT(*) FILTER (WHERE c.status IN ('DRAFT', 'IN_PROGRESS')),
+		COUNT(*) FILTER (WHERE c.status = 'DIFFERENCE_FOUND'),
+		COALESCE(SUM((SELECT COALESCE(SUM(sci.variance_value), 0)
+			FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id)), 0)::float8`+base+where, args...).
+		Scan(&s.TotalSessions, &s.InProgressCount, &s.DifferenceFoundCount, &s.TotalVarianceValue)
+	if err != nil {
+		return nil, fmt.Errorf("ringkasan opname: %w", err)
+	}
+	return &s, nil
 }
 
 func (r *Repository) loadStockCountSummaries(ctx context.Context, items []domain.StockCountRow) error {
@@ -103,6 +201,7 @@ func (r *Repository) loadStockCountSummaries(ctx context.Context, items []domain
 		ids = append(ids, it.ID)
 	}
 	rows, err := r.db.Query(ctx, `SELECT stock_count_id::text,
+		COUNT(*)::int,
 		COUNT(*) FILTER (WHERE physical_qty <> system_qty)::int,
 		COALESCE(SUM(variance_value), 0)::float8
 		FROM inventory.stock_count_items WHERE stock_count_id = ANY($1::uuid[]) GROUP BY stock_count_id`, ids)
@@ -111,6 +210,7 @@ func (r *Repository) loadStockCountSummaries(ctx context.Context, items []domain
 	}
 	defer rows.Close()
 	type summary struct {
+		items int64
 		lines int
 		value float64
 	}
@@ -118,18 +218,59 @@ func (r *Repository) loadStockCountSummaries(ctx context.Context, items []domain
 	for rows.Next() {
 		var id string
 		var s summary
-		if err := rows.Scan(&id, &s.lines, &s.value); err != nil {
+		if err := rows.Scan(&id, &s.items, &s.lines, &s.value); err != nil {
 			return err
 		}
 		m[id] = s
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	unitRows, err := r.db.Query(ctx, `SELECT ci.stock_count_id::text, COALESCE(u.code, ''), SUM(ci.variance_qty)::float8
+		FROM inventory.stock_count_items ci
+		LEFT JOIN master.products p ON p.id = ci.product_id
+		LEFT JOIN master.ingredients i ON i.id = ci.ingredient_id
+		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
+		WHERE ci.stock_count_id = ANY($1::uuid[])
+		GROUP BY ci.stock_count_id, COALESCE(u.code, '')`, ids)
+	if err != nil {
+		return fmt.Errorf("selisih satuan opname: %w", err)
+	}
+	defer unitRows.Close()
+	unitsByParent := map[string]map[string]float64{}
+	for unitRows.Next() {
+		var id, unit string
+		var qty float64
+		if err := unitRows.Scan(&id, &unit, &qty); err != nil {
+			return err
+		}
+		if unit == "" {
+			unit = "-"
+		}
+		if unitsByParent[id] == nil {
+			unitsByParent[id] = map[string]float64{}
+		}
+		unitsByParent[id][unit] += qty
+	}
+	if err := unitRows.Err(); err != nil {
+		return err
+	}
+
 	for i := range items {
 		if s, ok := m[items[i].ID]; ok {
+			items[i].ItemCount = s.items
 			items[i].VarianceLines = s.lines
-			items[i].VarianceValue = s.value
+			items[i].VarianceValue = roundQty(s.value)
+			items[i].TotalVarianceValue = roundQty(s.value)
 		}
+		summaryText, surplus, deficit, net := buildUnitVariance(unitsByParent[items[i].ID])
+		items[i].UnitVarianceSummary = summaryText
+		items[i].SurplusQty = surplus
+		items[i].DeficitQty = deficit
+		items[i].NetVarianceQty = net
 	}
-	return rows.Err()
+	return nil
 }
 
 func (r *Repository) GetStockCount(ctx context.Context, exec DBTX, id string, forUpdate bool) (*domain.StockCountRow, error) {
@@ -333,6 +474,31 @@ func scanAdjustment(row pgx.Row) (*domain.AdjustmentRow, error) {
 	return &it, nil
 }
 
+// adjustmentSortColumns is a strict whitelist of pre-approved expressions.
+var adjustmentSortColumns = map[string]string{
+	"adjustment_number":    "a.adjustment_number",
+	"outlet_name":          "o.name",
+	"adjustment_type":      "a.adjustment_type",
+	"status":               "a.status",
+	"approved_at":          "a.approved_at",
+	"created_at":           "a.created_at",
+	"item_count":           "(SELECT COUNT(*) FROM inventory.stock_adjustment_items ai WHERE ai.stock_adjustment_id = a.id)",
+	"total_variance_value": "(SELECT COALESCE(SUM(ai.quantity_delta * COALESCE(ai.unit_cost, 0)), 0) FROM inventory.stock_adjustment_items ai WHERE ai.stock_adjustment_id = a.id)",
+	"net_variance_qty":     "(SELECT COALESCE(SUM(ai.quantity_delta), 0) FROM inventory.stock_adjustment_items ai WHERE ai.stock_adjustment_id = a.id)",
+}
+
+func adjustmentOrderBy(sortBy, sortDir string) string {
+	expr, ok := adjustmentSortColumns[strings.TrimSpace(sortBy)]
+	if !ok {
+		return " ORDER BY a.created_at DESC, a.id DESC"
+	}
+	dir := "ASC"
+	if strings.EqualFold(sortDir, "desc") {
+		dir = "DESC"
+	}
+	return " ORDER BY " + expr + " " + dir + " NULLS LAST, a.id DESC"
+}
+
 func (r *Repository) ListAdjustments(ctx context.Context, f domain.AdjustmentFilter, outletScope *int) ([]domain.AdjustmentRow, int64, error) {
 	conditions := []string{"1=1"}
 	args := []any{}
@@ -356,6 +522,16 @@ func (r *Repository) ListAdjustments(ctx context.Context, f domain.AdjustmentFil
 		args = append(args, strings.ToUpper(strings.TrimSpace(f.AdjustmentType)))
 		idx++
 	}
+	if strings.TrimSpace(f.DateFrom) != "" {
+		conditions = append(conditions, "a.created_at::date >= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateFrom))
+		idx++
+	}
+	if strings.TrimSpace(f.DateTo) != "" {
+		conditions = append(conditions, "a.created_at::date <= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateTo))
+		idx++
+	}
 	if strings.TrimSpace(f.Search) != "" {
 		p := "$" + strconv.Itoa(idx)
 		conditions = append(conditions, "(a.adjustment_number ILIKE '%' || "+p+" || '%' OR a.reason ILIKE '%' || "+p+" || '%')")
@@ -372,12 +548,12 @@ func (r *Repository) ListAdjustments(ctx context.Context, f domain.AdjustmentFil
 		return nil, 0, fmt.Errorf("count penyesuaian: %w", err)
 	}
 	limitIdx := "$" + strconv.Itoa(idx)
-	args = append(args, f.Limit)
+	queryArgs := append(append([]any{}, args...), f.Limit)
 	idx++
 	offsetIdx := "$" + strconv.Itoa(idx)
-	args = append(args, (f.Page-1)*f.Limit)
-	query := adjustmentSelect + where + " ORDER BY a.created_at DESC LIMIT " + limitIdx + " OFFSET " + offsetIdx
-	rows, err := r.db.Query(ctx, query, args...)
+	queryArgs = append(queryArgs, (f.Page-1)*f.Limit)
+	query := adjustmentSelect + where + adjustmentOrderBy(f.SortBy, f.SortDir) + " LIMIT " + limitIdx + " OFFSET " + offsetIdx
+	rows, err := r.db.Query(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list penyesuaian: %w", err)
 	}
@@ -429,9 +605,32 @@ func (r *Repository) loadAdjustmentItems(ctx context.Context, exec DBTX, items [
 		byParent[parent] = append(byParent[parent], it)
 	}
 	for i := range items {
-		if list, ok := byParent[items[i].ID]; ok {
-			items[i].Items = list
+		list := byParent[items[i].ID]
+		if list == nil {
+			list = []domain.AdjustmentItem{}
 		}
+		items[i].Items = list
+		totalValue := 0.0
+		sums := map[string]float64{}
+		for _, it := range list {
+			unitCost := 0.0
+			if it.UnitCost != nil {
+				unitCost = *it.UnitCost
+			}
+			totalValue += it.QuantityDelta * unitCost
+			unit := it.UnitCode
+			if unit == "" {
+				unit = "-"
+			}
+			sums[unit] += it.QuantityDelta
+		}
+		summaryText, surplus, deficit, net := buildUnitVariance(sums)
+		items[i].ItemCount = int64(len(list))
+		items[i].TotalVarianceValue = roundQty(totalValue)
+		items[i].UnitVarianceSummary = summaryText
+		items[i].SurplusQty = surplus
+		items[i].DeficitQty = deficit
+		items[i].NetVarianceQty = net
 	}
 	return rows.Err()
 }

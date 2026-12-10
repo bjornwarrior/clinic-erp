@@ -30,22 +30,41 @@ type ValuationRow struct {
 }
 
 type ValuationFilter struct {
-	Search   string `query:"search"`
-	OutletID *int   `query:"outlet_id"`
-	ItemType string `query:"item_type"`
-	Method   string `query:"method"`
-	Page     int    `query:"page"`
-	Limit    int    `query:"limit"`
+	Search       string `query:"search"`
+	OutletID     *int   `query:"outlet_id"`
+	ItemType     string `query:"item_type"`
+	Method       string `query:"method"`
+	LandedPeriod string `query:"landed_period"`
+	LandedFrom   string `query:"landed_from"`
+	LandedTo     string `query:"landed_to"`
+	Page         int    `query:"page"`
+	Limit        int    `query:"limit"`
 }
 
 type ValuationReport struct {
-	Items               []ValuationRow `json:"items"`
-	TotalValue          float64        `json:"total_value"`
-	TotalSKU            int64          `json:"total_sku"`
-	LandedCostThisMonth float64        `json:"landed_cost_this_month"`
-	Page                int            `json:"page"`
-	Limit               int            `json:"limit"`
-	Total               int64          `json:"total"`
+	Items                 []ValuationRow `json:"items"`
+	TotalValue            float64        `json:"total_value"`
+	TotalSKU              int64          `json:"total_sku"`
+	LandedCostThisMonth   float64        `json:"landed_cost_this_month"`
+	LandedCostPeriodTotal float64        `json:"landed_cost_period_total"`
+	LandedPeriod          string         `json:"landed_period"`
+	Page                  int            `json:"page"`
+	Limit                 int            `json:"limit"`
+	Total                 int64          `json:"total"`
+}
+
+// CostAdjustmentFilter powers the landed cost history table: filters, sorting,
+// and pagination all happen server-side.
+type CostAdjustmentFilter struct {
+	Search         string `query:"search"`
+	OutletID       *int   `query:"outlet_id"`
+	AdjustmentType string `query:"adjustment_type"`
+	DateFrom       string `query:"date_from"`
+	DateTo         string `query:"date_to"`
+	SortBy         string `query:"sort_by"`
+	SortDir        string `query:"sort_dir"`
+	Page           int    `query:"page"`
+	Limit          int    `query:"limit"`
 }
 
 type CostAdjustmentRow struct {

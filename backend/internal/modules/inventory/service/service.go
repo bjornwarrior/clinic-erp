@@ -178,6 +178,17 @@ func itemIDFor(itemType string, productID, ingredientID *int) int {
 	return 0
 }
 
+// sameItemRef reports whether a batch item reference matches the requested item.
+func sameItemRef(batchProduct, batchIngredient, productID, ingredientID *int) bool {
+	if productID != nil {
+		return batchProduct != nil && *batchProduct == *productID
+	}
+	if ingredientID != nil {
+		return batchIngredient != nil && *batchIngredient == *ingredientID
+	}
+	return false
+}
+
 // applyInputUnit converts a packaging quantity/cost into the item base unit in
 // place. A nil or base input unit is a no-op.
 func applyInputUnit(ctx context.Context, exec uomconv.DBTX, itemType string, productID, ingredientID *int, inputUnitID *int, qty *float64, unitCost **float64) error {

@@ -21,22 +21,28 @@ type StockCountItem struct {
 }
 
 type StockCountRow struct {
-	ID             string           `json:"id"`
-	CountNumber    string           `json:"count_number"`
-	OutletID       int              `json:"outlet_id"`
-	OutletName     string           `json:"outlet_name"`
-	CountType      string           `json:"count_type"`
-	LocationCode   *string          `json:"location_code"`
-	ScheduledDate  string           `json:"scheduled_date"`
-	CountedAt      *time.Time       `json:"counted_at"`
-	Status         string           `json:"status"`
-	CountedByName  *string          `json:"counted_by_name"`
-	ApprovedByName *string          `json:"approved_by_name"`
-	Notes          *string          `json:"notes"`
-	CreatedAt      time.Time        `json:"created_at"`
-	Items          []StockCountItem `json:"items"`
-	VarianceValue  float64          `json:"variance_value"`
-	VarianceLines  int              `json:"variance_lines"`
+	ID                  string           `json:"id"`
+	CountNumber         string           `json:"count_number"`
+	OutletID            int              `json:"outlet_id"`
+	OutletName          string           `json:"outlet_name"`
+	CountType           string           `json:"count_type"`
+	LocationCode        *string          `json:"location_code"`
+	ScheduledDate       string           `json:"scheduled_date"`
+	CountedAt           *time.Time       `json:"counted_at"`
+	Status              string           `json:"status"`
+	CountedByName       *string          `json:"counted_by_name"`
+	ApprovedByName      *string          `json:"approved_by_name"`
+	Notes               *string          `json:"notes"`
+	CreatedAt           time.Time        `json:"created_at"`
+	Items               []StockCountItem `json:"items"`
+	VarianceValue       float64          `json:"variance_value"`
+	TotalVarianceValue  float64          `json:"total_variance_value"`
+	VarianceLines       int              `json:"variance_lines"`
+	ItemCount           int64            `json:"item_count"`
+	UnitVarianceSummary string           `json:"unit_variance_summary"`
+	SurplusQty          float64          `json:"surplus_qty"`
+	DeficitQty          float64          `json:"deficit_qty"`
+	NetVarianceQty      float64          `json:"net_variance_qty"`
 }
 
 type StockCountCreateRequest struct {
@@ -64,8 +70,21 @@ type StockCountFilter struct {
 	OutletID  *int   `query:"outlet_id"`
 	CountType string `query:"count_type"`
 	Status    string `query:"status"`
+	DateFrom  string `query:"date_from"`
+	DateTo    string `query:"date_to"`
+	SortBy    string `query:"sort_by"`
+	SortDir   string `query:"sort_dir"`
 	Page      int    `query:"page"`
 	Limit     int    `query:"limit"`
+}
+
+// OpnameSummary backs the stock opname KPI cards and follows the active outlet
+// plus every page filter.
+type OpnameSummary struct {
+	TotalSessions        int64   `json:"total_sessions"`
+	InProgressCount      int64   `json:"in_progress_count"`
+	DifferenceFoundCount int64   `json:"difference_found_count"`
+	TotalVarianceValue   float64 `json:"total_variance_value"`
 }
 
 type AdjustmentItem struct {
@@ -84,19 +103,25 @@ type AdjustmentItem struct {
 }
 
 type AdjustmentRow struct {
-	ID               string           `json:"id"`
-	AdjustmentNumber string           `json:"adjustment_number"`
-	OutletID         int              `json:"outlet_id"`
-	OutletName       string           `json:"outlet_name"`
-	AdjustmentType   string           `json:"adjustment_type"`
-	StockCountID     *string          `json:"stock_count_id"`
-	Status           string           `json:"status"`
-	ApprovedByName   *string          `json:"approved_by_name"`
-	ApprovedAt       *time.Time       `json:"approved_at"`
-	Reason           string           `json:"reason"`
-	CreatedByName    *string          `json:"created_by_name"`
-	CreatedAt        time.Time        `json:"created_at"`
-	Items            []AdjustmentItem `json:"items"`
+	ID                  string           `json:"id"`
+	AdjustmentNumber    string           `json:"adjustment_number"`
+	OutletID            int              `json:"outlet_id"`
+	OutletName          string           `json:"outlet_name"`
+	AdjustmentType      string           `json:"adjustment_type"`
+	StockCountID        *string          `json:"stock_count_id"`
+	Status              string           `json:"status"`
+	ApprovedByName      *string          `json:"approved_by_name"`
+	ApprovedAt          *time.Time       `json:"approved_at"`
+	Reason              string           `json:"reason"`
+	CreatedByName       *string          `json:"created_by_name"`
+	CreatedAt           time.Time        `json:"created_at"`
+	Items               []AdjustmentItem `json:"items"`
+	ItemCount           int64            `json:"item_count"`
+	TotalVarianceValue  float64          `json:"total_variance_value"`
+	UnitVarianceSummary string           `json:"unit_variance_summary"`
+	SurplusQty          float64          `json:"surplus_qty"`
+	DeficitQty          float64          `json:"deficit_qty"`
+	NetVarianceQty      float64          `json:"net_variance_qty"`
 }
 
 type AdjustmentItemRequest struct {
@@ -121,6 +146,10 @@ type AdjustmentFilter struct {
 	OutletID       *int   `query:"outlet_id"`
 	AdjustmentType string `query:"adjustment_type"`
 	Status         string `query:"status"`
+	DateFrom       string `query:"date_from"`
+	DateTo         string `query:"date_to"`
+	SortBy         string `query:"sort_by"`
+	SortDir        string `query:"sort_dir"`
 	Page           int    `query:"page"`
 	Limit          int    `query:"limit"`
 }

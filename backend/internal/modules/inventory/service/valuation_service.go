@@ -14,11 +14,13 @@ func (s *Service) ListValuation(ctx context.Context, f domain.ValuationFilter) (
 	return s.repo.ListValuationReport(ctx, f)
 }
 
-func (s *Service) ListCostAdjustments(ctx context.Context, outletScope *int, limit int) ([]domain.CostAdjustmentRow, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+func (s *Service) ListCostAdjustments(ctx context.Context, f domain.CostAdjustmentFilter, outletScope *int) (*PageResult[domain.CostAdjustmentRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, err := s.repo.ListCostAdjustments(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
 	}
-	return s.repo.ListCostAdjustments(ctx, outletScope, limit)
+	return &PageResult[domain.CostAdjustmentRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
 }
 
 func (s *Service) CreateCostAdjustment(ctx context.Context, req domain.CostAdjustmentRequest, actorID string, outletScope *int) (string, error) {
@@ -47,8 +49,12 @@ func (s *Service) CreateCostAdjustment(ctx context.Context, req domain.CostAdjus
 	var batchID *string
 	if req.BatchID != nil && strings.TrimSpace(*req.BatchID) != "" {
 		id := strings.TrimSpace(*req.BatchID)
-		if _, err := s.repo.GetBatch(ctx, tx, id); err != nil {
+		batch, err := s.repo.GetBatch(ctx, tx, id)
+		if err != nil {
 			return "", err
+		}
+		if batch.ItemType != itemType || !sameItemRef(batch.ProductID, batch.IngredientID, req.ProductID, req.IngredientID) {
+			return "", fmt.Errorf("%w: batch tidak sesuai dengan item landed cost", ErrInvalidRequest)
 		}
 		batchID = &id
 	}

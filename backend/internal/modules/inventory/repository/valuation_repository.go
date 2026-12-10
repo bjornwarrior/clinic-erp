@@ -171,8 +171,9 @@ func (r *Repository) ListValuationReport(ctx context.Context, f domain.Valuation
 		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)`
 	group := ` GROUP BY v.item_type, v.product_id, v.ingredient_id, COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
 		v.outlet_id, o.name, COALESCE(u.code, '')`
+	filterArgs := append([]any{}, args...)
 	var total int64
-	if err := r.db.QueryRow(ctx, "SELECT COUNT(*) FROM (SELECT 1"+base+where+group+") x", args...).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, "SELECT COUNT(*) FROM (SELECT 1"+base+where+group+") x", filterArgs...).Scan(&total); err != nil {
 		return nil, fmt.Errorf("count valuasi: %w", err)
 	}
 	limitIdx := "$" + strconv.Itoa(idx)
@@ -210,19 +211,76 @@ func (r *Repository) ListValuationReport(ctx context.Context, f domain.Valuation
 		return nil, err
 	}
 
-	var totalValue, landed float64
-	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::float8
-		FROM inventory.valuation_layers WHERE quantity_remaining > 0`).Scan(&totalValue); err != nil {
+	var totalValue, landedThisMonth, landedPeriod float64
+	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(v.quantity_remaining * v.unit_cost), 0)::float8`+base+where, filterArgs...).Scan(&totalValue); err != nil {
 		return nil, err
 	}
-	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(amount), 0)::float8 FROM inventory.cost_adjustments
-		WHERE date_trunc('month', posted_at) = date_trunc('month', NOW())`).Scan(&landed); err != nil {
+
+	periodLabel, periodFrom, periodTo := resolveLandedPeriod(f.LandedPeriod, f.LandedFrom, f.LandedTo, time.Now())
+	landedConditions := []string{"1=1"}
+	landedArgs := []any{}
+	li := 1
+	if f.OutletID != nil {
+		landedConditions = append(landedConditions, "c.outlet_id = $"+strconv.Itoa(li))
+		landedArgs = append(landedArgs, *f.OutletID)
+		li++
+	}
+	if strings.TrimSpace(f.ItemType) != "" {
+		landedConditions = append(landedConditions, "c.item_type = $"+strconv.Itoa(li))
+		landedArgs = append(landedArgs, strings.ToUpper(strings.TrimSpace(f.ItemType)))
+		li++
+	}
+	landedConditions = append(landedConditions, "c.posted_at >= $"+strconv.Itoa(li)+" AND c.posted_at < $"+strconv.Itoa(li+1))
+	landedArgs = append(landedArgs, periodFrom, periodTo)
+	landedWhere := " WHERE " + strings.Join(landedConditions, " AND ")
+	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(c.amount), 0)::float8
+		FROM inventory.cost_adjustments c`+landedWhere, landedArgs...).Scan(&landedPeriod); err != nil {
+		return nil, err
+	}
+	// The legacy KPI keeps its meaning (current calendar month) while the new
+	// period KPI follows the selected landed-cost period.
+	monthFrom := time.Date(time.Now().Year(), time.Now().Month(), 1, 0, 0, 0, 0, time.UTC)
+	monthTo := monthFrom.AddDate(0, 1, 0)
+	monthArgs := append([]any{}, landedArgs[:len(landedArgs)-2]...)
+	monthArgs = append(monthArgs, monthFrom, monthTo)
+	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(c.amount), 0)::float8
+		FROM inventory.cost_adjustments c`+landedWhere, monthArgs...).Scan(&landedThisMonth); err != nil {
 		return nil, err
 	}
 	return &domain.ValuationReport{
-		Items: items, TotalValue: totalValue, TotalSKU: total,
-		LandedCostThisMonth: landed, Page: f.Page, Limit: f.Limit, Total: total,
+		Items: items, TotalValue: roundQty(totalValue), TotalSKU: total,
+		LandedCostThisMonth: roundQty(landedThisMonth), LandedCostPeriodTotal: roundQty(landedPeriod),
+		LandedPeriod: periodLabel, Page: f.Page, Limit: f.Limit, Total: total,
 	}, nil
+}
+
+// resolveLandedPeriod turns a period keyword or explicit date range into a
+// half-open [from, to) window plus a human-readable label.
+func resolveLandedPeriod(period, from, to string, now time.Time) (string, time.Time, time.Time) {
+	from = strings.TrimSpace(from)
+	to = strings.TrimSpace(to)
+	if from != "" || to != "" {
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		end := start.AddDate(0, 1, 0)
+		if parsed, err := time.Parse("2006-01-02", from); err == nil {
+			start = parsed
+		}
+		if parsed, err := time.Parse("2006-01-02", to); err == nil {
+			end = parsed.AddDate(0, 0, 1)
+		}
+		return "custom", start, end
+	}
+	switch strings.ToLower(strings.TrimSpace(period)) {
+	case "last_month":
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+		return "last_month", start, start.AddDate(0, 1, 0)
+	case "this_year":
+		start := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+		return "this_year", start, start.AddDate(1, 0, 0)
+	default:
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		return "this_month", start, start.AddDate(0, 1, 0)
+	}
 }
 
 func (r *Repository) loadValuationLayers(ctx context.Context, items []domain.ValuationRow) error {
@@ -288,29 +346,87 @@ func (r *Repository) loadValuationLayers(ctx context.Context, items []domain.Val
 	return nil
 }
 
-func (r *Repository) ListCostAdjustments(ctx context.Context, outletScope *int, limit int) ([]domain.CostAdjustmentRow, error) {
+// costAdjustmentSortColumns is a strict whitelist of pre-approved expressions.
+var costAdjustmentSortColumns = map[string]string{
+	"item_name":       "COALESCE(p.name, i.name)",
+	"outlet_name":     "o.name",
+	"batch_number":    "b.batch_number",
+	"adjustment_type": "c.adjustment_type",
+	"amount":          "c.amount",
+	"notes":           "c.notes",
+	"posted_by_name":  "u.full_name",
+	"posted_at":       "c.posted_at",
+}
+
+func costAdjustmentOrderBy(sortBy, sortDir string) string {
+	expr, ok := costAdjustmentSortColumns[strings.TrimSpace(sortBy)]
+	if !ok {
+		return " ORDER BY c.posted_at DESC, c.id DESC"
+	}
+	dir := "ASC"
+	if strings.EqualFold(sortDir, "desc") {
+		dir = "DESC"
+	}
+	return " ORDER BY " + expr + " " + dir + " NULLS LAST, c.id DESC"
+}
+
+func (r *Repository) ListCostAdjustments(ctx context.Context, f domain.CostAdjustmentFilter, outletScope *int) ([]domain.CostAdjustmentRow, int64, error) {
 	conditions := []string{"1=1"}
 	args := []any{}
 	idx := 1
-	if outletScope != nil {
+	if f.OutletID != nil {
+		conditions = append(conditions, "c.outlet_id = $"+strconv.Itoa(idx))
+		args = append(args, *f.OutletID)
+		idx++
+	} else if outletScope != nil {
 		conditions = append(conditions, "c.outlet_id = $"+strconv.Itoa(idx))
 		args = append(args, *outletScope)
 		idx++
 	}
+	if strings.TrimSpace(f.AdjustmentType) != "" {
+		conditions = append(conditions, "c.adjustment_type = $"+strconv.Itoa(idx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(f.AdjustmentType)))
+		idx++
+	}
+	if strings.TrimSpace(f.DateFrom) != "" {
+		conditions = append(conditions, "c.posted_at::date >= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateFrom))
+		idx++
+	}
+	if strings.TrimSpace(f.DateTo) != "" {
+		conditions = append(conditions, "c.posted_at::date <= $"+strconv.Itoa(idx)+"::date")
+		args = append(args, strings.TrimSpace(f.DateTo))
+		idx++
+	}
+	if strings.TrimSpace(f.Search) != "" {
+		p := "$" + strconv.Itoa(idx)
+		conditions = append(conditions, "(COALESCE(p.sku, i.code) ILIKE '%' || "+p+" || '%' OR COALESCE(p.name, i.name) ILIKE '%' || "+p+" || '%' OR c.notes ILIKE '%' || "+p+" || '%')")
+		args = append(args, strings.TrimSpace(f.Search))
+		idx++
+	}
 	where := " WHERE " + strings.Join(conditions, " AND ")
-	limitIdx := "$" + strconv.Itoa(idx)
-	args = append(args, limit)
-	rows, err := r.db.Query(ctx, `SELECT c.id::text, c.item_type, c.product_id, c.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), c.outlet_id, o.name, c.batch_id::text, b.batch_number,
-		c.adjustment_type, c.amount::float8, c.notes, u.full_name, c.posted_at
-		FROM inventory.cost_adjustments c
+	base := ` FROM inventory.cost_adjustments c
 		JOIN master.outlets o ON o.id = c.outlet_id
 		LEFT JOIN master.products p ON p.id = c.product_id
 		LEFT JOIN master.ingredients i ON i.id = c.ingredient_id
 		LEFT JOIN inventory.item_batches b ON b.id = c.batch_id
-		LEFT JOIN iam.users u ON u.id = c.posted_by_user_id`+where+` ORDER BY c.posted_at DESC LIMIT `+limitIdx, args...)
+		LEFT JOIN iam.users u ON u.id = c.posted_by_user_id`
+	var total int64
+	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+base+where, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count landed cost: %w", err)
+	}
+	limitIdx := "$" + strconv.Itoa(idx)
+	queryArgs := append(append([]any{}, args...), f.Limit)
+	idx++
+	offsetIdx := "$" + strconv.Itoa(idx)
+	queryArgs = append(queryArgs, (f.Page-1)*f.Limit)
+	query := `SELECT c.id::text, c.item_type, c.product_id, c.ingredient_id,
+		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), c.outlet_id, o.name, c.batch_id::text, b.batch_number,
+		c.adjustment_type, c.amount::float8, c.notes, u.full_name, c.posted_at` + base + where +
+		costAdjustmentOrderBy(f.SortBy, f.SortDir) + " LIMIT " + limitIdx + " OFFSET " + offsetIdx
+	rows, err := r.db.Query(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, fmt.Errorf("list landed cost: %w", err)
+		return nil, 0, fmt.Errorf("list landed cost: %w", err)
 	}
 	defer rows.Close()
 	out := make([]domain.CostAdjustmentRow, 0)
@@ -319,11 +435,11 @@ func (r *Repository) ListCostAdjustments(ctx context.Context, outletScope *int, 
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.OutletID, &it.OutletName, &it.BatchID, &it.BatchNumber, &it.AdjustmentType, &it.Amount,
 			&it.Notes, &it.PostedByName, &it.PostedAt); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, it)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 func (r *Repository) InsertCostAdjustment(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int, outletID int, batchID *string, adjustmentType string, amount float64, notes *string, actorID string) (string, error) {

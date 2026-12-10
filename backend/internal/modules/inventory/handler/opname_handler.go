@@ -20,6 +20,7 @@ func (h *Handler) ListStockCounts(c echo.Context) error {
 	}
 	return response.JSONWithMeta(c, http.StatusOK, "daftar sesi opname", res.Items, response.PaginationMeta{
 		Page: res.Page, Limit: res.Limit, TotalItems: res.Total, TotalPages: totalPages(res.Total, res.Limit),
+		Summary: res.Summary,
 	})
 }
 

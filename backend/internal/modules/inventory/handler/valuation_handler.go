@@ -21,12 +21,18 @@ func (h *Handler) ListValuation(c echo.Context) error {
 }
 
 func (h *Handler) ListCostAdjustments(c echo.Context) error {
+	var f domain.CostAdjustmentFilter
+	if err := c.Bind(&f); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "parameter filter tidak valid", nil)
+	}
 	_, scope := h.actor(c)
-	res, err := h.service.ListCostAdjustments(c.Request().Context(), scope, 50)
+	res, err := h.service.ListCostAdjustments(c.Request().Context(), f, scope)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal memuat landed cost")
 	}
-	return response.JSON(c, http.StatusOK, "daftar landed cost", res)
+	return response.JSON(c, http.StatusOK, "daftar landed cost", map[string]any{
+		"items": res.Items, "total": res.Total, "page": res.Page, "limit": res.Limit,
+	})
 }
 
 func (h *Handler) CreateCostAdjustment(c echo.Context) error {
