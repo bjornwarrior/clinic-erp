@@ -2,7 +2,7 @@
 
 Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real Available-to-Promise (ATP)** dan mesin reservasi, **transfer antar-cabang** lengkap dengan status *in-transit* dan barang rusak, **stock opname** + berita acara penyesuaian, **valuasi FIFO / Moving Average** dengan **landed cost**, **nomor seri & garansi**, serta **idempotent offline delta sync**.
 
-> **Status:** Sprint 3.2 **SELESAI ✅** dan telah disempurnakan (filter/KPI/sort server-side, ongkos kirim transfer → landed cost otomatis, landed cost per batch) — seluruh gate `go build`, `go vet`, `go test`, `npm run -s build`, dan **17 skenario Playwright** lulus. Referensi requirement: `docs/prd/012_prd_sprint_3_2_transfer_antar_cabang_stock_opname_valuasi_hpp_reservasi_stok.md`.
+> **Status:** Sprint 3.2 **SELESAI ✅** dan telah disempurnakan (filter/KPI/sort server-side, ongkos kirim transfer → landed cost otomatis, landed cost per batch, saldo awal batch per cabang) — seluruh gate `go build`, `go vet`, `go test`, `npm run -s build`, dan **18 skenario Playwright** lulus. Referensi requirement: `docs/prd/012_prd_sprint_3_2_transfer_antar_cabang_stock_opname_valuasi_hpp_reservasi_stok.md`.
 
 ---
 
@@ -12,6 +12,7 @@ Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real
 | --- | --- | --- |
 | Migrasi awal | `backend/migrations/20261210130000_sprint_3_2_inventory_ops.{up,down}.sql` | Selesai |
 | Migrasi penyempurnaan | `backend/migrations/20261210140000_sprint_3_2_1_transfer_shipping_cost.{up,down}.sql` | Selesai |
+| Migrasi saldo awal batch per cabang | `backend/migrations/20261210150000_batch_stocks_initial_quantity.{up,down}.sql` | Selesai |
 | Seed idempoten | `backend/seeds/inventory_sprint_3_2_seed.sql` | Selesai |
 | Domain DTO | `backend/internal/modules/inventory/domain/{transfer,opname,valuation,reservation,serial_number,delta_sync}.go` | Selesai |
 | Repository | `backend/internal/modules/inventory/repository/{transfer,opname,valuation,reservation,serial_number,delta_sync}_repository.go` | Selesai |
@@ -25,7 +26,7 @@ Dokumen ini merangkum implementasi **Sprint 3.2** pada modul `inventory`: **Real
 | Frontend opname | `frontend/src/modules/inventory/InventoryOpnamePage.tsx` | Selesai |
 | Frontend valuasi | `frontend/src/modules/inventory/InventoryValuationPage.tsx` | Selesai |
 | Frontend nomor seri | `frontend/src/modules/inventory/InventoryBatchesPage.tsx` (tab baru) | Selesai |
-| E2E | `frontend/e2e/inventory-module.spec.ts` (17 skenario) | Selesai |
+| E2E | `frontend/e2e/inventory-module.spec.ts` (18 skenario) | Selesai |
 
 ---
 
@@ -171,6 +172,18 @@ stateDiagram-v2
 
 ---
 
+## 7.1 Saldo Batch per Cabang (`Sisa / Awal`)
+
+- `inventory.batch_stocks` menyimpan saldo batch **per cabang** dan kini memiliki `initial_quantity` (`NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK >= 0`) yang mencatat berapa banyak unit **pernah masuk** ke cabang tersebut.
+- Migrasi `20261210150000_batch_stocks_initial_quantity.{up,down}.sql` idempoten (aman dijalankan ulang) dan mem-backfill data lama dari `stock_movement_details` positif per `(batch_id, outlet_id)`, dengan `GREATEST(total_in, quantity)` sebagai batas bawah.
+- `AddBatchStock` adalah satu-satunya jalur penambahan saldo batch:
+  - **Menambah** (`delta > 0`): `quantity` dan `initial_quantity` sama-sama bertambah (saldo awal, mutasi masuk, delta sync positif, penerimaan transfer, penyesuaian surplus).
+  - **Mengurangi** (`delta < 0`): hanya `quantity` yang berkurang; `initial_quantity` tidak pernah disentuh (mutasi keluar, pengiriman transfer, penyesuaian defisit).
+- `GET /api/v1/inventory/batches` memilih dari `inventory.batch_stocks bs` yang di-`JOIN` **1-ke-1** ke `inventory.item_batches b`, memfilter `bs.outlet_id` secara ketat saat `outlet_id` dikirim, dan mengembalikan `initial_quantity` (milik cabang) serta `global_initial_quantity` (milik lot global).
+- UI menampilkan **`Sisa / Awal`** per cabang (mis. `10 / 10` at Bekasi, `230 / 250` at Sudirman) dan ikon tooltip **Total lot global** ketika `global_initial_quantity` berbeda dengan total masuk cabang tersebut.
+
+---
+
 ## 8. Kontrak API (24 Endpoint Baru)
 
 | Grup | Method & Path | Permission |
@@ -213,7 +226,7 @@ stateDiagram-v2
 | `/inventory/transfers` | 3 KPI card yang mengikuti cabang aktif + filter (menunggu persetujuan, dalam pengiriman, selesai bulan ini), grid filter 12 kolom dengan rentang tanggal + **Reset Filter**, header sortable, modal pengajuan dengan `DebouncedItemSelect` + input multi-satuan, modal detail dengan **Ongkos Kirim** saat mengirim, serta aksi **Setujui**, **Input Kurir & Kirim**, **Verifikasi Penerimaan** (baik vs rusak), dan **Batalkan**. |
 | `/inventory/opname` | 4 KPI card (total sesi, sedang dihitung, ditemukan selisih, total selisih nilai), grid filter 12 kolom + rentang tanggal + **Reset Filter** pada kedua tab, kolom **Selisih Satuan** di samping **Selisih Nilai**, header sortable, kertas kerja hitung fisik, tombol **Setujui & Finalisasi Opname** dan **Setujui & Posting Penyesuaian**. |
 | `/inventory/valuation` | KPI total nilai aset, total item tervaluasi, dan **Landed Cost** dengan pemilih periode (`1w`–`1y`/kustom) yang membaca `landed_cost_period_total`; tabel valuasi dengan ekspansi lapisan FIFO/Moving Average; modal **Catat Landed Cost** dengan dropdown **Batch (Opsional)**; riwayat landed cost dengan filter 12 kolom, pencarian debounce, sorting, dan pagination. |
-| `/inventory/batches` | Tab baru **Nomor Seri & Garansi** untuk registrasi perangkat, pencarian, dan perubahan status/garansi. |
+| `/inventory/batches` | Tab **Batch & Kedaluwarsa** menampilkan **`Sisa / Awal`** per cabang (dengan tooltip **Total lot global**), grid filter 12 kolom + **Reset Filter** yang mengembalikan cabang ke cabang aktif; tab **Nomor Seri & Garansi** untuk registrasi perangkat, pencarian, dan perubahan status/garansi. |
 
 Semua halaman mematuhi `DESIGN.md`: Bahasa Indonesia formal, tanpa `_`, tanpa UUID mentah, tanpa *raw JSON*, grid filter 12 kolom, dan format Rupiah/tanggal Indonesia.
 
@@ -238,12 +251,13 @@ Hasil terakhir:
 
 - `go build` / `go vet` / `go test ./internal/modules/...` — **PASS** (termasuk `inventory_ops_integration_test.go`).
 - `npm run -s build` — **PASS** tanpa error TypeScript.
-- Playwright `inventory-module.spec.ts` — **17/17 PASS**, termasuk:
+- Playwright `inventory-module.spec.ts` — **18/18 PASS**, termasuk:
   1. Real ATP, indikator kunci, dan pelepasan kunci memulihkan ketersediaan.
   2. Transfer end-to-end: pengajuan → setujui → kirim FEFO dengan kurir/resi + **ongkos kirim** → terima dengan barang rusak (`WASTE`), lalu verifikasi landed cost otomatis (`Transfer Antar-Cabang`).
   3. Stock opname: 4 KPI card, kolom **Selisih Satuan**, sorting server-side, selisih fisik → submit `DIFFERENCE_FOUND` → posting penyesuaian menurunkan saldo.
   4. Valuasi: ekspansi lapisan FIFO, landed cost proporsional, dan **landed cost spesifik batch** yang hanya menaikkan lapisan batch terpilih.
   5. Nomor seri: registrasi perangkat lalu ubah status menjadi `SOLD`.
+  6. **Batch per cabang:** membuka `/inventory/batches` dengan cabang aktif langsung mengirim `outlet_id` pada fetch pertama (tanpa baris cabang lain), dan setelah transfer parsial diterima cabang tujuan menampilkan **`Sisa / Awal`** `1 / 1` (bukan total lot global `1 / 5`) beserta tooltip total lot global.
 - Grid filter 12 kolom + **Reset Filter** diverifikasi pada halaman stok, batch, mutasi, audit, transfer, opname, dan valuasi tanpa UUID mentah/underscore/error konsol.
 
 ---
