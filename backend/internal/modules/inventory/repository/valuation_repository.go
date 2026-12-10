@@ -259,9 +259,10 @@ func (r *Repository) ListValuationReport(ctx context.Context, f domain.Valuation
 func resolveLandedPeriod(period, from, to string, now time.Time) (string, time.Time, time.Time) {
 	from = strings.TrimSpace(from)
 	to = strings.TrimSpace(to)
-	if from != "" || to != "" {
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		end := start.AddDate(0, 1, 0)
+	if strings.ToLower(strings.TrimSpace(period)) == "custom" || from != "" || to != "" {
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		end := today.AddDate(0, 0, 1)
+		start := today.AddDate(0, 0, -29)
 		if parsed, err := time.Parse("2006-01-02", from); err == nil {
 			start = parsed
 		}
@@ -270,17 +271,24 @@ func resolveLandedPeriod(period, from, to string, now time.Time) (string, time.T
 		}
 		return "custom", start, end
 	}
+	days := 30
+	label := "1m"
 	switch strings.ToLower(strings.TrimSpace(period)) {
-	case "last_month":
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
-		return "last_month", start, start.AddDate(0, 1, 0)
-	case "this_year":
-		start := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
-		return "this_year", start, start.AddDate(1, 0, 0)
+	case "1w":
+		days, label = 7, "1w"
+	case "2w":
+		days, label = 14, "2w"
+	case "3m":
+		days, label = 90, "3m"
+	case "6m":
+		days, label = 180, "6m"
+	case "1y":
+		days, label = 365, "1y"
 	default:
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		return "this_month", start, start.AddDate(0, 1, 0)
+		days, label = 30, "1m"
 	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	return label, today.AddDate(0, 0, -(days - 1)), today.AddDate(0, 0, 1)
 }
 
 func (r *Repository) loadValuationLayers(ctx context.Context, items []domain.ValuationRow) error {
@@ -400,7 +408,7 @@ func (r *Repository) ListCostAdjustments(ctx context.Context, f domain.CostAdjus
 	}
 	if strings.TrimSpace(f.Search) != "" {
 		p := "$" + strconv.Itoa(idx)
-		conditions = append(conditions, "(COALESCE(p.sku, i.code) ILIKE '%' || "+p+" || '%' OR COALESCE(p.name, i.name) ILIKE '%' || "+p+" || '%' OR c.notes ILIKE '%' || "+p+" || '%')")
+		conditions = append(conditions, "(COALESCE(p.sku, i.code) ILIKE '%' || "+p+" || '%' OR COALESCE(p.name, i.name) ILIKE '%' || "+p+" || '%' OR b.batch_number ILIKE '%' || "+p+" || '%' OR c.notes ILIKE '%' || "+p+" || '%')")
 		args = append(args, strings.TrimSpace(f.Search))
 		idx++
 	}
@@ -422,7 +430,7 @@ func (r *Repository) ListCostAdjustments(ctx context.Context, f domain.CostAdjus
 	queryArgs = append(queryArgs, (f.Page-1)*f.Limit)
 	query := `SELECT c.id::text, c.item_type, c.product_id, c.ingredient_id,
 		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), c.outlet_id, o.name, c.batch_id::text, b.batch_number,
-		c.adjustment_type, c.amount::float8, c.notes, u.full_name, c.posted_at` + base + where +
+		c.adjustment_type, c.amount::float8, c.notes, u.full_name, c.posted_at, c.source_document_type` + base + where +
 		costAdjustmentOrderBy(f.SortBy, f.SortDir) + " LIMIT " + limitIdx + " OFFSET " + offsetIdx
 	rows, err := r.db.Query(ctx, query, queryArgs...)
 	if err != nil {
@@ -434,7 +442,7 @@ func (r *Repository) ListCostAdjustments(ctx context.Context, f domain.CostAdjus
 		var it domain.CostAdjustmentRow
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
 			&it.OutletID, &it.OutletName, &it.BatchID, &it.BatchNumber, &it.AdjustmentType, &it.Amount,
-			&it.Notes, &it.PostedByName, &it.PostedAt); err != nil {
+			&it.Notes, &it.PostedByName, &it.PostedAt, &it.SourceDocumentType); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, it)

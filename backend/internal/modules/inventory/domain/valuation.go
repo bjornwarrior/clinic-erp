@@ -68,21 +68,22 @@ type CostAdjustmentFilter struct {
 }
 
 type CostAdjustmentRow struct {
-	ID             string    `json:"id"`
-	ItemType       string    `json:"item_type"`
-	ProductID      *int      `json:"product_id"`
-	IngredientID   *int      `json:"ingredient_id"`
-	ItemCode       string    `json:"item_code"`
-	ItemName       string    `json:"item_name"`
-	OutletID       int       `json:"outlet_id"`
-	OutletName     string    `json:"outlet_name"`
-	BatchID        *string   `json:"batch_id"`
-	BatchNumber    *string   `json:"batch_number"`
-	AdjustmentType string    `json:"adjustment_type"`
-	Amount         float64   `json:"amount"`
-	Notes          *string   `json:"notes"`
-	PostedByName   *string   `json:"posted_by_name"`
-	PostedAt       time.Time `json:"posted_at"`
+	ID                 string    `json:"id"`
+	ItemType           string    `json:"item_type"`
+	ProductID          *int      `json:"product_id"`
+	IngredientID       *int      `json:"ingredient_id"`
+	ItemCode           string    `json:"item_code"`
+	ItemName           string    `json:"item_name"`
+	OutletID           int       `json:"outlet_id"`
+	OutletName         string    `json:"outlet_name"`
+	BatchID            *string   `json:"batch_id"`
+	BatchNumber        *string   `json:"batch_number"`
+	AdjustmentType     string    `json:"adjustment_type"`
+	Amount             float64   `json:"amount"`
+	Notes              *string   `json:"notes"`
+	PostedByName       *string   `json:"posted_by_name"`
+	PostedAt           time.Time `json:"posted_at"`
+	SourceDocumentType *string   `json:"source_document_type"`
 }
 
 type CostAdjustmentRequest struct {
