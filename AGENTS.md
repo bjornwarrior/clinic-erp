@@ -51,7 +51,16 @@ Sistem mencakup multi-company, multi-outlet klinik estetika/kesehatan lintas sch
 
 ---
 
-## 5. Gate Verifikasi Wajib Sebelum Selesai
+## 5. Standar Wajib Modul (Permanen)
+1. **Penamaan File Berbasis Domain:** DILARANG menamai file kode berdasarkan nomor sprint (`sprint31_*`, `sprint32_*`, dst.). Seluruh file `backend` & `frontend` wajib dinamai berdasarkan **domain/fitur bisnisnya** (`transfer_service.go`, `opname_repository.go`, `valuation_handler.go`, `InventoryTransfersPage.tsx`).
+2. **KPI Summary Card Sinkron Filter & Cabang Aktif:** Angka kartu KPI di kepala halaman **tidak boleh** menghitung seluruh cabang secara global. Backend harus mengembalikan objek `summary` dengan klausa `WHERE` yang sama dengan daftar (cabang aktif, status, rentang tanggal, pencarian), dan frontend wajib mengirim `activeOutletId` + filter aktif ke query KPI.
+3. **Grid Filter 12-Kolom + Rentang Tanggal:** Bar filter wajib memakai `grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end` dengan lebar kolom proporsional (`lg:col-span-2` s/d `lg:col-span-4`), tinggi input seragam, label jelas, dan tombol **Reset Filter** sejajar tanpa overflow. Semua halaman transaksional (Mutasi, Transfer, Stock Opname, Berita Acara Penyesuaian, Riwayat Landed Cost, Purchasing, Sales) wajib punya filter **Dari Tanggal** (`date_from`) dan **Sampai Tanggal** (`date_to`).
+4. **Sorting Server-Side Seluruh Kolom:** Setiap tabel utama mendukung siklus `ASC → DESC → default` pada semua kolom lewat `sort_by`/`sort_dir`, dengan **whitelist kolom** di repository Go (tanpa interpolasi input pengguna), `NULLS LAST` untuk tanggal, dan indikator panah + `aria-sort` di header tabel.
+5. **Format Selisih Satuan:** Selisih kuantitas opname/penyesuaian wajib ditampilkan per satuan dasar (`+2 VIAL`, `-3 VIAL`, `0 (Sesuai)`, atau `+1 BOX, -4 VIAL`), tidak boleh menjumlahkan lintas satuan.
+
+---
+
+## 6. Gate Verifikasi Wajib Sebelum Selesai
 Setiap task hanya boleh dinyatakan selesai jika seluruh perintah berikut lulus 100%:
 ```bash
 # 1. Backend Build & Vet
@@ -66,7 +75,7 @@ cd /home/farras/project-erp/frontend && npm run -s build
 
 ---
 
-### 6. Memori Persisten Profile: `USER.md` & `MEMORY.md`
+### 7. Memori Persisten Profile: `USER.md` & `MEMORY.md`
 
 Simpan kedua file berikut agar Hermes langsung mengenal gaya kerja dan posisi proyek Anda saat ini:
 
