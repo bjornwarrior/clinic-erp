@@ -17,7 +17,8 @@
     - **Fase 2–3 (Backend) ✅** — `domain/sprint32.go`, `repository/sprint32_repository.go` + `sprint32_extra_repository.go`, `service/sprint32_service.go` (reservasi + transfer) + `sprint32_ops_service.go` (opname/penyesuaian/valuasi/serial/sync), `handler/sprint32_handler.go` (24 endpoint), ticker auto-release 5 menit di `cmd/api/main.go`. Real ATP = `effective_available_quantity` (`quantity - reserved - unavailable_batch`). Integration test `service/sprint32_integration_test.go` PASS; `go build`/`go vet`/`go test` PASS.
     - **Fase 4 (Seeder) ✅** — `backend/seeds/inventory_sprint_3_2_seed.sql` idempoten (2 transfer, 1 opname + draf penyesuaian, 1 reservasi aktif, 3 nomor seri).
     - **Fase 5 (Frontend) ✅** — `/inventory/stocks` Real ATP + modal kunci/lepas kunci; halaman baru `/inventory/transfers`, `/inventory/opname`, `/inventory/valuation`; tab **Nomor Seri & Garansi** di `/inventory/batches`; rute + sidebar RBAC; `npm run -s build` PASS.
-    - **Fase 6 (E2E & Docs) ⏳** — sedang mengerjakan 5 skenario Playwright + `docs/modules/INVENTORY_SPRINT_3_2.md` + `MEMORY.md`.
+    - **Fase 6 (E2E & Docs) ✅** — `frontend/e2e/inventory-module.spec.ts` **17/17 PASS** (5 skenario baru Sprint 3.2: Real ATP & lepas kunci, transfer end-to-end dengan barang rusak, opname & posting penyesuaian, valuasi + landed cost, nomor seri); dokumentasi `docs/modules/INVENTORY_SPRINT_3_2.md` (Mermaid) dan `MEMORY.md` diperbarui.
+    - **Sprint 3.2 SELESAI ✅** — seluruh gate `go build`/`go vet`/`go test`/`npm run -s build`/Playwright PASS; data uji E2E dibersihkan dan seed demo dipulihkan.
   - **Target Berikutnya:** **Sprint 3.3** — Modul Purchasing (Purchase Request → Purchase Order → Goods Receipt Note) dengan penerimaan batch/ED, landed cost otomatis, dan tiga-way matching.
 - **Deferred Modules:** `purchasing`, `delivery`, `customer_accounts`, `appointments`, `emr`, `sales`, `commission`, `payroll`, `taxation`, `accounting`.
 

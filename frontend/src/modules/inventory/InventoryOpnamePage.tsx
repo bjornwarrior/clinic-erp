@@ -367,7 +367,7 @@ function CreateStockCountDialog({
             </SelectInput>
           </Field>
           <Field label="Catatan">
-            <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} />
+            <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Contoh: opname spot rak A" />
           </Field>
         </div>
 
@@ -442,8 +442,19 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
   })
 
   const submitMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!count) throw new Error('Sesi opname belum termuat')
+      if (Object.keys(physical).length > 0) {
+        await inventoryApi.updateStockCountItems(count.id, {
+          items: count.items.map((item) => ({
+            id: item.id,
+            physical_qty: Number(physical[item.id] ?? item.physical_qty),
+            input_unit_id: null,
+            note: item.note,
+          })),
+        })
+        setPhysical({})
+      }
       return inventoryApi.submitStockCount(count.id)
     },
     onSuccess: (next) => {

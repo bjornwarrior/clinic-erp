@@ -37,9 +37,10 @@ const PAGE_SIZE = 20
 
 const TRANSFER_STATUS_TABS = [
   { id: '', label: 'Semua Status' },
-  { id: 'PENDING_APPROVAL', label: 'Menunggu Persetujuan' },
+  { id: 'REQUESTED', label: 'Menunggu Persetujuan' },
   { id: 'APPROVED', label: 'Disetujui' },
   { id: 'IN_TRANSIT', label: 'Dalam Pengiriman' },
+  { id: 'PARTIALLY_RECEIVED', label: 'Diterima Sebagian' },
   { id: 'COMPLETED', label: 'Selesai' },
   { id: 'CANCELLED', label: 'Dibatalkan' },
 ]
@@ -71,8 +72,8 @@ export function InventoryTransfersPage() {
   })
 
   const pendingQuery = useQuery({
-    queryKey: ['inventory-transfers-kpi', 'PENDING_APPROVAL'],
-    queryFn: () => inventoryApi.listTransfers({ status: 'PENDING_APPROVAL', limit: 1 }),
+    queryKey: ['inventory-transfers-kpi', 'REQUESTED'],
+    queryFn: () => inventoryApi.listTransfers({ status: 'REQUESTED', limit: 1 }),
   })
   const transitQuery = useQuery({
     queryKey: ['inventory-transfers-kpi', 'IN_TRANSIT'],
@@ -362,7 +363,7 @@ function CreateTransferDialog({
       return inventoryApi.createTransfer({
         source_outlet_id: sourceOutletId === '' ? null : Number(sourceOutletId),
         target_outlet_id: Number(targetOutletId),
-        status: 'PENDING_APPROVAL',
+        status: 'REQUESTED',
         notes: notes.trim() ? notes.trim() : null,
         items,
       })
@@ -604,10 +605,10 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
     onError: (err) => setError(extractErrorMessage(err, 'Gagal membatalkan transfer')),
   })
 
-  const canApprove = transfer?.status === 'PENDING_APPROVAL'
+  const canApprove = transfer?.status === 'REQUESTED'
   const canShip = transfer?.status === 'APPROVED'
   const canReceive = transfer?.status === 'IN_TRANSIT'
-  const canCancel = transfer?.status === 'PENDING_APPROVAL' || transfer?.status === 'APPROVED'
+  const canCancel = transfer?.status === 'REQUESTED' || transfer?.status === 'APPROVED'
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">

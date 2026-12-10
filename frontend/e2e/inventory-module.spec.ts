@@ -26,6 +26,17 @@ import { execFileSync } from 'node:child_process'
  *
  * A dedicated RECIPE product with two batches is created in beforeAll and all
  * mutated rows are removed again in afterAll.
+ *
+ * Sprint 3.2 adds:
+ * 13. Real ATP: locked units reduce availability, the lock indicator opens the
+ *     reservation detail modal, and "Lepas Kunci" restores availability.
+ * 14. Inter-branch transfer: request → approve (reservation) → ship with courier
+ *     (FEFO deduction) → receive with damaged goods recorded as WASTE.
+ * 15. Stock opname: physical variance → submit (DIFFERENCE_FOUND) → post the
+ *     adjustment so batch stock and the stock card are updated.
+ * 16. Valuation: expand FIFO layers and book a landed cost that raises the
+ *     inventory asset value per unit.
+ * 17. Serial numbers: register a new device serial and move it to SOLD.
  */
 
 const ACCESS_TOKEN_KEY = 'access_token'
@@ -44,6 +55,16 @@ const BATCH_NEAR = `E2E-BATCH-A-${STAMP}`
 const BATCH_FAR = `E2E-BATCH-B-${STAMP}`
 const MOVEMENT_REF = `E2E-FEFO-${STAMP}`
 const UOM_BATCH = `E2E-UOM-${STAMP}`
+const TRANSFER_NOTE = `E2E-TRF-${STAMP}`
+const TRANSFER_RECEIPT = `E2E-RESI-${STAMP}`
+const OPNAME_NOTE = `E2E-OPN-${STAMP}`
+const LANDED_COST_NOTE = `E2E-LC-${STAMP}`
+const NEW_SERIAL = `E2E-SER-${STAMP}`
+const TARGET_OUTLET_ID = 15
+const LED_PRODUCT_SKU = 'PRD-LED-MASK'
+
+const numberFormat = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 })
+const displayNumber = (value: number | string) => numberFormat.format(Number(value))
 
 const FILLER_INGREDIENT_ID = 29
 const FILLER_ITEM_CODE = 'ING-FILLER-HA'
@@ -93,9 +114,27 @@ function cleanupTestData() {
      );
     DELETE FROM inventory.stock_movements
      WHERE reference_number = '${MOVEMENT_REF}' OR notes LIKE 'E2E %' OR reference_number LIKE 'E2E-%';
+    DELETE FROM inventory.stock_movement_details
+     WHERE product_id = ${testProductId}
+        OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    DELETE FROM inventory.stock_transfer_items
+     WHERE product_id = ${testProductId}
+        OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    DELETE FROM inventory.stock_count_items
+     WHERE product_id = ${testProductId}
+        OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    DELETE FROM inventory.stock_adjustment_items
+     WHERE product_id = ${testProductId}
+        OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    DELETE FROM inventory.stock_reservations
+     WHERE product_id = ${testProductId}
+        OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    DELETE FROM inventory.item_serial_numbers WHERE product_id = ${testProductId};
+    DELETE FROM inventory.cost_adjustments WHERE product_id = ${testProductId};
+    DELETE FROM inventory.valuation_layers WHERE product_id = ${testProductId};
+    DELETE FROM inventory.stock_deltas WHERE product_id = ${testProductId};
     DELETE FROM inventory.batch_stocks
      WHERE batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
-    DELETE FROM inventory.stock_deltas WHERE product_id = ${testProductId};
     DELETE FROM inventory.item_batches WHERE product_id = ${testProductId};
     DELETE FROM inventory.product_stocks WHERE product_id = ${testProductId};
     DELETE FROM logs.product_recipe_histories WHERE product_id = ${testProductId};
@@ -105,6 +144,86 @@ function cleanupTestData() {
   testProductId = 0
 }
 
+/** Removes every Sprint 3.2 fixture created by the E2E scenarios. */
+function cleanupSprint32Data() {
+  psql(`
+    DELETE FROM inventory.stock_movement_details
+     WHERE stock_movement_id IN (
+       SELECT id FROM inventory.stock_movements
+        WHERE reference_number IN (SELECT transfer_number FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}')
+     );
+    DELETE FROM inventory.stock_deltas
+     WHERE source_id IN (
+       SELECT id FROM inventory.stock_movements
+        WHERE reference_number IN (SELECT transfer_number FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}')
+     );
+    DELETE FROM inventory.stock_movements
+     WHERE reference_number IN (SELECT transfer_number FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
+    DELETE FROM inventory.inventory_audit_logs
+     WHERE entity_id::text IN (
+       SELECT id::text FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}'
+       UNION SELECT id::text FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}'
+       UNION SELECT id::text FROM inventory.stock_adjustments
+              WHERE stock_count_id IN (SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}')
+     );
+    DELETE FROM inventory.stock_reservations
+     WHERE source_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
+    DELETE FROM inventory.stock_transfer_shipments
+     WHERE stock_transfer_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
+    DELETE FROM inventory.stock_transfer_items
+     WHERE stock_transfer_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
+    DELETE FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}';
+    DELETE FROM inventory.stock_adjustment_items
+     WHERE stock_adjustment_id IN (
+       SELECT id FROM inventory.stock_adjustments
+        WHERE stock_count_id IN (SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}')
+     );
+    DELETE FROM inventory.stock_adjustments
+     WHERE stock_count_id IN (SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}');
+    DELETE FROM inventory.stock_count_items
+     WHERE stock_count_id IN (SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}');
+    DELETE FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}';
+    DELETE FROM inventory.cost_adjustments WHERE notes = '${LANDED_COST_NOTE}';
+    DELETE FROM inventory.item_serial_numbers WHERE serial_number = '${NEW_SERIAL}';
+  `)
+}
+
+/** Restores the seeded HOLD reservation that the Real ATP scenario releases. */
+function restoreFillerReservation() {
+  psql(`
+    UPDATE inventory.stock_reservations
+       SET status = 'ACTIVE', expires_at = NOW() + INTERVAL '2 hours', quantity = 2
+     WHERE reference_number = 'HOLD-KASIR-S32-001' AND status <> 'ACTIVE';
+
+    INSERT INTO inventory.stock_reservations
+      (item_type, ingredient_id, outlet_id, batch_id, quantity, reservation_type, source_type,
+       reference_number, expires_at, status, notes, created_by_user_id)
+    SELECT 'INGREDIENT', i.id, ${OUTLET_ID}, b.id, 2, 'HOLD', 'MANUAL',
+           'HOLD-KASIR-S32-001', NOW() + INTERVAL '2 hours', 'ACTIVE',
+           'Kunci kasir demo Sprint 3.2',
+           (SELECT id FROM iam.users WHERE username = '${LOGIN_IDENTIFIER}' LIMIT 1)
+      FROM master.ingredients i
+      JOIN LATERAL (
+        SELECT id FROM inventory.item_batches
+         WHERE ingredient_id = i.id
+         ORDER BY expiry_date ASC NULLS LAST
+         LIMIT 1
+      ) b ON true
+     WHERE i.code = 'ING-FILLER-HA'
+       AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE reference_number = 'HOLD-KASIR-S32-001');
+
+    UPDATE inventory.product_stocks ps
+       SET reserved_quantity = COALESCE((
+             SELECT SUM(r.quantity) FROM inventory.stock_reservations r
+              WHERE r.status = 'ACTIVE' AND r.ingredient_id = ps.ingredient_id AND r.outlet_id = ps.outlet_id
+           ), 0),
+           updated_at = CURRENT_TIMESTAMP
+     WHERE ps.ingredient_id = ${FILLER_INGREDIENT_ID}
+       AND ps.outlet_id = ${OUTLET_ID}
+       AND ps.location_code = 'MAIN';
+  `)
+}
+
 /** Removes the Sprint 3.1.1 opening-balance fixture and restores seed data. */
 function restoreFillerSeedData() {
   if (!fillerOriginalExpiry) return
@@ -112,6 +231,10 @@ function restoreFillerSeedData() {
     DELETE FROM inventory.stock_movement_details
      WHERE stock_movement_id IN (
        SELECT id FROM inventory.stock_movements WHERE notes LIKE 'E2E konversi%'
+     )
+     OR batch_id IN (
+       SELECT id FROM inventory.item_batches
+        WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}'
      );
     DELETE FROM inventory.stock_deltas
      WHERE batch_id IN (
@@ -124,6 +247,11 @@ function restoreFillerSeedData() {
         WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}'
      );
     DELETE FROM inventory.stock_movements WHERE notes LIKE 'E2E konversi%';
+    DELETE FROM inventory.valuation_layers
+     WHERE batch_id IN (
+       SELECT id FROM inventory.item_batches
+        WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND batch_number = '${UOM_BATCH}'
+     );
     DELETE FROM inventory.batch_stocks
      WHERE batch_id IN (
        SELECT id FROM inventory.item_batches
@@ -194,6 +322,7 @@ function trackInventoryFailures(page: Page): Array<{ path: string; status: numbe
 }
 
 test.beforeAll(async () => {
+  cleanupSprint32Data()
   cleanupTestData()
 
   const context = await apiRequest.newContext()
@@ -324,8 +453,10 @@ test.beforeAll(async () => {
 })
 
 test.afterAll(() => {
+  cleanupSprint32Data()
   cleanupTestData()
   restoreFillerSeedData()
+  restoreFillerReservation()
 })
 
 test.beforeEach(async ({ page }) => {
@@ -336,8 +467,11 @@ test('Inventory Manager sees the inventory navigation group and every workspace 
   const failures = trackInventoryFailures(page)
   const routes: Array<{ path: string; heading: string; navLink: string }> = [
     { path: '/inventory/stocks', heading: 'Saldo Stok', navLink: 'Saldo Stok' },
-    { path: '/inventory/batches', heading: 'Batch & Kedaluwarsa', navLink: 'Batch & Kedaluwarsa' },
+    { path: '/inventory/batches', heading: 'Batch, Kedaluwarsa & Nomor Seri', navLink: 'Batch & Kedaluwarsa' },
     { path: '/inventory/movements', heading: 'Kartu Stok & Mutasi', navLink: 'Kartu Stok & Mutasi' },
+    { path: '/inventory/transfers', heading: 'Transfer Antar-Cabang', navLink: 'Transfer Antar-Cabang' },
+    { path: '/inventory/opname', heading: 'Stock Opname & Penyesuaian', navLink: 'Stock Opname' },
+    { path: '/inventory/valuation', heading: 'Valuasi Persediaan', navLink: 'Valuasi & HPP' },
     { path: '/inventory/audit-logs', heading: 'Audit Inventory', navLink: 'Audit Inventory' },
   ]
 
@@ -779,4 +913,318 @@ test('unit conversion audit renders readable unit names', async ({ page }) => {
   expect(text).not.toMatch(UUID_PATTERN)
   expect(text).not.toContain('from_unit_id')
   expect(text).not.toContain('to_unit_id')
+})
+
+/* -------------------------------------------------------------------------- */
+/* Sprint 3.2 — Real ATP, transfers, opname, valuation & serial numbers        */
+/* -------------------------------------------------------------------------- */
+
+test('real ATP hides locked stock and releasing the lock restores availability', async ({ page }) => {
+  restoreFillerReservation()
+  const stockBefore = Number(
+    psql(`SELECT quantity::text FROM inventory.product_stocks
+           WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID} AND location_code = 'MAIN';`),
+  )
+  const lockedBefore = Number(
+    psql(`SELECT reserved_quantity::text FROM inventory.product_stocks
+           WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID} AND location_code = 'MAIN';`),
+  )
+  expect(lockedBefore).toBeGreaterThan(0)
+
+  await page.goto('/inventory/stocks')
+  await page.getByLabel('Cari stok').fill(FILLER_ITEM_CODE)
+
+  const row = page.locator('tbody tr').filter({ hasText: FILLER_ITEM_CODE }).first()
+  await expect(row).toBeVisible()
+
+  const effective = row.getByTestId('stock-effective-available')
+  await expect(effective).toHaveText(`${displayNumber(stockBefore - lockedBefore)} VIAL`)
+
+  const lockIndicator = row.getByTestId('stock-locked-indicator')
+  await expect(lockIndicator).toBeVisible()
+  await expect(lockIndicator).toContainText(`${displayNumber(lockedBefore)} VIAL Terkunci`)
+  await lockIndicator.click()
+
+  const modal = page.locator('div.fixed.inset-0').filter({ hasText: 'Kunci Stok Aktif' })
+  await expect(modal).toBeVisible()
+
+  const holdRow = modal.getByRole('row').filter({ hasText: 'HOLD-KASIR-S32-001' })
+  await expect(holdRow).toBeVisible()
+  await holdRow.getByRole('button', { name: 'Lepas Kunci' }).click()
+  await expect(modal.getByText('Tidak ada kunci stok aktif')).toBeVisible()
+
+  await modal.getByRole('button', { name: 'Tutup', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+  await expect(effective).toHaveText(`${displayNumber(stockBefore)} VIAL`)
+  await expect(row.getByTestId('stock-locked-indicator')).toHaveCount(0)
+
+  expect(
+    Number(
+      psql(`SELECT reserved_quantity::text FROM inventory.product_stocks
+             WHERE ingredient_id = ${FILLER_INGREDIENT_ID} AND outlet_id = ${OUTLET_ID} AND location_code = 'MAIN';`),
+    ),
+  ).toBe(0)
+
+  restoreFillerReservation()
+})
+
+test('inter-branch transfer is created, approved, shipped and received with damaged goods', async ({ page }) => {
+  const sourceBefore = Number(
+    psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
+            FROM inventory.batch_stocks bs
+            JOIN inventory.item_batches b ON b.id = bs.batch_id
+           WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${OUTLET_ID};`),
+  )
+  expect(sourceBefore).toBeGreaterThanOrEqual(2)
+
+  await page.goto('/inventory/transfers')
+  await page.getByRole('button', { name: 'Buat Pengajuan Transfer' }).first().click()
+
+  const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Buat Pengajuan Transfer' })
+  await expect(createDialog).toBeVisible()
+  await createDialog.locator('select').nth(1).selectOption(String(TARGET_OUTLET_ID))
+  await createDialog.getByPlaceholder('Contoh: kebutuhan stok mingguan').fill(TRANSFER_NOTE)
+  await createDialog.getByLabel('Cari item transfer baris 1').fill(TEST_SKU)
+  const itemOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
+  await expect(itemOption).toBeVisible()
+  await itemOption.click()
+  await createDialog.locator('input[type="number"]').first().fill('2')
+  await createDialog.getByRole('button', { name: 'Simpan Pengajuan' }).click()
+  await expect(createDialog).toHaveCount(0)
+
+  const transferNumber = psql(`SELECT transfer_number FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}' LIMIT 1;`)
+  const transferId = psql(`SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}' LIMIT 1;`)
+  expect(transferNumber.length).toBeGreaterThan(0)
+  expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = '${transferId}';`)).toBe('REQUESTED')
+
+  await page.getByLabel('Cari transfer').fill(transferNumber)
+  const listRow = page.getByRole('row').filter({ hasText: transferNumber }).first()
+  await expect(listRow).toBeVisible()
+  await listRow.getByRole('button', { name: 'Detail' }).click()
+
+  const detail = page.locator('div.fixed.inset-0').filter({ hasText: transferNumber })
+  await expect(detail).toBeVisible()
+
+  await detail.getByRole('button', { name: 'Setujui Transfer' }).click()
+  await expect(detail.getByText('Disetujui', { exact: true })).toBeVisible()
+  expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = '${transferId}';`)).toBe('APPROVED')
+  expect(
+    Number(
+      psql(`SELECT COUNT(*)::text FROM inventory.stock_reservations
+             WHERE source_id = '${transferId}' AND status = 'ACTIVE';`),
+    ),
+  ).toBeGreaterThan(0)
+
+  await detail.getByRole('button', { name: 'Input Kurir & Kirim' }).click()
+  await detail.locator('select').last().selectOption({ label: 'Kurir Internal Klinik' })
+  await detail.getByPlaceholder('Contoh: JNE-00123').fill(TRANSFER_RECEIPT)
+  await detail.getByRole('button', { name: 'Kirim Transfer' }).click()
+  await expect(detail.getByText('Dalam Pengiriman', { exact: true })).toBeVisible()
+
+  expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = '${transferId}';`)).toBe('IN_TRANSIT')
+  expect(
+    Number(
+      psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
+              FROM inventory.batch_stocks bs
+              JOIN inventory.item_batches b ON b.id = bs.batch_id
+             WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${OUTLET_ID};`),
+    ),
+  ).toBe(sourceBefore - 2)
+
+  await detail.getByRole('button', { name: 'Verifikasi Penerimaan' }).click()
+  const receiveInputs = detail.locator('input[type="number"]')
+  await receiveInputs.nth(0).fill('1')
+  await receiveInputs.nth(1).fill('1')
+  await detail.getByRole('button', { name: 'Simpan Penerimaan' }).click()
+  await expect(detail.getByText('Selesai', { exact: true })).toBeVisible()
+
+  expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = '${transferId}';`)).toBe('COMPLETED')
+  expect(
+    psql(`SELECT quantity_sent::text || '|' || quantity_received::text || '|' || quantity_damaged::text
+            FROM inventory.stock_transfer_items WHERE stock_transfer_id = '${transferId}' LIMIT 1;`),
+  ).toBe('2.0000|1.0000|1.0000')
+  expect(
+    Number(
+      psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
+              FROM inventory.batch_stocks bs
+              JOIN inventory.item_batches b ON b.id = bs.batch_id
+             WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${TARGET_OUTLET_ID};`),
+    ),
+  ).toBe(1)
+  expect(
+    Number(
+      psql(`SELECT COALESCE(SUM(d.quantity), 0)::text
+              FROM inventory.stock_movement_details d
+              JOIN inventory.stock_movements m ON m.id = d.stock_movement_id
+             WHERE m.movement_type = 'WASTE' AND m.reference_number = '${transferNumber}';`),
+    ),
+  ).toBe(1)
+
+  await detail.getByRole('button', { name: 'Tutup', exact: true }).click()
+})
+
+test('stock opname records the physical variance and posts the adjustment', async ({ page }) => {
+  await page.goto('/inventory/opname')
+  await page.getByRole('button', { name: 'Mulai Sesi' }).first().click()
+
+  const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Mulai Sesi Stock Opname' })
+  await expect(createDialog).toBeVisible()
+  await createDialog.getByPlaceholder('Contoh: opname spot rak A').fill(OPNAME_NOTE)
+  await createDialog.getByRole('button', { name: 'Mulai Sesi' }).click()
+  await expect(createDialog).toHaveCount(0)
+
+  const countNumber = psql(`SELECT count_number FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}' LIMIT 1;`)
+  const countId = psql(`SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}' LIMIT 1;`)
+  expect(countNumber.length).toBeGreaterThan(0)
+  expect(psql(`SELECT status FROM inventory.stock_counts WHERE id = '${countId}';`)).toBe('IN_PROGRESS')
+
+  expect(
+    Number(
+      psql(`SELECT COUNT(*)::text
+              FROM inventory.stock_count_items sci
+              JOIN inventory.item_batches b ON b.id = sci.batch_id
+             WHERE sci.stock_count_id = '${countId}' AND b.product_id = ${testProductId};`),
+    ),
+  ).toBeGreaterThan(0)
+
+  await page.getByLabel('Cari sesi opname').fill(countNumber)
+  const listRow = page.getByRole('row').filter({ hasText: countNumber }).first()
+  await expect(listRow).toBeVisible()
+  await listRow.getByRole('button', { name: 'Kertas Kerja' }).click()
+
+  const worksheet = page.locator('div.fixed.inset-0').filter({ hasText: countNumber })
+  await expect(worksheet).toBeVisible()
+  const lineRow = worksheet.locator('tbody tr').filter({ hasText: TEST_NAME }).first()
+  await expect(lineRow).toBeVisible()
+  const physicalInput = lineRow.locator('input[type="number"]').first()
+  const systemQty = Number(await physicalInput.inputValue())
+  expect(systemQty).toBeGreaterThan(0)
+  await physicalInput.fill(String(systemQty - 1))
+  await worksheet.getByRole('button', { name: 'Setujui & Finalisasi Opname' }).click()
+  await expect(worksheet.getByText(/Berita acara penyesuaian telah dibuat/)).toBeVisible()
+
+  expect(psql(`SELECT status FROM inventory.stock_counts WHERE id = '${countId}';`)).toBe('DIFFERENCE_FOUND')
+  const adjustmentNumber = psql(
+    `SELECT adjustment_number FROM inventory.stock_adjustments WHERE stock_count_id = '${countId}' LIMIT 1;`,
+  )
+  expect(adjustmentNumber.length).toBeGreaterThan(0)
+  expect(psql(`SELECT status FROM inventory.stock_adjustments WHERE stock_count_id = '${countId}';`)).toBe('DRAFT')
+
+  await worksheet.getByRole('button', { name: 'Tutup', exact: true }).first().click()
+
+  await page.getByRole('button', { name: /Berita Acara Penyesuaian/ }).click()
+  await page.getByLabel('Cari penyesuaian').fill(adjustmentNumber)
+  const adjustmentRow = page.getByRole('row').filter({ hasText: adjustmentNumber }).first()
+  await expect(adjustmentRow).toBeVisible()
+  await adjustmentRow.getByRole('button', { name: 'Detail' }).click()
+
+  const adjustmentDialog = page.locator('div.fixed.inset-0').filter({ hasText: adjustmentNumber })
+  await expect(adjustmentDialog).toBeVisible()
+
+  const stockBefore = Number(
+    psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
+            FROM inventory.batch_stocks bs
+            JOIN inventory.item_batches b ON b.id = bs.batch_id
+           WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${OUTLET_ID};`),
+  )
+  await adjustmentDialog.getByRole('button', { name: 'Setujui & Posting Penyesuaian' }).click()
+  await expect(adjustmentDialog.getByText(/Penyesuaian berhasil diposting/)).toBeVisible()
+
+  expect(psql(`SELECT status FROM inventory.stock_adjustments WHERE stock_count_id = '${countId}';`)).toBe('POSTED')
+  const stockAfter = Number(
+    psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
+            FROM inventory.batch_stocks bs
+            JOIN inventory.item_batches b ON b.id = bs.batch_id
+           WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${OUTLET_ID};`),
+  )
+  expect(stockAfter).toBe(stockBefore - 1)
+
+  await adjustmentDialog.getByRole('button', { name: 'Tutup', exact: true }).first().click()
+})
+
+test('valuation expands FIFO layers and a landed cost raises inventory value', async ({ page }) => {
+  const assetBefore = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${OUTLET_ID};`),
+  )
+  expect(assetBefore).toBeGreaterThan(0)
+
+  await page.goto('/inventory/valuation')
+  await page.getByLabel('Cari valuasi').fill(TEST_SKU)
+
+  const row = page.locator('tbody tr').filter({ hasText: TEST_SKU }).first()
+  await expect(row).toBeVisible()
+  await expect(row.getByText(/Lapisan/)).toBeVisible()
+
+  await row.getByRole('button', { name: 'Buka rincian lapisan' }).click()
+  await expect(page.getByText('Sisa Kuantitas', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('HPP per Satuan', { exact: true }).first()).toBeVisible()
+
+  await page.getByRole('button', { name: 'Catat Landed Cost' }).click()
+  const dialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Catat Landed Cost' })
+  await expect(dialog).toBeVisible()
+
+  await dialog.getByLabel('Cari item landed cost').fill(TEST_SKU)
+  const itemOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
+  await expect(itemOption).toBeVisible()
+  await itemOption.click()
+  await dialog.locator('select').nth(2).selectOption('FREIGHT')
+  await dialog.locator('input[type="number"]').fill('5000')
+  await dialog.getByPlaceholder('Contoh: ongkos kirim pembelian serum batch Desember').fill(LANDED_COST_NOTE)
+  await dialog.getByRole('button', { name: 'Simpan Landed Cost' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  await expect(page.getByText(/Rp\s*5\.000/).first()).toBeVisible()
+
+  expect(
+    Number(
+      psql(`SELECT COUNT(*)::text FROM inventory.cost_adjustments WHERE notes = '${LANDED_COST_NOTE}';`),
+    ),
+  ).toBe(1)
+
+  const assetAfter = Number(
+    psql(`SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0)::text
+            FROM inventory.valuation_layers
+           WHERE product_id = ${testProductId} AND outlet_id = ${OUTLET_ID};`),
+  )
+  expect(assetAfter).toBeGreaterThan(assetBefore)
+  expect(assetAfter - assetBefore).toBeCloseTo(5000, 0)
+})
+
+test('serial numbers can be registered and moved to sold', async ({ page }) => {
+  await page.goto('/inventory/batches')
+  await page.getByRole('button', { name: 'Nomor Seri & Garansi' }).click()
+  await page.getByRole('button', { name: 'Registrasi', exact: true }).click()
+
+  const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Registrasi Nomor Seri' })
+  await expect(createDialog).toBeVisible()
+  await createDialog.getByLabel('Cari produk nomor seri').fill(LED_PRODUCT_SKU)
+  const productOption = page.getByRole('option').filter({ hasText: LED_PRODUCT_SKU }).first()
+  await expect(productOption).toBeVisible()
+  await productOption.click()
+  await createDialog.getByPlaceholder('Contoh: LED-GLOW-0004').fill(NEW_SERIAL)
+  await createDialog.getByRole('button', { name: 'Registrasi Nomor Seri' }).click()
+  await expect(createDialog).toHaveCount(0)
+
+  expect(
+    psql(`SELECT status FROM inventory.item_serial_numbers WHERE serial_number = '${NEW_SERIAL}';`),
+  ).toBe('IN_STOCK')
+
+  await page.getByLabel('Cari nomor seri').fill(NEW_SERIAL)
+  const row = page.getByRole('row').filter({ hasText: NEW_SERIAL }).first()
+  await expect(row).toBeVisible()
+  await expect(row.getByText('Tersedia', { exact: true })).toBeVisible()
+  await row.getByRole('button', { name: 'Ubah Status' }).click()
+
+  const editDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Ubah Nomor Seri' })
+  await expect(editDialog).toBeVisible()
+  await editDialog.locator('select').first().selectOption('SOLD')
+  await editDialog.getByRole('button', { name: 'Simpan Perubahan' }).click()
+  await expect(editDialog).toHaveCount(0)
+
+  await expect(row.getByText('Terjual', { exact: true })).toBeVisible()
+  expect(
+    psql(`SELECT status FROM inventory.item_serial_numbers WHERE serial_number = '${NEW_SERIAL}';`),
+  ).toBe('SOLD')
 })

@@ -416,10 +416,10 @@ Seluruh halaman mengikuti prinsip desain **Glory Clinic ERP**: Bahasa Indonesia 
 - [x] Daftarkan seluruh rute dan menu sidebar baru sesuai RBAC, lalu pastikan `npm run -s build` lulus tanpa error.
 
 ### Fase 6: Playwright E2E Testing & Dokumentasi
-- [ ] Tambahkan skenario E2E di `frontend/e2e/inventory-module.spec.ts` yang menguji:
+- [x] Tambahkan skenario E2E di `frontend/e2e/inventory-module.spec.ts` yang menguji:
   1. **Real ATP & Reservasi:** Verifikasi angka *Tersedia* berkurang saat ada stok terkunci/karantina, klik indikator terkunci menampilkan rincian dokumen pengunci, dan *Lepas Kunci* memulihkan *Tersedia*.
   2. **Transfer Antar-Cabang End-to-End:** Buat pengajuan transfer → Setujui (stok terkunci) → Kirim dengan kurir & resi (`IN_TRANSIT`, stok cabang asal terpotong FEFO) → Terima di cabang tujuan dengan sebagian barang rusak (`COMPLETED`, batch & ED terwarisi di cabang tujuan, barang rusak tercatat `WASTE`).
   3. **Stock Opname & Penyesuaian:** Buat sesi opname → input selisih fisik → submit (`DIFFERENCE_FOUND`) → Setujui & Posting penyesuaian → saldo stok & kartu stok terbarui.
   4. **Valuasi & Landed Cost:** Catat *Landed Cost* ongkos kirim dan verifikasi nilai aset persediaan & HPP per unit meningkat.
   5. **Nomor Seri & Garansi:** Registrasi nomor seri baru dan ubah statusnya.
-- [ ] Buat dokumentasi teknis `docs/modules/INVENTORY_SPRINT_3_2.md`, perbarui `./MEMORY.md` dan `./CONTEXT.md` (tetap <= 80 baris).
+- [x] Buat dokumentasi teknis `docs/modules/INVENTORY_SPRINT_3_2.md`, perbarui `./MEMORY.md` dan `./CONTEXT.md` (tetap <= 80 baris).

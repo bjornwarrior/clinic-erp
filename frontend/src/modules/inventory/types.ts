@@ -398,7 +398,15 @@ export interface ReservationCreatePayload {
   notes: string | null
 }
 
-export type TransferStatus = 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'IN_TRANSIT' | 'COMPLETED' | 'CANCELLED'
+export type TransferStatus =
+  | 'DRAFT'
+  | 'REQUESTED'
+  | 'APPROVED'
+  | 'IN_TRANSIT'
+  | 'PARTIALLY_RECEIVED'
+  | 'COMPLETED'
+  | 'REJECTED'
+  | 'CANCELLED'
 
 export interface TransferItem {
   id: string

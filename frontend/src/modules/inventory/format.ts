@@ -146,10 +146,12 @@ export function auditEntries(values: Record<string, unknown> | null | undefined)
 
 export const TRANSFER_STATUS_LABEL: Record<string, string> = {
   DRAFT: 'Draf',
-  PENDING_APPROVAL: 'Menunggu Persetujuan',
+  REQUESTED: 'Menunggu Persetujuan',
   APPROVED: 'Disetujui',
   IN_TRANSIT: 'Dalam Pengiriman',
+  PARTIALLY_RECEIVED: 'Diterima Sebagian',
   COMPLETED: 'Selesai',
+  REJECTED: 'Ditolak',
   CANCELLED: 'Dibatalkan',
 }
 
@@ -166,7 +168,9 @@ export function transferStatusTone(value: string): BadgeTone {
       return 'info'
     case 'APPROVED':
       return 'primary'
-    case 'PENDING_APPROVAL':
+    case 'REQUESTED':
+      return 'warning'
+    case 'PARTIALLY_RECEIVED':
       return 'warning'
     case 'CANCELLED':
       return 'danger'
@@ -254,8 +258,9 @@ export const ADJUSTMENT_TYPE_LABEL: Record<string, string> = {
 
 export const ADJUSTMENT_STATUS_LABEL: Record<string, string> = {
   DRAFT: 'Draf',
-  PENDING_APPROVAL: 'Menunggu Persetujuan',
+  APPROVED: 'Disetujui',
   POSTED: 'Diposting',
+  REJECTED: 'Ditolak',
   CANCELLED: 'Dibatalkan',
 }
 
