@@ -54,6 +54,16 @@ func ResourceDefinitions() []iam.ResourceDef {
 		},
 		{
 			Module:   "purchasing",
+			Resource: "bill",
+			Label:    "Faktur Pemasok",
+			Permissions: []iam.PermissionDef{
+				{Action: "read", Name: "Lihat Faktur Pemasok", Description: "Melihat daftar dan detail faktur pemasok beserta hasil Three-Way Matching"},
+				{Action: "create", Name: "Catat Faktur Pemasok", Description: "Mencatat faktur pemasok dan menjalankan evaluasi Three-Way Matching"},
+				{Action: "force_approve", Name: "Setujui Paksa Faktur Selisih", Description: "Menyetujui paksa faktur berstatus Selisih disertai catatan wajib"},
+			},
+		},
+		{
+			Module:   "purchasing",
 			Resource: "audit",
 			Label:    "Audit Pengadaan",
 			Permissions: []iam.PermissionDef{
@@ -427,4 +437,79 @@ func (h *Handler) PostGoodsReceipt(c echo.Context) error {
 		return h.writeServiceError(c, err, "gagal memposting penerimaan barang")
 	}
 	return response.JSON(c, http.StatusOK, "penerimaan barang berhasil diposting", nil)
+}
+
+// --- Vendor Bills & Three-Way Matching --------------------------------------
+
+func (h *Handler) ListVendorBills(c echo.Context) error {
+	var f domain.VendorBillFilter
+	if err := c.Bind(&f); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "parameter filter tidak valid", nil)
+	}
+	_, scope := h.actor(c)
+	res, err := h.service.ListVendorBills(c.Request().Context(), f, scope)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat faktur pemasok")
+	}
+	return response.JSONWithMeta(c, http.StatusOK, "daftar faktur pemasok", res.Items,
+		h.pageMeta(res.Total, res.Page, res.Limit, res.Summary))
+}
+
+func (h *Handler) GetVendorBill(c echo.Context) error {
+	res, err := h.service.GetVendorBill(c.Request().Context(), c.Param("id"))
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat faktur pemasok")
+	}
+	return response.JSON(c, http.StatusOK, "detail faktur pemasok", res)
+}
+
+func (h *Handler) BillingOptions(c echo.Context) error {
+	_, scope := h.actor(c)
+	res, err := h.service.BillingOptions(c.Request().Context(), scope)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat pesanan siap ditagih")
+	}
+	return response.JSON(c, http.StatusOK, "pesanan siap ditagih", res)
+}
+
+func (h *Handler) CreateVendorBill(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.VendorBillInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload faktur pemasok tidak valid", nil)
+	}
+	id, err := h.service.CreateVendorBill(c.Request().Context(), input, actorID)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal menyimpan faktur pemasok")
+	}
+	return response.JSON(c, http.StatusCreated, "faktur pemasok berhasil dicatat", map[string]any{"id": id})
+}
+
+func (h *Handler) RematchVendorBill(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	if err := h.service.RematchVendorBill(c.Request().Context(), c.Param("id"), actorID); err != nil {
+		return h.writeServiceError(c, err, "gagal mencocokkan ulang faktur pemasok")
+	}
+	return response.JSON(c, http.StatusOK, "faktur pemasok berhasil dicocokkan ulang", nil)
+}
+
+func (h *Handler) ForceApproveVendorBill(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.ForceApproveInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload persetujuan selisih tidak valid", nil)
+	}
+	if err := h.service.ForceApproveVendorBill(c.Request().Context(), c.Param("id"), actorID, input); err != nil {
+		return h.writeServiceError(c, err, "gagal menyetujui paksa faktur pemasok")
+	}
+	return response.JSON(c, http.StatusOK, "faktur pemasok disetujui paksa dengan catatan selisih", nil)
 }

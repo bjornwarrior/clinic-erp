@@ -64,6 +64,21 @@ const RECEIPT_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
 }
 
+const BILL_PAYMENT_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  UNPAID: { label: 'Belum Lunas', tone: 'warning' },
+  PARTIALLY_PAID: { label: 'Dibayar Sebagian', tone: 'info' },
+  PAID: { label: 'Lunas', tone: 'success' },
+  CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
+}
+
+const MATCH_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  PENDING: { label: 'Menunggu Verifikasi', tone: 'warning' },
+  MATCHED: { label: 'Sesuai (Three-Way Match)', tone: 'success' },
+  DISCREPANCY: { label: 'Selisih Ditemukan', tone: 'danger' },
+  FORCE_APPROVED: { label: 'Disetujui Paksa', tone: 'primary' },
+  REJECTED: { label: 'Ditolak', tone: 'neutral' },
+}
+
 export function requestStatusLabel(status: string): string {
   return REQUEST_STATUS[status]?.label ?? status
 }
@@ -81,6 +96,18 @@ export function receiptStatusLabel(status: string): string {
 }
 export function receiptStatusTone(status: string): BadgeTone {
   return RECEIPT_STATUS[status]?.tone ?? 'neutral'
+}
+export function billPaymentStatusLabel(status: string): string {
+  return BILL_PAYMENT_STATUS[status]?.label ?? status.replaceAll('_', ' ')
+}
+export function billPaymentStatusTone(status: string): BadgeTone {
+  return BILL_PAYMENT_STATUS[status]?.tone ?? 'neutral'
+}
+export function matchStatusLabel(status: string): string {
+  return MATCH_STATUS[status]?.label ?? status.replaceAll('_', ' ')
+}
+export function matchStatusTone(status: string): BadgeTone {
+  return MATCH_STATUS[status]?.tone ?? 'neutral'
 }
 
 export const PURPOSE_LABELS: Record<string, string> = {
@@ -126,12 +153,17 @@ export const ACTION_LABELS: Record<string, string> = {
   CANCELLED: 'Dibatalkan',
   POSTED: 'Diposting',
   CLOSED: 'Ditutup',
+  MATCHED: 'Sesuai Pencocokan',
+  REMATCHED: 'Dicocokkan Ulang',
+  DISCREPANCY: 'Selisih Ditemukan',
+  FORCE_APPROVED: 'Disetujui Paksa',
 }
 
 export const ENTITY_LABELS: Record<string, string> = {
   PURCHASE_REQUEST: 'Permintaan Pembelian',
   PURCHASE_ORDER: 'Pesanan Pembelian',
   GOODS_RECEIPT: 'Penerimaan Barang',
+  VENDOR_BILL: 'Faktur Pemasok',
   ITEM_BATCH: 'Batch Item',
 }
 
@@ -162,6 +194,19 @@ export const FIELD_LABELS: Record<string, string> = {
   batch_number: 'Nomor Batch',
   item_name: 'Nama Item',
   item_code: 'Kode Item',
+  vendor_name: 'Nama Pemasok',
+  vendor_invoice_number: 'Nomor Faktur Pemasok',
+  match_status: 'Status Pencocokan',
+  payment_status: 'Status Pembayaran',
+  due_date: 'Jatuh Tempo',
+  bill_date: 'Tanggal Faktur',
+  price_variance_amount: 'Selisih Harga',
+  quantity_variance: 'Selisih Kuantitas',
+  discrepancy_notes: 'Catatan Selisih',
+  subtotal_amount: 'Subtotal',
+  tax_amount: 'Pajak',
+  shipping_fee_amount: 'Ongkos Kirim',
+  credited_amount: 'Nilai Dikreditkan',
 }
 
 export function fieldLabel(key: string): string {

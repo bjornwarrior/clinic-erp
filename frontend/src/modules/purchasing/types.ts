@@ -402,3 +402,123 @@ export interface PurchasingAuditRow {
   new_values: Record<string, unknown> | null
   created_at: string
 }
+
+// --- Vendor Bill & Three-Way Matching ---------------------------------------
+
+export interface VendorBillItemComparison {
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  unit_price: DecimalValue
+  tax_rate: DecimalValue
+  quantity_ordered: DecimalValue
+  quantity_accepted: DecimalValue
+  quantity_billed: DecimalValue
+  purchase_order_value: DecimalValue
+  received_value: DecimalValue
+  billed_value: DecimalValue
+  expected_tax: DecimalValue
+  value_variance: DecimalValue
+}
+
+export interface VendorBillRow {
+  id: string
+  vendor_bill_number: string
+  vendor_invoice_number: string
+  purchase_order_id: string
+  purchase_order_number: string
+  vendor_id: number
+  vendor_name: string
+  buyer_company_id: number
+  company_name: string
+  destination_outlet_id: number
+  outlet_name: string
+  goods_receipt_id: string | null
+  goods_receipt_number: string | null
+  bill_date: string
+  due_date: string
+  subtotal_amount: DecimalValue
+  tax_amount: DecimalValue
+  shipping_fee_amount: DecimalValue
+  total_amount: DecimalValue
+  credited_amount: DecimalValue
+  payment_status: string
+  match_status: string
+  is_quantity_matched: boolean
+  is_price_matched: boolean
+  is_tax_matched: boolean
+  price_variance_amount: DecimalValue
+  quantity_variance: DecimalValue
+  quantity_ordered: DecimalValue
+  quantity_accepted: DecimalValue
+  discrepancy_notes: string | null
+  verified_by_user_id: string | null
+  verified_by_name: string | null
+  verified_at: string | null
+  created_by_user_id: string
+  created_by_name: string | null
+  created_at: string
+  updated_at: string
+  items?: VendorBillItemComparison[]
+}
+
+export interface VendorBillFilter {
+  search?: string
+  outlet_id?: number | ''
+  vendor_id?: number | ''
+  buyer_company_id?: number | ''
+  payment_status?: string
+  match_status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+
+export interface VendorBillPayload {
+  vendor_invoice_number: string
+  purchase_order_id: string
+  vendor_id: number | null
+  buyer_company_id: number | null
+  bill_date: string
+  due_date: string
+  subtotal_amount: number
+  tax_amount: number
+  shipping_fee_amount: number
+  total_amount: number
+}
+
+export interface VendorBillSummary {
+  total_bills: number
+  unpaid_bill_count: number
+  discrepancy_or_pending_count: number
+  overdue_or_due_soon_count: number
+  total_payable_amount: DecimalValue
+}
+
+export interface BillingOrderOption {
+  purchase_order_id: string
+  purchase_order_number: string
+  vendor_id: number
+  vendor_name: string
+  buyer_company_id: number
+  company_name: string
+  destination_outlet_id: number
+  outlet_name: string
+  status: string
+  subtotal_amount: DecimalValue
+  tax_amount: DecimalValue
+  total_amount: DecimalValue
+  quantity_ordered: DecimalValue
+  quantity_accepted: DecimalValue
+  received_value: DecimalValue
+  expected_tax: DecimalValue
+  goods_receipt_count: number
+}

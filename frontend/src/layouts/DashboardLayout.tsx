@@ -22,6 +22,7 @@ import {
   Menu,
   Moon,
   PackageCheck,
+  ReceiptText,
   ScrollText,
   Send,
   Settings2,
@@ -217,11 +218,12 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
     {
       id: 'purchasing',
       label: 'Pengadaan',
-      anyOf: ['purchasing:request:read', 'purchasing:order:read', 'purchasing:receipt:read'],
+      anyOf: ['purchasing:request:read', 'purchasing:order:read', 'purchasing:receipt:read', 'purchasing:bill:read'],
       items: [
         { to: '/purchasing/requests', label: 'Permintaan Pembelian', icon: ClipboardEdit, permission: 'purchasing:request:read' },
         { to: '/purchasing/orders', label: 'Pesanan Pembelian', icon: ShoppingCart, permission: 'purchasing:order:read' },
         { to: '/purchasing/receipts', label: 'Penerimaan Barang', icon: PackageCheck, permission: 'purchasing:receipt:read' },
+        { to: '/purchasing/bills', label: 'Faktur Pemasok', icon: ReceiptText, permission: 'purchasing:bill:read' },
       ],
     },
     {

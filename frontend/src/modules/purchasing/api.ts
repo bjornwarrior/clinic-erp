@@ -1,5 +1,6 @@
 import { apiClient, type ApiEnvelope } from '../../api/client'
 import type {
+  BillingOrderOption,
   CostAllocationResult,
   DecimalValue,
   GoodsReceiptFilter,
@@ -12,6 +13,9 @@ import type {
   PurchaseRequestPayload,
   PurchaseRequestRow,
   PurchasingOptions,
+  VendorBillFilter,
+  VendorBillPayload,
+  VendorBillRow,
 } from './types'
 
 function cleanParams(params: Record<string, unknown>): Record<string, string | number | boolean> {
@@ -140,6 +144,38 @@ export const purchasingApi = {
   },
   postReceipt: async (id: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/receipts/${id}/post`)
+    return res.data
+  },
+
+  // --- Vendor Bills & Three-Way Matching ----------------------------------
+  listBills: async (filter: VendorBillFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<VendorBillRow[]>>('/purchasing/bills', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getBill: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<VendorBillRow>>(`/purchasing/bills/${id}`)
+    return res.data.data
+  },
+  billingOptions: async (outletId?: number | null) => {
+    const res = await apiClient.get<ApiEnvelope<BillingOrderOption[]>>('/purchasing/bills/options', {
+      params: cleanParams({ outlet_id: outletId ?? '' }),
+    })
+    return res.data.data ?? []
+  },
+  createBill: async (payload: VendorBillPayload) => {
+    const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/purchasing/bills', payload)
+    return res.data.data
+  },
+  rematchBill: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/rematch`)
+    return res.data
+  },
+  forceApproveBill: async (id: string, discrepancyNotes: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/force-approve`, {
+      discrepancy_notes: discrepancyNotes,
+    })
     return res.data
   },
 }

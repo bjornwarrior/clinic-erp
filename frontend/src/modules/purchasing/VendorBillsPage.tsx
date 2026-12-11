@@ -1,0 +1,788 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileWarning,
+  Plus,
+  ReceiptText,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+} from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { extractErrorMessage } from '../../api/client'
+import { PermissionGuard } from '../../components/PermissionGuard'
+import { useAuth } from '../../contexts/auth-context'
+import { formatDateTime, formatRupiah } from '../catalog/format'
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  Field,
+  LoadingBlock,
+  PageHeader,
+  SelectInput,
+  StatCard,
+  TextArea,
+  TextInput,
+} from '../catalog/ui'
+import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { purchasingApi } from './api'
+import { Modal, Pagination } from './components'
+import {
+  billPaymentStatusLabel,
+  billPaymentStatusTone,
+  formatDateID,
+  formatQty,
+  matchStatusLabel,
+  matchStatusTone,
+  toNumber,
+} from './format'
+import type {
+  BillingOrderOption,
+  VendorBillFilter,
+  VendorBillRow,
+  VendorBillSummary,
+} from './types'
+
+const PAGE_SIZE = 20
+
+export function VendorBillsPage() {
+  const { activeOutletId } = useAuth()
+  const queryClient = useQueryClient()
+
+  const [vendorId, setVendorId] = useState<number | ''>('')
+  const [companyId, setCompanyId] = useState<number | ''>('')
+  const [paymentStatus, setPaymentStatus] = useState('')
+  const [matchStatus, setMatchStatus] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [sortBy, setSortBy] = useState('')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
+  const [formOpen, setFormOpen] = useState(false)
+  const [detail, setDetail] = useState<VendorBillRow | null>(null)
+  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(searchInput.trim())
+      setPage(1)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [searchInput])
+
+  const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
+  const options = optionsQuery.data
+
+  const filter: VendorBillFilter = {
+    search,
+    outlet_id: activeOutletId ?? '',
+    vendor_id: vendorId,
+    buyer_company_id: companyId,
+    payment_status: paymentStatus,
+    match_status: matchStatus,
+    date_from: dateFrom,
+    date_to: dateTo,
+    sort_by: sortBy || undefined,
+    sort_dir: sortDir || undefined,
+    page,
+    limit: PAGE_SIZE,
+  }
+
+  const listQuery = useQuery({ queryKey: ['purchasing-bills', filter], queryFn: () => purchasingApi.listBills(filter) })
+  const rows = listQuery.data?.data ?? []
+  const meta = listQuery.data?.meta
+  const summary = meta?.summary as unknown as VendorBillSummary | undefined
+  const totalPages = meta?.total_pages ?? 1
+  const currentPage = Math.min(page, Math.max(1, totalPages))
+
+  const notify = (tone: 'success' | 'error', text: string) => setBanner({ tone, text })
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-bills'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-bill'] })
+  }
+
+  const rematchMutation = useMutation({
+    mutationFn: (row: VendorBillRow) => purchasingApi.rematchBill(row.id),
+    onSuccess: (_res, row) => {
+      notify('success', `Faktur ${row.vendor_bill_number} berhasil dicocokkan ulang.`)
+      invalidate()
+    },
+    onError: (err) => notify('error', extractErrorMessage(err, 'Gagal mencocokkan ulang faktur')),
+  })
+
+  const changeSort = (column: string) => {
+    const next = nextSortState(sortBy, sortDir, column)
+    setSortBy(next.sortBy)
+    setSortDir(next.sortDir)
+    setPage(1)
+  }
+
+  const resetFilter = () => {
+    setVendorId('')
+    setCompanyId('')
+    setPaymentStatus('')
+    setMatchStatus('')
+    setDateFrom('')
+    setDateTo('')
+    setSearchInput('')
+    setSearch('')
+    setSortBy('')
+    setSortDir('')
+    setPage(1)
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Pengadaan"
+        title="Faktur Pemasok"
+        description="Catat tagihan vendor dan validasi otomatis terhadap pesanan serta penerimaan barang melalui Three-Way Matching sebelum pembayaran."
+        actions={
+          <PermissionGuard permission="purchasing:bill:create">
+            <Button variant="primary" onClick={() => setFormOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Catat Faktur
+            </Button>
+          </PermissionGuard>
+        }
+      />
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Faktur Belum Lunas"
+          value={formatQty(summary?.unpaid_bill_count ?? 0)}
+          subtext="Belum lunas / sebagian"
+          tone="warning"
+        />
+        <StatCard
+          label="Selisih / Menunggu Verifikasi"
+          value={formatQty(summary?.discrepancy_or_pending_count ?? 0)}
+          subtext="Perlu ditinjau Finance"
+          tone="danger"
+        />
+        <StatCard
+          label="Jatuh Tempo ≤ 7 Hari"
+          value={formatQty(summary?.overdue_or_due_soon_count ?? 0)}
+          subtext="Termasuk yang lewat jatuh tempo"
+          tone="info"
+        />
+        <StatCard
+          label="Total Nilai Utang Aktif"
+          value={formatRupiah(toNumber(summary?.total_payable_amount))}
+          subtext="Sesuai filter aktif"
+          tone="neutral"
+        />
+      </div>
+
+      {banner && (
+        <Alert tone={banner.tone} onClose={() => setBanner(null)}>
+          {banner.text}
+        </Alert>
+      )}
+
+      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-3">
+            <Field label="Pemasok">
+              <SelectInput
+                aria-label="Filter pemasok faktur"
+                value={vendorId}
+                onChange={(event) => {
+                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua pemasok</option>
+                {(options?.vendors ?? []).map((vendor) => (
+                  <option key={vendor.id} value={vendor.id}>
+                    {vendor.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="PT Pembayar">
+              <SelectInput
+                aria-label="Filter PT pembayar faktur"
+                value={companyId}
+                onChange={(event) => {
+                  setCompanyId(event.target.value === '' ? '' : Number(event.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua PT</option>
+                {(options?.companies ?? []).map((company) => (
+                  <option key={company.id} value={company.id}>
+                    {company.name}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Status Bayar">
+              <SelectInput
+                aria-label="Filter status pembayaran faktur"
+                value={paymentStatus}
+                onChange={(event) => {
+                  setPaymentStatus(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua status bayar</option>
+                {['UNPAID', 'PARTIALLY_PAID', 'PAID', 'CANCELLED'].map((value) => (
+                  <option key={value} value={value}>
+                    {billPaymentStatusLabel(value)}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Status Pencocokan">
+              <SelectInput
+                aria-label="Filter status pencocokan faktur"
+                value={matchStatus}
+                onChange={(event) => {
+                  setMatchStatus(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua status match</option>
+                {['MATCHED', 'DISCREPANCY', 'FORCE_APPROVED', 'PENDING'].map((value) => (
+                  <option key={value} value={value}>
+                    {matchStatusLabel(value)}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Dari Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter faktur dari tanggal"
+                value={dateFrom}
+                onChange={(event) => {
+                  setDateFrom(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Sampai Tanggal">
+              <TextInput
+                type="date"
+                aria-label="Filter faktur sampai tanggal"
+                value={dateTo}
+                onChange={(event) => {
+                  setDateTo(event.target.value)
+                  setPage(1)
+                }}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-5">
+            <Field label="Cari">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <TextInput
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                  placeholder="Nomor faktur / faktur vendor / PO..."
+                  className="pl-10"
+                  aria-label="Cari faktur pemasok"
+                />
+              </div>
+            </Field>
+          </div>
+          <div className="flex justify-end md:col-span-2 lg:col-span-7">
+            <Button variant="ghost" onClick={resetFilter}>
+              Reset Filter
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {listQuery.isError && <Alert tone="error">{extractErrorMessage(listQuery.error, 'Gagal memuat faktur pemasok')}</Alert>}
+
+      {listQuery.isLoading ? (
+        <LoadingBlock label="Memuat faktur pemasok..." />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={ReceiptText}
+          title="Belum ada faktur pemasok"
+          description="Catat faktur dari pesanan pembelian yang sudah diterima untuk memulai Three-Way Matching."
+          action={
+            <PermissionGuard permission="purchasing:bill:create">
+              <Button variant="primary" onClick={() => setFormOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                Catat Faktur
+              </Button>
+            </PermissionGuard>
+          }
+        />
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <SortableHeader column="vendor_bill_number" label="Nomor Faktur" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="vendor_name" label="Pemasok" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="bill_date" label="Tanggal Faktur" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="due_date" label="Jatuh Tempo" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="total_amount" label="Total Tagihan" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="payment_status" label="Status Bayar" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="match_status" label="Three-Way Match" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <th className="px-3 py-3 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
+                    <td className="px-3 py-3">
+                      <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.vendor_bill_number}</p>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{row.vendor_invoice_number}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">{row.purchase_order_number}</p>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
+                      {row.vendor_name}
+                      <span className="mt-0.5 block text-[10px]">{row.outlet_name}</span>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateID(row.bill_date)}</td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateID(row.due_date)}</td>
+                    <td className="px-3 py-3 text-right text-xs font-semibold">
+                      {formatRupiah(toNumber(row.total_amount))}
+                      {toNumber(row.credited_amount) > 0 && (
+                        <span className="mt-0.5 block text-[10px] font-normal text-[var(--text-secondary)]">
+                          Dikreditkan {formatRupiah(toNumber(row.credited_amount))}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-3">
+                      <Badge tone={billPaymentStatusTone(row.payment_status)}>{billPaymentStatusLabel(row.payment_status)}</Badge>
+                    </td>
+                    <td className="px-3 py-3">
+                      <Badge tone={matchStatusTone(row.match_status)}>{matchStatusLabel(row.match_status)}</Badge>
+                      {toNumber(row.quantity_variance) !== 0 && (
+                        <span className="mt-1 block text-[10px] font-semibold text-rose-500">
+                          Selisih qty {formatQty(row.quantity_variance)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Button variant="secondary" onClick={() => setDetail(row)}>
+                          Detail
+                        </Button>
+                        {row.match_status === 'DISCREPANCY' && (
+                          <PermissionGuard permission="purchasing:bill:create">
+                            <Button variant="primary" disabled={rematchMutation.isPending} onClick={() => rematchMutation.mutate(row)}>
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Cocokkan Ulang
+                            </Button>
+                          </PermissionGuard>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pagination page={currentPage} totalPages={totalPages} totalItems={meta?.total_items ?? rows.length} onChange={setPage} />
+        </div>
+      )}
+
+      {formOpen && (
+        <BillFormModal
+          outletId={activeOutletId}
+          onClose={() => setFormOpen(false)}
+          onSaved={(text) => {
+            setFormOpen(false)
+            notify('success', text)
+            invalidate()
+          }}
+        />
+      )}
+
+      {detail && <BillDetailModal bill={detail} onClose={() => setDetail(null)} onChanged={notify} />}
+    </div>
+  )
+}
+
+function Info({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2">
+      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">{label}</p>
+      <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{value}</p>
+    </div>
+  )
+}
+
+function MatchFlag({ label, matched }: { label: string; matched: boolean }) {
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
+        matched
+          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+          : 'border-rose-200 bg-rose-50 text-rose-700'
+      }`}
+    >
+      {matched ? <CheckCircle2 className="h-4 w-4" /> : <FileWarning className="h-4 w-4" />}
+      {label}
+    </div>
+  )
+}
+
+function BillDetailModal({
+  bill,
+  onClose,
+  onChanged,
+}: {
+  bill: VendorBillRow
+  onClose: () => void
+  onChanged: (tone: 'success' | 'error', text: string) => void
+}) {
+  const queryClient = useQueryClient()
+  const detailQuery = useQuery({ queryKey: ['purchasing-bill', bill.id], queryFn: () => purchasingApi.getBill(bill.id) })
+  const data = detailQuery.data ?? bill
+  const [notes, setNotes] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const refreshDetail = () => {
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-bills'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-bill', bill.id] })
+  }
+
+  const rematchMutation = useMutation({
+    mutationFn: () => purchasingApi.rematchBill(bill.id),
+    onSuccess: () => {
+      onChanged('success', `Faktur ${data.vendor_bill_number} berhasil dicocokkan ulang.`)
+      refreshDetail()
+    },
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal mencocokkan ulang faktur')),
+  })
+
+  const forceMutation = useMutation({
+    mutationFn: () => purchasingApi.forceApproveBill(bill.id, notes.trim()),
+    onSuccess: () => {
+      onChanged('success', `Selisih faktur ${data.vendor_bill_number} disetujui dengan catatan.`)
+      refreshDetail()
+      onClose()
+    },
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal menyetujui selisih faktur')),
+  })
+
+  return (
+    <Modal
+      title={data.vendor_bill_number}
+      description={`Faktur vendor ${data.vendor_invoice_number} · PO ${data.purchase_order_number} · ${data.vendor_name}`}
+      onClose={onClose}
+      width="max-w-6xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Tutup
+          </Button>
+          {data.match_status === 'DISCREPANCY' && (
+            <PermissionGuard permission="purchasing:bill:create">
+              <Button variant="secondary" disabled={rematchMutation.isPending} onClick={() => rematchMutation.mutate()}>
+                <RotateCcw className="h-4 w-4" />
+                Cocokkan Ulang
+              </Button>
+            </PermissionGuard>
+          )}
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {error && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Info label="Status Bayar" value={billPaymentStatusLabel(data.payment_status)} />
+          <Info label="Status Pencocokan" value={matchStatusLabel(data.match_status)} />
+          <Info label="PT Pembayar" value={data.company_name} />
+          <Info label="Cabang Tujuan" value={data.outlet_name} />
+          <Info label="Tanggal Faktur" value={formatDateID(data.bill_date)} />
+          <Info label="Jatuh Tempo" value={formatDateID(data.due_date)} />
+          <Info label="Penerimaan Acuan" value={data.goods_receipt_number ?? 'Belum ada GRN terposting'} />
+          <Info label="Dibuat Oleh" value={data.created_by_name ?? '-'} />
+          <Info label="Subtotal" value={formatRupiah(toNumber(data.subtotal_amount))} />
+          <Info label="Pajak" value={formatRupiah(toNumber(data.tax_amount))} />
+          <Info label="Ongkos Kirim" value={formatRupiah(toNumber(data.shipping_fee_amount))} />
+          <Info label="Total Faktur" value={formatRupiah(toNumber(data.total_amount))} />
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-3">
+          <MatchFlag label={data.is_quantity_matched ? 'Kuantitas Sesuai' : 'Kuantitas Selisih'} matched={data.is_quantity_matched} />
+          <MatchFlag label={data.is_price_matched ? 'Harga Sesuai' : 'Harga Selisih'} matched={data.is_price_matched} />
+          <MatchFlag label={data.is_tax_matched ? 'Pajak Sesuai' : 'Pajak Selisih'} matched={data.is_tax_matched} />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Info
+            label="Selisih Harga"
+            value={`${toNumber(data.price_variance_amount) > 0 ? '+' : ''}${formatRupiah(toNumber(data.price_variance_amount))}`}
+          />
+          <Info label="Selisih Kuantitas" value={formatQty(data.quantity_variance)} />
+        </div>
+
+        {data.discrepancy_notes && (
+          <Alert tone={data.match_status === 'FORCE_APPROVED' ? 'warning' : 'info'}>
+            <span className="font-semibold">Catatan selisih: </span>
+            {data.discrepancy_notes}
+            {data.verified_by_name && (
+              <span className="mt-1 block text-[11px]">
+                Disetujui oleh {data.verified_by_name} pada {formatDateTime(data.verified_at)}
+              </span>
+            )}
+          </Alert>
+        )}
+
+        {detailQuery.isLoading ? (
+          <LoadingBlock label="Memuat perbandingan PO, GRN, dan faktur..." />
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
+            <table className="w-full min-w-[980px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <th className="px-3 py-2.5">Item</th>
+                  <th className="px-3 py-2.5 text-right">Pesanan PO</th>
+                  <th className="px-3 py-2.5 text-right">Penerimaan GRN</th>
+                  <th className="px-3 py-2.5 text-right">Faktur Vendor</th>
+                  <th className="px-3 py-2.5 text-right">Selisih</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(data.items ?? []).map((item) => (
+                  <tr key={`${item.item_type}-${item.item_code}`} className="border-b border-[var(--border-card)] last:border-b-0">
+                    <td className="px-3 py-2.5">
+                      <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code} · {item.unit_name}</p>
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      <p>{formatQty(item.quantity_ordered)} × {formatRupiah(toNumber(item.unit_price))}</p>
+                      <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.purchase_order_value))}</p>
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      <p>{formatQty(item.quantity_accepted)} {item.unit_name}</p>
+                      <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.received_value))}</p>
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      <p>{formatQty(item.quantity_billed)} {item.unit_name}</p>
+                      <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.billed_value))}</p>
+                    </td>
+                    <td className={`px-3 py-2.5 text-right text-xs font-semibold ${toNumber(item.value_variance) === 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {toNumber(item.value_variance) > 0 ? '+' : ''}
+                      {formatRupiah(toNumber(item.value_variance))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {data.match_status === 'DISCREPANCY' && (
+          <PermissionGuard permission="purchasing:bill:force_approve">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-600" />
+                <div className="flex-1 space-y-2">
+                  <p className="text-xs font-bold text-amber-800">Setujui Selisih (Force Approve)</p>
+                  <p className="text-[11px] text-amber-700">
+                    Persetujuan paksa hanya untuk selisih yang telah diverifikasi Finance. Catatan alasan wajib diisi dan akan tersimpan pada jejak audit.
+                  </p>
+                  <TextArea
+                    rows={3}
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
+                    placeholder="Contoh: selisih harga disetujui karena kenaikan kurs vendor dan telah dikonfirmasi manajer keuangan."
+                    aria-label="Catatan selisih persetujuan paksa"
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      variant="primary"
+                      disabled={forceMutation.isPending || !notes.trim()}
+                      onClick={() => {
+                        setError(null)
+                        forceMutation.mutate()
+                      }}
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                      Setujui Selisih
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </PermissionGuard>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+function BillFormModal({
+  outletId,
+  onClose,
+  onSaved,
+}: {
+  outletId: number | null
+  onClose: () => void
+  onSaved: (message: string) => void
+}) {
+  const [orderId, setOrderId] = useState('')
+  const [invoiceNumber, setInvoiceNumber] = useState('')
+  const [billDate, setBillDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [dueDate, setDueDate] = useState(() => {
+    const date = new Date()
+    date.setDate(date.getDate() + 30)
+    return date.toISOString().slice(0, 10)
+  })
+  const [subtotal, setSubtotal] = useState('0')
+  const [tax, setTax] = useState('0')
+  const [shipping, setShipping] = useState('0')
+  const [error, setError] = useState<string | null>(null)
+
+  const ordersQuery = useQuery({
+    queryKey: ['purchasing-billing-options', outletId],
+    queryFn: () => purchasingApi.billingOptions(outletId),
+  })
+  const orders = ordersQuery.data ?? []
+  const selected: BillingOrderOption | undefined = orders.find((order) => order.purchase_order_id === orderId)
+
+  const total = useMemo(
+    () => (Number(subtotal || 0) + Number(tax || 0) + Number(shipping || 0)).toFixed(4),
+    [subtotal, tax, shipping],
+  )
+
+  const selectOrder = (id: string) => {
+    setOrderId(id)
+    const order = orders.find((item) => item.purchase_order_id === id)
+    if (!order) return
+    setSubtotal(String(toNumber(order.received_value)))
+    setTax(String(toNumber(order.expected_tax)))
+    setShipping('0')
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      purchasingApi.createBill({
+        vendor_invoice_number: invoiceNumber.trim(),
+        purchase_order_id: orderId,
+        vendor_id: selected?.vendor_id ?? null,
+        buyer_company_id: selected?.buyer_company_id ?? null,
+        bill_date: billDate,
+        due_date: dueDate,
+        subtotal_amount: Number(subtotal || 0),
+        tax_amount: Number(tax || 0),
+        shipping_fee_amount: Number(shipping || 0),
+        total_amount: Number(total),
+      }),
+    onSuccess: () => onSaved('Faktur pemasok berhasil dicatat dan Three-Way Matching telah dijalankan.'),
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal menyimpan faktur pemasok')),
+  })
+
+  const submit = () => {
+    setError(null)
+    if (!orderId) return setError('Pilih pesanan pembelian terlebih dahulu.')
+    if (!invoiceNumber.trim()) return setError('Nomor faktur asli pemasok wajib diisi.')
+    if (!billDate || !dueDate) return setError('Tanggal faktur dan jatuh tempo wajib diisi.')
+    if (dueDate < billDate) return setError('Jatuh tempo tidak boleh lebih awal dari tanggal faktur.')
+    saveMutation.mutate()
+  }
+
+  return (
+    <Modal
+      title="Catat Faktur Pemasok"
+      description="Nilai tagihan ditarik otomatis dari barang yang telah diterima. Anda tetap dapat menyesuaikannya sebelum menyimpan."
+      onClose={onClose}
+      width="max-w-4xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Batal
+          </Button>
+          <Button variant="primary" disabled={saveMutation.isPending} onClick={submit}>
+            Simpan & Jalankan Three-Way Matching
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {error && <Alert tone="error">{error}</Alert>}
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Pesanan Pembelian" required>
+            <SelectInput value={orderId} onChange={(event) => selectOrder(event.target.value)} aria-label="Pilih pesanan pembelian">
+              <option value="">Pilih PO yang dapat ditagih</option>
+              {orders.map((order) => (
+                <option key={order.purchase_order_id} value={order.purchase_order_id}>
+                  {order.purchase_order_number} · {order.vendor_name}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+          <Field label="Nomor Faktur Pemasok" required>
+            <TextInput
+              value={invoiceNumber}
+              onChange={(event) => setInvoiceNumber(event.target.value)}
+              placeholder="Nomor faktur asli dari vendor"
+              aria-label="Nomor faktur asli pemasok"
+            />
+          </Field>
+          <Field label="Tanggal Faktur" required>
+            <TextInput type="date" value={billDate} onChange={(event) => setBillDate(event.target.value)} aria-label="Tanggal faktur" />
+          </Field>
+          <Field label="Jatuh Tempo" required>
+            <TextInput type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} aria-label="Tanggal jatuh tempo" />
+          </Field>
+        </div>
+
+        {selected && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Info label="Pemasok" value={selected.vendor_name} />
+            <Info label="PT Pembayar" value={selected.company_name} />
+            <Info label="Cabang" value={selected.outlet_name} />
+            <Info label="GRN Terposting" value={`${selected.goods_receipt_count} dokumen`} />
+            <Info label="Kuantitas Diterima" value={formatQty(selected.quantity_accepted)} />
+            <Info label="Nilai Barang Diterima" value={formatRupiah(toNumber(selected.received_value))} />
+            <Info label="Estimasi Pajak" value={formatRupiah(toNumber(selected.expected_tax))} />
+            <Info label="Total PO" value={formatRupiah(toNumber(selected.total_amount))} />
+          </div>
+        )}
+
+        <div className="grid gap-3 md:grid-cols-3">
+          <Field label="Subtotal Faktur">
+            <TextInput type="number" min="0" step="any" value={subtotal} onChange={(event) => setSubtotal(event.target.value)} aria-label="Subtotal faktur" />
+          </Field>
+          <Field label="Pajak">
+            <TextInput type="number" min="0" step="any" value={tax} onChange={(event) => setTax(event.target.value)} aria-label="Pajak faktur" />
+          </Field>
+          <Field label="Ongkos Kirim">
+            <TextInput type="number" min="0" step="any" value={shipping} onChange={(event) => setShipping(event.target.value)} aria-label="Ongkos kirim faktur" />
+          </Field>
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3">
+          <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Total Faktur</span>
+          <span className="text-lg font-bold text-[var(--text-primary)]">{formatRupiah(Number(total))}</span>
+        </div>
+
+        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3 text-[11px] text-[var(--text-secondary)]">
+          Varian harga dihitung dari subtotal faktur dikurangi nilai barang yang lolos QC. Kuantitas dibandingkan dengan seluruh kuantitas pesanan dan penerimaan yang telah diposting.
+        </div>
+      </div>
+    </Modal>
+  )
+}

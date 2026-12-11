@@ -421,3 +421,188 @@ func TestCostAllocationMethodsPrecise(t *testing.T) {
 		t.Fatal("BY_VOLUME dengan volume 0 harus ditolak")
 	}
 }
+
+func (h *purchasingHarness) createPostedReceipt(t *testing.T, orderID string, acceptedQuantity decimal.Decimal, unitID int, batchNumber string) string {
+	t.Helper()
+	ctx := context.Background()
+	order, err := h.svc.GetPurchaseOrder(ctx, orderID)
+	if err != nil {
+		t.Fatalf("ambil PO: %v", err)
+	}
+	productID := h.fix.ProductID
+	input := domain.GoodsReceiptInput{
+		PurchaseOrderID:      orderID,
+		ReceiverCompanyID:    order.BuyerCompanyID,
+		DestinationOutletID:  order.DestinationOutletID,
+		ShippingCost:         decimal.Zero,
+		ShippingCostPaidBy:   "BUYER",
+		CostAllocationMethod: "BY_QUANTITY",
+		Items: []domain.GoodsReceiptItemInput{{
+			PurchaseOrderItemID: order.Items[0].ID,
+			ItemType:            "PRODUCT",
+			ProductID:           &productID,
+			UnitID:              unitID,
+			QuantityReceived:    acceptedQuantity,
+			QuantityAccepted:    acceptedQuantity,
+			QuantityRejected:    decimal.Zero,
+			BatchNumber:         &batchNumber,
+		}},
+	}
+	receiptID, err := h.svc.CreateGoodsReceipt(ctx, input, h.fix.UserID, nil)
+	if err != nil {
+		t.Fatalf("buat GRN: %v", err)
+	}
+	if err := h.svc.PostGoodsReceipt(ctx, receiptID, h.fix.UserID); err != nil {
+		t.Fatalf("posting GRN: %v", err)
+	}
+	return receiptID
+}
+
+func (h *purchasingHarness) cleanupBill(t *testing.T, billID string) {
+	t.Helper()
+	ctx := context.Background()
+	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, billID)
+	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.vendor_bills WHERE id = $1::uuid`, billID)
+}
+
+func TestThreeWayMatchingMatched(t *testing.T) {
+	h := newPurchasingHarness(t)
+	ctx := context.Background()
+	quantity := decimal.NewFromInt(4)
+	unitPrice := decimal.NewFromInt(100000)
+	batchNumber := "TST-MATCH-" + h.stamp
+
+	requestID, requestItemID := h.createApprovedPurchaseRequest(t, quantity, h.fix.BaseUnitID)
+	var orderID, receiptID, billID string
+	t.Cleanup(func() {
+		h.cleanupBill(t, billID)
+		h.cleanup(t, requestID, orderID, receiptID, batchNumber)
+	})
+	orderID = h.createApprovedPurchaseOrder(t, requestID, requestItemID, quantity, h.fix.BaseUnitID, unitPrice)
+	receiptID = h.createPostedReceipt(t, orderID, quantity, h.fix.BaseUnitID, batchNumber)
+
+	billID, err := h.svc.CreateVendorBill(ctx, domain.VendorBillInput{
+		VendorInvoiceNumber: "INV-MATCHED-" + h.stamp,
+		PurchaseOrderID:     orderID,
+		BillDate:            time.Now().Format("2006-01-02"),
+		DueDate:             time.Now().AddDate(0, 0, 14).Format("2006-01-02"),
+		SubtotalAmount:      quantity.Mul(unitPrice),
+		TaxAmount:           decimal.Zero,
+		ShippingFeeAmount:   decimal.Zero,
+	}, h.fix.UserID)
+	if err != nil {
+		t.Fatalf("catat faktur: %v", err)
+	}
+
+	bill, err := h.svc.GetVendorBill(ctx, billID)
+	if err != nil {
+		t.Fatalf("ambil faktur: %v", err)
+	}
+	if bill.MatchStatus != "MATCHED" {
+		t.Fatalf("status pencocokan harus MATCHED, dapat %s", bill.MatchStatus)
+	}
+	if !bill.IsQuantityMatched || !bill.IsPriceMatched || !bill.IsTaxMatched {
+		t.Fatalf("ketiga parameter harus cocok, dapat qty=%v price=%v tax=%v",
+			bill.IsQuantityMatched, bill.IsPriceMatched, bill.IsTaxMatched)
+	}
+	if !bill.QuantityVariance.IsZero() || !bill.PriceVarianceAmount.IsZero() {
+		t.Fatalf("selisih harus nol, dapat qty=%s price=%s", bill.QuantityVariance, bill.PriceVarianceAmount)
+	}
+	if len(bill.Items) != 1 || !bill.Items[0].ReceivedValue.Equal(decimal.NewFromInt(400000)) {
+		t.Fatalf("nilai diterima per item harus 400000, dapat %+v", bill.Items)
+	}
+	if bill.GoodsReceiptID == nil || *bill.GoodsReceiptID != receiptID {
+		t.Fatalf("faktur harus merujuk GRN terakhir %s", receiptID)
+	}
+}
+
+func TestThreeWayMatchingDiscrepancyRematchForceApprove(t *testing.T) {
+	h := newPurchasingHarness(t)
+	ctx := context.Background()
+	quantity := decimal.NewFromInt(5)
+	accepted := decimal.NewFromInt(3)
+	unitPrice := decimal.NewFromInt(100000)
+	batchNumber := "TST-DISC-" + h.stamp
+
+	requestID, requestItemID := h.createApprovedPurchaseRequest(t, quantity, h.fix.BaseUnitID)
+	var orderID, receiptID, billID string
+	t.Cleanup(func() {
+		h.cleanupBill(t, billID)
+		h.cleanup(t, requestID, orderID, receiptID, batchNumber)
+	})
+	orderID = h.createApprovedPurchaseOrder(t, requestID, requestItemID, quantity, h.fix.BaseUnitID, unitPrice)
+	receiptID = h.createPostedReceipt(t, orderID, accepted, h.fix.BaseUnitID, batchNumber)
+
+	billID, err := h.svc.CreateVendorBill(ctx, domain.VendorBillInput{
+		VendorInvoiceNumber: "INV-DISC-" + h.stamp,
+		PurchaseOrderID:     orderID,
+		BillDate:            time.Now().Format("2006-01-02"),
+		DueDate:             time.Now().AddDate(0, 0, 14).Format("2006-01-02"),
+		SubtotalAmount:      accepted.Mul(unitPrice),
+	}, h.fix.UserID)
+	if err != nil {
+		t.Fatalf("catat faktur: %v", err)
+	}
+
+	bill, err := h.svc.GetVendorBill(ctx, billID)
+	if err != nil {
+		t.Fatalf("ambil faktur: %v", err)
+	}
+	if bill.MatchStatus != "DISCREPANCY" {
+		t.Fatalf("status pencocokan harus DISCREPANCY, dapat %s", bill.MatchStatus)
+	}
+	if bill.IsQuantityMatched {
+		t.Fatal("kuantitas seharusnya tidak cocok karena baru 3 dari 5 diterima")
+	}
+	if !bill.QuantityVariance.Equal(decimal.NewFromInt(2)) {
+		t.Fatalf("selisih kuantitas harus 2, dapat %s", bill.QuantityVariance)
+	}
+	if !bill.IsPriceMatched {
+		t.Fatalf("harga barang diterima seharusnya cocok, selisih %s", bill.PriceVarianceAmount)
+	}
+
+	if err := h.svc.RematchVendorBill(ctx, billID, h.fix.UserID); err != nil {
+		t.Fatalf("cocokkan ulang: %v", err)
+	}
+	bill, err = h.svc.GetVendorBill(ctx, billID)
+	if err != nil {
+		t.Fatalf("ambil faktur setelah rematch: %v", err)
+	}
+	if bill.MatchStatus != "DISCREPANCY" {
+		t.Fatalf("rematch tanpa GRN susulan harus tetap DISCREPANCY, dapat %s", bill.MatchStatus)
+	}
+
+	if err := h.svc.ForceApproveVendorBill(ctx, billID, h.fix.UserID, domain.ForceApproveInput{}); err == nil {
+		t.Fatal("persetujuan paksa tanpa catatan selisih harus ditolak")
+	}
+	notes := "Selisih kuantitas disetujui karena sisa barang tidak akan dikirim vendor."
+	if err := h.svc.ForceApproveVendorBill(ctx, billID, h.fix.UserID, domain.ForceApproveInput{DiscrepancyNotes: notes}); err != nil {
+		t.Fatalf("setujui paksa: %v", err)
+	}
+	bill, err = h.svc.GetVendorBill(ctx, billID)
+	if err != nil {
+		t.Fatalf("ambil faktur setelah force approve: %v", err)
+	}
+	if bill.MatchStatus != "FORCE_APPROVED" {
+		t.Fatalf("status harus FORCE_APPROVED, dapat %s", bill.MatchStatus)
+	}
+	if bill.DiscrepancyNotes == nil || *bill.DiscrepancyNotes != notes {
+		t.Fatalf("catatan selisih harus tersimpan, dapat %v", bill.DiscrepancyNotes)
+	}
+	if bill.VerifiedByUserID == nil || *bill.VerifiedByUserID != h.fix.UserID || bill.VerifiedAt == nil {
+		t.Fatal("verifikator dan waktu persetujuan harus tercatat")
+	}
+	if err := h.svc.RematchVendorBill(ctx, billID, h.fix.UserID); err == nil {
+		t.Fatal("rematch pada faktur FORCE_APPROVED harus ditolak")
+	}
+
+	var auditCount int
+	if err := h.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM purchasing.purchasing_audit_logs
+		WHERE entity_type = 'VENDOR_BILL' AND entity_id = $1::uuid
+		  AND action IN ('CREATED', 'REMATCHED', 'FORCE_APPROVED')`, billID).Scan(&auditCount); err != nil {
+		t.Fatalf("hitung audit faktur: %v", err)
+	}
+	if auditCount != 3 {
+		t.Fatalf("harus ada 3 audit faktur (CREATED, REMATCHED, FORCE_APPROVED), dapat %d", auditCount)
+	}
+}

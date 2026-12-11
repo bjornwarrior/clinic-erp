@@ -696,7 +696,69 @@ SELECT 'f1100000-0000-4000-8000-000000000202', 'PRODUCT',
                            AND product_id = (SELECT id FROM master.products WHERE sku = 'PRD-SUN-SPF50')));
 
 -- -----------------------------------------------------------------------------
--- 10. AUDIT TRAIL (CREATED / SUBMITTED / APPROVED / REJECTED / POSTED)
+-- 10. FAKTUR PEMASOK (VENDOR BILL) & THREE-WAY MATCHING
+-- -----------------------------------------------------------------------------
+INSERT INTO purchasing.vendor_bills
+    (id, vendor_bill_number, vendor_invoice_number, purchase_order_id, vendor_id, buyer_company_id,
+     bill_date, due_date, subtotal_amount, tax_amount, shipping_fee_amount, total_amount, credited_amount,
+     payment_status, created_by_user_id, created_at, updated_at)
+VALUES
+    ('f1000000-0000-4000-8000-000000000001', 'BILL-202612-0001', 'INV-MDK-202612-001',
+     (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number = 'PO-202612-0005'),
+     (SELECT id FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+     (SELECT id FROM master.companies WHERE code = 'GLORY'),
+     '2026-12-11', '2026-12-25', 3696000, 0, 0, 3696000, 0, 'UNPAID',
+     (SELECT id FROM iam.users WHERE username = 'superadmin'),
+     '2026-12-11 13:30:00+07', '2026-12-11 13:30:00+07'),
+
+    ('f1000000-0000-4000-8000-000000000002', 'BILL-202612-0002', 'INV-AES-202612-014',
+     (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number = 'PO-202612-0004'),
+     (SELECT id FROM master.vendors WHERE vendor_code = 'VND-AESTHETIC'),
+     (SELECT id FROM master.companies WHERE code = 'GLORY'),
+     '2026-12-11', '2026-12-15', 425000, 0, 0, 425000, 0, 'PARTIALLY_PAID',
+     (SELECT id FROM iam.users WHERE username = 'superadmin'),
+     '2026-12-11 14:00:00+07', '2026-12-11 14:00:00+07'),
+
+    ('f1000000-0000-4000-8000-000000000003', 'BILL-202612-0003', 'INV-MDK-202612-007',
+     (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number = 'PO-202612-0003'),
+     (SELECT id FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+     (SELECT id FROM master.companies WHERE code = 'GLORY'),
+     '2026-12-11', '2026-12-18', 8975000, 0, 0, 8975000, 0, 'UNPAID',
+     (SELECT id FROM iam.users WHERE username = 'superadmin'),
+     '2026-12-11 15:10:00+07', '2026-12-11 15:10:00+07')
+ON CONFLICT (vendor_bill_number) DO NOTHING;
+
+INSERT INTO purchasing.three_way_matches
+    (id, vendor_bill_id, purchase_order_id, goods_receipt_id,
+     is_quantity_matched, is_price_matched, is_tax_matched, match_status,
+     price_variance_amount, quantity_variance, discrepancy_notes,
+     verified_by_user_id, verified_at, created_at)
+VALUES
+    ('f1100000-0000-4000-8000-000000000001',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0001'),
+     (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number = 'PO-202612-0005'),
+     (SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = 'GRN-202612-0002'),
+     true, true, true, 'MATCHED', 0, 0, NULL, NULL, NULL, '2026-12-11 13:30:00+07'),
+
+    ('f1100000-0000-4000-8000-000000000002',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0002'),
+     (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number = 'PO-202612-0004'),
+     (SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = 'GRN-202612-0001'),
+     false, true, true, 'DISCREPANCY', 0, 10,
+     'Menunggu penerimaan 10 ML Natrium Klorida dari PO-202612-0004.',
+     NULL, NULL, '2026-12-11 14:00:00+07'),
+
+    ('f1100000-0000-4000-8000-000000000003',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0003'),
+     (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number = 'PO-202612-0003'),
+     NULL,
+     false, false, false, 'DISCREPANCY', 8975000, 85,
+     'GRN-202612-0003 masih berstatus draf sehingga barang belum masuk stok dan faktur belum dapat dicocokkan.',
+     NULL, NULL, '2026-12-11 15:10:00+07')
+ON CONFLICT (vendor_bill_id) DO NOTHING;
+
+-- -----------------------------------------------------------------------------
+-- 11. AUDIT TRAIL (CREATED / SUBMITTED / APPROVED / REJECTED / POSTED)
 -- Insert bersifat anti-join: baris yang sudah ada (termasuk aksi live pengguna)
 -- tidak pernah dihapus/diduplikasi saat seeder dijalankan ulang.
 -- -----------------------------------------------------------------------------
@@ -935,7 +997,67 @@ SELECT v.entity_type, v.entity_id, v.action,
      'CREATED', 'inventory.manager',
      (SELECT id FROM master.outlets WHERE code = 'OUT-BKS-01'), NULL,
      jsonb_build_object('document_number', 'GRN-202612-0003', 'status', 'DRAFT'),
-     '2026-12-11 11:00:00+07'::timestamptz)
+     '2026-12-11 11:00:00+07'::timestamptz),
+
+    -- Vendor Bill & Three-Way Matching lifecycle
+    ('VENDOR_BILL',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0001'),
+     'CREATED', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-02'), NULL,
+     jsonb_build_object('document_number', 'BILL-202612-0001',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+                        'purchase_order_number', 'PO-202612-0005',
+                        'match_status', 'MATCHED', 'total_amount', 3696000),
+     '2026-12-11 13:30:00+07'::timestamptz),
+    ('VENDOR_BILL',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0001'),
+     'MATCHED', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-02'), NULL,
+     jsonb_build_object('document_number', 'BILL-202612-0001',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+                        'purchase_order_number', 'PO-202612-0005',
+                        'match_status', 'MATCHED', 'price_variance_amount', 0, 'quantity_variance', 0),
+     '2026-12-11 13:30:00+07'::timestamptz),
+
+    ('VENDOR_BILL',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0002'),
+     'CREATED', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), NULL,
+     jsonb_build_object('document_number', 'BILL-202612-0002',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-AESTHETIC'),
+                        'purchase_order_number', 'PO-202612-0004',
+                        'match_status', 'DISCREPANCY', 'total_amount', 425000),
+     '2026-12-11 14:00:00+07'::timestamptz),
+    ('VENDOR_BILL',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0002'),
+     'DISCREPANCY', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'),
+     'Kuantitas tagihan belum sesuai karena sebagian barang belum diterima.',
+     jsonb_build_object('document_number', 'BILL-202612-0002',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-AESTHETIC'),
+                        'purchase_order_number', 'PO-202612-0004',
+                        'match_status', 'DISCREPANCY', 'quantity_variance', 10),
+     '2026-12-11 14:00:00+07'::timestamptz),
+
+    ('VENDOR_BILL',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0003'),
+     'CREATED', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-BKS-01'), NULL,
+     jsonb_build_object('document_number', 'BILL-202612-0003',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+                        'purchase_order_number', 'PO-202612-0003',
+                        'match_status', 'DISCREPANCY', 'total_amount', 8975000),
+     '2026-12-11 15:10:00+07'::timestamptz),
+    ('VENDOR_BILL',
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0003'),
+     'DISCREPANCY', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-BKS-01'),
+     'Penerimaan barang masih draf sehingga belum ada kuantitas yang dapat dicocokkan.',
+     jsonb_build_object('document_number', 'BILL-202612-0003',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+                        'purchase_order_number', 'PO-202612-0003',
+                        'match_status', 'DISCREPANCY', 'price_variance_amount', 8975000, 'quantity_variance', 85),
+     '2026-12-11 15:10:00+07'::timestamptz)
   ) AS v(entity_type, entity_id, action, actor, outlet_id, reason, new_values, created_at)
  WHERE NOT EXISTS (
     SELECT 1

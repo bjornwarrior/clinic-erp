@@ -51,6 +51,14 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/receipts", h.CreateGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))
 	g.POST("/receipts/:id/post", h.PostGoodsReceipt, mw.RequirePermission("purchasing:receipt:post"))
 
+	// --- Vendor Bills & Three-Way Matching -----------------------------------
+	g.GET("/bills", h.ListVendorBills, mw.RequirePermission("purchasing:bill:read"))
+	g.GET("/bills/options", h.BillingOptions, mw.RequirePermission("purchasing:bill:create"))
+	g.GET("/bills/:id", h.GetVendorBill, mw.RequirePermission("purchasing:bill:read"))
+	g.POST("/bills", h.CreateVendorBill, mw.RequirePermission("purchasing:bill:create"))
+	g.POST("/bills/:id/rematch", h.RematchVendorBill, mw.RequirePermission("purchasing:bill:create"))
+	g.POST("/bills/:id/force-approve", h.ForceApproveVendorBill, mw.RequirePermission("purchasing:bill:force_approve"))
+
 	// --- Audit trail ---------------------------------------------------------
 	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("purchasing:audit:read"))
 }

@@ -39,7 +39,7 @@ import {
   InventoryValuationPage,
 } from './modules/inventory'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
-import { GoodsReceiptsPage, PurchaseOrdersPage, PurchaseRequestsPage } from './modules/purchasing'
+import { GoodsReceiptsPage, PurchaseOrdersPage, PurchaseRequestsPage, VendorBillsPage } from './modules/purchasing'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
 import { UsersListPage } from './modules/iam/UsersListPage'
@@ -514,6 +514,16 @@ export function App() {
                   <ProtectedRoute permission="purchasing:receipt:read">
                     <DashboardLayout>
                       <GoodsReceiptsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/bills"
+                element={
+                  <ProtectedRoute permission="purchasing:bill:read">
+                    <DashboardLayout>
+                      <VendorBillsPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }
