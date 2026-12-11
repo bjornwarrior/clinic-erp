@@ -11,7 +11,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -557,6 +557,13 @@ function OrderFormModal({
   const [selectedRequestIds, setSelectedRequestIds] = useState<string[]>([])
   const [lines, setLines] = useState<OrderLine[]>([])
   const [error, setError] = useState<string | null>(null)
+
+  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === outletId)?.company_id ?? null
+  const defaultCompanyId = outletCompanyId ?? options?.default_company_id ?? null
+
+  useEffect(() => {
+    if (defaultCompanyId) setCompanyId(String(defaultCompanyId))
+  }, [defaultCompanyId])
 
   const approvedQuery = useQuery({
     queryKey: ['purchasing-approved-requests', outletId],

@@ -196,7 +196,7 @@ func (r *Repository) ItemDimensions(ctx context.Context, exec DBTX, itemType str
 }
 
 // Options loads every master dropdown required by the workspace.
-func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
+func (r *Repository) Options(ctx context.Context, userID string) (*domain.Options, error) {
 	out := &domain.Options{
 		Vendors: []domain.Option{}, Companies: []domain.Option{}, Departments: []domain.Option{},
 		Outlets: []domain.Option{}, Couriers: []domain.Option{}, Units: []domain.UnitOption{},
@@ -207,10 +207,10 @@ func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
 	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.companies WHERE is_active = true ORDER BY name`, &out.Companies); err != nil {
 		return nil, err
 	}
-	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.departments WHERE is_active = true ORDER BY name`, &out.Departments); err != nil {
+	if err := loadCompanyOptions(ctx, r.db, `SELECT id, code, name, company_id FROM master.departments WHERE is_active = true ORDER BY name`, &out.Departments); err != nil {
 		return nil, err
 	}
-	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.outlets WHERE is_active = true ORDER BY name`, &out.Outlets); err != nil {
+	if err := loadCompanyOptions(ctx, r.db, `SELECT id, code, name, company_id FROM master.outlets WHERE is_active = true ORDER BY name`, &out.Outlets); err != nil {
 		return nil, err
 	}
 	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.couriers WHERE is_active = true ORDER BY name`, &out.Couriers); err != nil {
@@ -228,7 +228,28 @@ func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
 		}
 		out.Units = append(out.Units, u)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if userID != "" {
+		var companyID, outletID, departmentID *int
+		err := r.db.QueryRow(ctx, `
+			SELECT e.company_id, e.home_outlet_id, jp.department_id
+			  FROM iam.users u
+			  JOIN hr.employees e ON e.user_id = u.id AND e.is_active = true
+			  LEFT JOIN hr.employee_assignments ea
+			         ON ea.employee_id = e.id AND ea.is_primary = true AND ea.is_active = true
+			  LEFT JOIN hr.job_positions jp ON jp.id = ea.position_id
+			 WHERE u.id = $1 AND u.deleted_at IS NULL
+			 LIMIT 1`, userID).Scan(&companyID, &outletID, &departmentID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("ambil default pengguna: %w", err)
+		}
+		out.DefaultCompanyID = companyID
+		out.DefaultOutletID = outletID
+		out.DefaultDepartmentID = departmentID
+	}
+	return out, nil
 }
 
 func loadOptions(ctx context.Context, exec DBTX, query string, target *[]domain.Option) error {
@@ -242,6 +263,26 @@ func loadOptions(ctx context.Context, exec DBTX, query string, target *[]domain.
 		if err := rows.Scan(&o.ID, &o.Code, &o.Name); err != nil {
 			return err
 		}
+		*target = append(*target, o)
+	}
+	return rows.Err()
+}
+
+// loadCompanyOptions is loadOptions plus the owning company, used by outlet and
+// department dropdowns so the UI can pre-select the matching PT Pembeli.
+func loadCompanyOptions(ctx context.Context, exec DBTX, query string, target *[]domain.Option) error {
+	rows, err := exec.Query(ctx, query)
+	if err != nil {
+		return fmt.Errorf("ambil pilihan data: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o domain.Option
+		var companyID int
+		if err := rows.Scan(&o.ID, &o.Code, &o.Name, &companyID); err != nil {
+			return err
+		}
+		o.CompanyID = &companyID
 		*target = append(*target, o)
 	}
 	return rows.Err()

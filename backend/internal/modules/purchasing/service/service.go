@@ -92,8 +92,8 @@ func auditIdentity(values map[string]any, documentNumber, batchNumber, itemName,
 	return values
 }
 
-func (s *Service) Options(ctx context.Context) (*domain.Options, error) {
-	return s.repo.Options(ctx)
+func (s *Service) Options(ctx context.Context, userID string) (*domain.Options, error) {
+	return s.repo.Options(ctx, userID)
 }
 
 func (s *Service) ListAuditLogs(ctx context.Context, f domain.AuditFilter, outletScope *int) (*PageResult[domain.AuditLogRow], error) {

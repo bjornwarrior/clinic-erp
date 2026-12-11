@@ -110,7 +110,8 @@ func (h *Handler) pageMeta(total int64, page, limit int, summary any) response.P
 // --- Shared -----------------------------------------------------------------
 
 func (h *Handler) Options(c echo.Context) error {
-	res, err := h.service.Options(c.Request().Context())
+	userID, _ := h.actor(c)
+	res, err := h.service.Options(c.Request().Context(), userID)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal memuat pilihan data pengadaan")
 	}

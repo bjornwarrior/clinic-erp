@@ -10,6 +10,7 @@ export interface MasterOption {
   code: string
   name: string
   subtitle?: string | null
+  company_id?: number | null
 }
 
 export interface UnitOption {
@@ -26,6 +27,9 @@ export interface PurchasingOptions {
   outlets: MasterOption[]
   couriers: MasterOption[]
   units: UnitOption[]
+  default_department_id?: number | null
+  default_company_id?: number | null
+  default_outlet_id?: number | null
 }
 
 // --- Purchase Request -------------------------------------------------------

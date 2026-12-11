@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ClipboardList, FileCheck2, Pencil, Plus, Search, Send, Trash2, XCircle } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -564,6 +564,18 @@ function RequestFormModal({
         }
       : emptyHeader,
   )
+  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === outletId)?.company_id ?? null
+  const defaultDepartmentId = options?.default_department_id ?? null
+  const defaultCompanyId = outletCompanyId ?? options?.default_company_id ?? null
+
+  useEffect(() => {
+    if (editing) return
+    setHeader((current) => ({
+      ...current,
+      departmentId: defaultDepartmentId ? String(defaultDepartmentId) : current.departmentId,
+      companyId: defaultCompanyId ? String(defaultCompanyId) : current.companyId,
+    }))
+  }, [editing, defaultDepartmentId, defaultCompanyId])
   const [lines, setLines] = useState<DraftLine[]>(() =>
     editing?.items?.length
       ? editing.items.map((item) => ({
