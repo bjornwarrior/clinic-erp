@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
 
 const API_BASE_URL = process.env.E2E_API_BASE_URL || 'http://localhost:8080/api/v1'
 const ACCESS_TOKEN_KEY = 'access_token'
@@ -56,6 +57,121 @@ function today(offsetDays = 0): string {
   return date.toISOString().slice(0, 10)
 }
 
+function psql(sql: string): string {
+  return execFileSync(
+    'docker',
+    ['exec', 'erp_postgres', 'psql', '-U', 'erp_user', '-d', 'erp_db', '-v', 'ON_ERROR_STOP=1', '-Atc', sql],
+    { encoding: 'utf8' },
+  ).trim()
+}
+
+/**
+ * Menghapus seluruh data yang dibuat spec ini — termasuk sisa run yang gagal di
+ * tengah jalan — dengan menelusuri batch `E2E-DN-%`, nota permintaan berlabel
+ * `Permintaan E2E%`, dan faktur `INV-E2E-%`, lalu seluruh dokumen turunannya.
+ */
+function purgeE2EData(): void {
+  psql(`
+    CREATE TEMP TABLE _e2e_batches AS
+      SELECT id FROM inventory.item_batches WHERE batch_number LIKE 'E2E-DN-%';
+    CREATE TEMP TABLE _e2e_notes AS
+      SELECT DISTINCT debit_note_id AS id
+        FROM purchasing.debit_note_items
+       WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    CREATE TEMP TABLE _e2e_grns AS
+      SELECT id, purchase_order_id FROM purchasing.goods_receipts
+       WHERE id IN (SELECT goods_receipt_id FROM purchasing.debit_notes WHERE id IN (SELECT id FROM _e2e_notes))
+          OR id IN (SELECT goods_receipt_id FROM purchasing.goods_receipt_items WHERE batch_id IN (SELECT id FROM _e2e_batches));
+    CREATE TEMP TABLE _e2e_requests AS
+      SELECT id FROM purchasing.purchase_requests
+       WHERE notes LIKE 'Permintaan E2E%'
+          OR id IN (
+            SELECT purchase_request_id FROM purchasing.purchase_orders
+             WHERE id IN (SELECT purchase_order_id FROM _e2e_grns)
+          );
+    CREATE TEMP TABLE _e2e_orders AS
+      SELECT id FROM purchasing.purchase_orders
+       WHERE notes LIKE 'PO E2E%'
+          OR id IN (SELECT purchase_order_id FROM _e2e_grns)
+          OR purchase_request_id IN (SELECT id FROM _e2e_requests);
+    CREATE TEMP TABLE _e2e_bills AS
+      SELECT id FROM purchasing.vendor_bills
+       WHERE vendor_invoice_number LIKE 'INV-E2E-%'
+          OR purchase_order_id IN (SELECT id FROM _e2e_orders);
+    CREATE TEMP TABLE _e2e_documents AS
+      SELECT goods_receipt_number AS document_number FROM purchasing.goods_receipts WHERE id IN (SELECT id FROM _e2e_grns)
+      UNION
+      SELECT debit_note_number FROM purchasing.debit_notes WHERE id IN (SELECT id FROM _e2e_notes);
+    CREATE TEMP TABLE _e2e_stock_keys AS
+      SELECT DISTINCT b.product_id, b.ingredient_id, bs.outlet_id
+        FROM inventory.item_batches b
+        JOIN inventory.batch_stocks bs ON bs.batch_id = b.id
+       WHERE b.id IN (SELECT id FROM _e2e_batches);
+
+    DELETE FROM inventory.stock_movement_details
+     WHERE stock_movement_id IN (
+       SELECT id FROM inventory.stock_movements
+        WHERE source_document_id IN (SELECT id FROM _e2e_grns)
+           OR source_document_id IN (SELECT id FROM _e2e_notes)
+           OR reference_number IN (SELECT document_number FROM _e2e_documents)
+     );
+    DELETE FROM inventory.stock_movements
+     WHERE source_document_id IN (SELECT id FROM _e2e_grns)
+        OR source_document_id IN (SELECT id FROM _e2e_notes)
+        OR reference_number IN (SELECT document_number FROM _e2e_documents);
+    DELETE FROM inventory.cost_adjustments
+     WHERE batch_id IN (SELECT id FROM _e2e_batches)
+        OR source_document_id IN (SELECT id FROM _e2e_grns);
+    DELETE FROM inventory.stock_transfer_items WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.stock_count_items WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.stock_adjustment_items WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.stock_reservations WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.stock_deltas WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.item_serial_numbers WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM purchasing.debit_note_items
+     WHERE debit_note_id IN (SELECT id FROM _e2e_notes)
+        OR batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM purchasing.debit_notes WHERE id IN (SELECT id FROM _e2e_notes);
+    DELETE FROM purchasing.three_way_matches
+     WHERE vendor_bill_id IN (SELECT id FROM _e2e_bills)
+        OR goods_receipt_id IN (SELECT id FROM _e2e_grns)
+        OR purchase_order_id IN (SELECT id FROM _e2e_orders);
+    DELETE FROM purchasing.vendor_bills WHERE id IN (SELECT id FROM _e2e_bills);
+    DELETE FROM purchasing.goods_receipt_items WHERE goods_receipt_id IN (SELECT id FROM _e2e_grns);
+    DELETE FROM inventory.batch_stocks WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.valuation_layers WHERE batch_id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM inventory.item_batches WHERE id IN (SELECT id FROM _e2e_batches);
+    DELETE FROM purchasing.goods_receipts WHERE id IN (SELECT id FROM _e2e_grns);
+    DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id IN (SELECT id FROM _e2e_orders);
+    DELETE FROM purchasing.purchase_orders WHERE id IN (SELECT id FROM _e2e_orders);
+    DELETE FROM purchasing.purchase_request_items WHERE purchase_request_id IN (SELECT id FROM _e2e_requests);
+    DELETE FROM purchasing.purchase_requests WHERE id IN (SELECT id FROM _e2e_requests);
+    UPDATE inventory.product_stocks ps
+       SET quantity = COALESCE((
+             SELECT SUM(bs.quantity)
+               FROM inventory.batch_stocks bs
+               JOIN inventory.item_batches b ON b.id = bs.batch_id
+              WHERE b.product_id IS NOT DISTINCT FROM ps.product_id
+                AND b.ingredient_id IS NOT DISTINCT FROM ps.ingredient_id
+                AND bs.outlet_id = ps.outlet_id
+           ), 0),
+           updated_at = CURRENT_TIMESTAMP
+     WHERE EXISTS (
+       SELECT 1 FROM _e2e_stock_keys k
+        WHERE k.outlet_id = ps.outlet_id
+          AND k.product_id IS NOT DISTINCT FROM ps.product_id
+          AND k.ingredient_id IS NOT DISTINCT FROM ps.ingredient_id
+     );
+    DELETE FROM purchasing.purchasing_audit_logs
+     WHERE entity_id IN (SELECT id FROM _e2e_requests)
+        OR entity_id IN (SELECT id FROM _e2e_orders)
+        OR entity_id IN (SELECT id FROM _e2e_grns)
+        OR entity_id IN (SELECT id FROM _e2e_notes)
+        OR entity_id IN (SELECT id FROM _e2e_bills)
+        OR entity_id IN (SELECT id FROM _e2e_batches);
+  `)
+}
+
 test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () => {
   const stamp = Date.now().toString().slice(-8)
   const batchNumber = `E2E-DN-${stamp}`
@@ -79,6 +195,9 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
   let debitNoteNumber = ''
 
   test.beforeAll(async ({ request }) => {
+    // Bersihkan sisa run sebelumnya agar jumlah dokumen dan batch deterministik.
+    purgeE2EData()
+
     const response = await request.post(`${API_BASE_URL}/auth/login`, {
       data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
     })
@@ -86,6 +205,10 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     const body = await response.json()
     token = body?.data?.access_token
     expect(token).toBeTruthy()
+  })
+
+  test.afterAll(() => {
+    purgeE2EData()
   })
 
   test('Skenario 1 — PR melewati L1/L2 lalu berubah menjadi PO yang disetujui', async ({ page }) => {
