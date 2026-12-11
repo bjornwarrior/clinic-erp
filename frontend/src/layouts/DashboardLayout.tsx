@@ -31,6 +31,7 @@ import {
   Sparkles,
   Stethoscope,
   Sun,
+  Undo2,
   UserCheck,
   Users,
   Wallet,
@@ -218,12 +219,21 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
     {
       id: 'purchasing',
       label: 'Pengadaan',
-      anyOf: ['purchasing:request:read', 'purchasing:order:read', 'purchasing:receipt:read', 'purchasing:bill:read'],
+      anyOf: [
+        'purchasing:request:read',
+        'purchasing:order:read',
+        'purchasing:receipt:read',
+        'purchasing:bill:read',
+        'purchasing:return:read',
+        'purchasing:audit:read',
+      ],
       items: [
         { to: '/purchasing/requests', label: 'Permintaan Pembelian', icon: ClipboardEdit, permission: 'purchasing:request:read' },
         { to: '/purchasing/orders', label: 'Pesanan Pembelian', icon: ShoppingCart, permission: 'purchasing:order:read' },
         { to: '/purchasing/receipts', label: 'Penerimaan Barang', icon: PackageCheck, permission: 'purchasing:receipt:read' },
         { to: '/purchasing/bills', label: 'Faktur Pemasok', icon: ReceiptText, permission: 'purchasing:bill:read' },
+        { to: '/purchasing/returns', label: 'Nota Debit & Retur', icon: Undo2, permission: 'purchasing:return:read' },
+        { to: '/purchasing/audit-logs', label: 'Jejak Audit Pengadaan', icon: ScrollText, permission: 'purchasing:audit:read' },
       ],
     },
     {

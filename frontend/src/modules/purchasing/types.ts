@@ -522,3 +522,114 @@ export interface BillingOrderOption {
   expected_tax: DecimalValue
   goods_receipt_count: number
 }
+
+// --- Debit Note / Purchase Returns -----------------------------------------
+
+export interface DebitNoteItem {
+  id: string
+  debit_note_id: string
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  batch_id: string | null
+  batch_number: string | null
+  quantity_returned: DecimalValue
+  unit_price: DecimalValue
+  subtotal_amount: DecimalValue
+  conversion_factor: DecimalValue
+  base_quantity: DecimalValue
+  available_quantity: DecimalValue
+  notes: string | null
+  created_at: string
+}
+
+export interface DebitNoteRow {
+  id: string
+  debit_note_number: string
+  vendor_id: number
+  vendor_name: string
+  buyer_company_id: number
+  company_name: string
+  outlet_id: number
+  outlet_name: string
+  goods_receipt_id: string | null
+  goods_receipt_number: string | null
+  vendor_bill_id: string | null
+  vendor_bill_number: string | null
+  return_reason: string
+  status: string
+  subtotal_amount: DecimalValue
+  tax_amount: DecimalValue
+  total_amount: DecimalValue
+  notes: string | null
+  created_by_user_id: string
+  created_by_name: string | null
+  item_count: number
+  items?: DebitNoteItem[]
+  created_at: string
+  updated_at: string
+}
+
+export interface DebitNoteFilter {
+  search?: string
+  outlet_id?: number | ''
+  vendor_id?: number | ''
+  return_reason?: string
+  status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+
+export interface DebitNoteItemPayload {
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number
+  batch_id: string | null
+  batch_number: string | null
+  quantity_returned: number
+  unit_price: number
+  notes: string | null
+}
+
+export interface DebitNotePayload {
+  vendor_id: number | null
+  buyer_company_id: number | null
+  outlet_id: number | null
+  goods_receipt_id: string | null
+  vendor_bill_id: string | null
+  return_reason: string
+  tax_amount: number
+  notes: string | null
+  items: DebitNoteItemPayload[]
+}
+
+export interface DebitNoteSummary {
+  total_debit_notes: number
+  awaiting_vendor_confirmation: number
+  total_return_value: DecimalValue
+  bill_credited_count: number
+}
+
+export interface PurchasingAuditFilter {
+  search?: string
+  outlet_id?: number | ''
+  entity_type?: string
+  action?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+

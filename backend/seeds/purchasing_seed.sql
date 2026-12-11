@@ -758,6 +758,148 @@ VALUES
 ON CONFLICT (vendor_bill_id) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
+-- 10b. NOTA DEBIT / RETUR PEMBELIAN (DEBIT NOTE)
+-- DN-202612-0001 sudah disetujui vendor (memotong utang BILL-202612-0002),
+-- DN-202612-0002 masih DRAFT sehingga siap diterbitkan dari UI.
+-- Stok batch LIDO dikurangi tepat sekali lewat guard idempotency_key.
+-- -----------------------------------------------------------------------------
+INSERT INTO purchasing.debit_notes
+    (id, debit_note_number, vendor_id, buyer_company_id, outlet_id, goods_receipt_id, vendor_bill_id,
+     return_reason, status, total_amount, tax_amount, notes, created_by_user_id, created_at, updated_at)
+VALUES
+    ('d2000000-0000-4000-8000-000000000001', 'DN-202612-0001',
+     (SELECT id FROM master.vendors WHERE vendor_code = 'VND-AESTHETIC'),
+     (SELECT id FROM master.companies WHERE code = 'GLORY'),
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'),
+     (SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = 'GRN-202612-0001'),
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0002'),
+     'DAMAGED_GOODS', 'ACCEPTED_BY_VENDOR', 150000, 0,
+     'Satu vial Lidocaine pecah saat inspeksi dan telah disetujui vendor sebagai pengurang tagihan.',
+     (SELECT id FROM iam.users WHERE username = 'superadmin'),
+     '2026-12-11 16:20:00+07', '2026-12-11 16:45:00+07'),
+
+    ('d2000000-0000-4000-8000-000000000002', 'DN-202612-0002',
+     (SELECT id FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+     (SELECT id FROM master.companies WHERE code = 'GLORY'),
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-02'),
+     (SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = 'GRN-202612-0002'),
+     (SELECT id FROM purchasing.vendor_bills WHERE vendor_bill_number = 'BILL-202612-0001'),
+     'DAMAGED_GOODS', 'DRAFT', 170000, 0,
+     'Dua botol Night Glow kemasan rusak, menunggu penerbitan nota debit ke pemasok.',
+     (SELECT id FROM iam.users WHERE username = 'superadmin'),
+     '2026-12-11 17:05:00+07', '2026-12-11 17:05:00+07')
+ON CONFLICT (debit_note_number) DO NOTHING;
+
+INSERT INTO purchasing.debit_note_items
+    (id, debit_note_id, item_type, product_id, ingredient_id, unit_id, batch_id,
+     quantity_returned, unit_price, subtotal_amount, batch_number, notes, created_at)
+VALUES
+    ('d2100000-0000-4000-8000-000000000001',
+     (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0001'),
+     'INGREDIENT', NULL,
+     (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE'),
+     (SELECT id FROM master.units WHERE code = 'GR'),
+     (SELECT id FROM inventory.item_batches WHERE batch_number = 'BATCH-LIDO-202612'
+        AND ingredient_id = (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE')),
+     1, 150000, 150000, 'BATCH-LIDO-202612', 'Vial pecah saat inspeksi',
+     '2026-12-11 16:20:00+07'),
+
+    ('d2100000-0000-4000-8000-000000000002',
+     (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0002'),
+     'PRODUCT',
+     (SELECT id FROM master.products WHERE sku = 'PRD-NIGHT-GLOW'), NULL,
+     (SELECT unit_id FROM master.products WHERE sku = 'PRD-NIGHT-GLOW'),
+     (SELECT id FROM inventory.item_batches WHERE batch_number = 'BATCH-NIGHTGLOW-202612'
+        AND product_id = (SELECT id FROM master.products WHERE sku = 'PRD-NIGHT-GLOW')),
+     2, 85000, 170000, 'BATCH-NIGHTGLOW-202612', 'Kemasan botol penyok saat diterima',
+     '2026-12-11 17:05:00+07')
+ON CONFLICT (id) DO NOTHING;
+
+-- Mutasi PURCHASE_RETURN untuk DN-202612-0001; semua update stok hanya berjalan
+-- bila baris mutasi benar-benar baru disisipkan (idempotent saat seed diulang).
+WITH ins AS (
+    INSERT INTO inventory.stock_movements
+        (id, movement_number, idempotency_key, outlet_id, movement_type, source_document_type,
+         source_document_id, reference_number, created_by_user_id, posted_at, notes)
+    VALUES
+        ('d2200000-0000-4000-8000-000000000001', 'DN-202612-0001',
+         'purchasing-dn-d2000000-0000-4000-8000-000000000001',
+         (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), 'PURCHASE_RETURN', 'DEBIT_NOTE',
+         (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0001'),
+         'DN-202612-0001',
+         (SELECT id FROM iam.users WHERE username = 'superadmin'),
+         '2026-12-11 16:45:00+07',
+         'Retur satu vial Lidocaine rusak ke pemasok')
+    ON CONFLICT (idempotency_key) DO NOTHING
+    RETURNING id
+), detail AS (
+    INSERT INTO inventory.stock_movement_details
+        (id, stock_movement_id, item_type, product_id, ingredient_id, quantity, unit_cost, batch_id)
+    SELECT 'd2210000-0000-4000-8000-000000000001', ins.id, 'INGREDIENT', NULL,
+           (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE'),
+           1, 85000,
+           (SELECT id FROM inventory.item_batches WHERE batch_number = 'BATCH-LIDO-202612'
+              AND ingredient_id = (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE'))
+      FROM ins
+    ON CONFLICT (id) DO NOTHING
+    RETURNING 1
+), upd_batch AS (
+    UPDATE inventory.batch_stocks
+       SET quantity = quantity - 1, updated_at = NOW()
+     WHERE batch_id = (SELECT id FROM inventory.item_batches WHERE batch_number = 'BATCH-LIDO-202612'
+                        AND ingredient_id = (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE'))
+       AND outlet_id = (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01')
+       AND quantity >= 1
+       AND EXISTS (SELECT 1 FROM ins)
+    RETURNING 1
+), upd_stock AS (
+    UPDATE inventory.product_stocks
+       SET quantity = quantity - 1, updated_at = NOW()
+     WHERE ingredient_id = (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE')
+       AND outlet_id = (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01')
+       AND location_code = 'MAIN'
+       AND quantity >= 1
+       AND EXISTS (SELECT 1 FROM ins)
+    RETURNING 1
+), upd_valuation AS (
+    UPDATE inventory.valuation_layers
+       SET quantity_remaining = quantity_remaining - 1
+     WHERE id = (
+        SELECT id FROM inventory.valuation_layers
+         WHERE batch_id = (SELECT id FROM inventory.item_batches WHERE batch_number = 'BATCH-LIDO-202612'
+                            AND ingredient_id = (SELECT id FROM master.ingredients WHERE code = 'ING-LIDOCAINE'))
+           AND outlet_id = (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01')
+           AND quantity_remaining >= 1
+         ORDER BY received_at ASC NULLS LAST, created_at ASC
+         LIMIT 1)
+       AND EXISTS (SELECT 1 FROM ins)
+    RETURNING 1
+)
+SELECT 1;
+
+UPDATE purchasing.goods_receipts gr
+   SET status = 'RETURNED_PARTIAL', updated_at = NOW()
+ WHERE gr.goods_receipt_number = 'GRN-202612-0001'
+   AND gr.status = 'RECEIVED'
+   AND EXISTS (
+        SELECT 1 FROM inventory.stock_movements sm
+         WHERE sm.idempotency_key = 'purchasing-dn-d2000000-0000-4000-8000-000000000001');
+
+-- Selaraskan credited_amount faktur dengan total nota debit yang sudah disetujui.
+UPDATE purchasing.vendor_bills vb
+   SET credited_amount = sub.total_amount,
+       payment_status = CASE WHEN sub.total_amount >= vb.total_amount THEN 'PAID' ELSE vb.payment_status END,
+       updated_at = NOW()
+  FROM (
+        SELECT vendor_bill_id, SUM(total_amount) AS total_amount
+          FROM purchasing.debit_notes
+         WHERE vendor_bill_id IS NOT NULL
+           AND status IN ('ACCEPTED_BY_VENDOR', 'REFUNDED')
+         GROUP BY vendor_bill_id
+       ) sub
+ WHERE vb.id = sub.vendor_bill_id;
+
+-- -----------------------------------------------------------------------------
 -- 11. AUDIT TRAIL (CREATED / SUBMITTED / APPROVED / REJECTED / POSTED)
 -- Insert bersifat anti-join: baris yang sudah ada (termasuk aksi live pengguna)
 -- tidak pernah dihapus/diduplikasi saat seeder dijalankan ulang.
@@ -1057,7 +1199,50 @@ SELECT v.entity_type, v.entity_id, v.action,
                         'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
                         'purchase_order_number', 'PO-202612-0003',
                         'match_status', 'DISCREPANCY', 'price_variance_amount', 8975000, 'quantity_variance', 85),
-     '2026-12-11 15:10:00+07'::timestamptz)
+     '2026-12-11 15:10:00+07'::timestamptz),
+
+    -- Debit Note / Retur Pembelian lifecycle
+    ('DEBIT_NOTE',
+     (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0001'),
+     'CREATED', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), NULL,
+     jsonb_build_object('document_number', 'DN-202612-0001',
+                        'status', 'DRAFT', 'return_reason', 'DAMAGED_GOODS',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-AESTHETIC'),
+                        'total_amount', 150000, 'item_count', 1),
+     '2026-12-11 16:20:00+07'::timestamptz),
+    ('DEBIT_NOTE',
+     (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0001'),
+     'ISSUED_TO_VENDOR', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), NULL,
+     jsonb_build_object('document_number', 'DN-202612-0001',
+                        'status', 'ISSUED_TO_VENDOR',
+                        'batch_number', 'BATCH-LIDO-202612',
+                        'item_name', (SELECT name FROM master.ingredients WHERE code = 'ING-LIDOCAINE'),
+                        'item_code', 'ING-LIDOCAINE',
+                        'quantity_returned', 1, 'stock_reduced', true),
+     '2026-12-11 16:45:00+07'::timestamptz),
+    ('DEBIT_NOTE',
+     (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0001'),
+     'ACCEPTED_BY_VENDOR', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), NULL,
+     jsonb_build_object('document_number', 'DN-202612-0001',
+                        'status', 'ACCEPTED_BY_VENDOR',
+                        'vendor_bill_number', 'BILL-202612-0002',
+                        'total_amount', 150000, 'bill_credited', true),
+     '2026-12-11 16:50:00+07'::timestamptz),
+    ('DEBIT_NOTE',
+     (SELECT id FROM purchasing.debit_notes WHERE debit_note_number = 'DN-202612-0002'),
+     'CREATED', 'superadmin',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-02'), NULL,
+     jsonb_build_object('document_number', 'DN-202612-0002',
+                        'status', 'DRAFT', 'return_reason', 'DAMAGED_GOODS',
+                        'batch_number', 'BATCH-NIGHTGLOW-202612',
+                        'item_name', (SELECT name FROM master.products WHERE sku = 'PRD-NIGHT-GLOW'),
+                        'item_code', 'PRD-NIGHT-GLOW',
+                        'vendor_name', (SELECT name FROM master.vendors WHERE vendor_code = 'VND-MEDIKA'),
+                        'total_amount', 170000, 'item_count', 1),
+     '2026-12-11 17:05:00+07'::timestamptz)
   ) AS v(entity_type, entity_id, action, actor, outlet_id, reason, new_values, created_at)
  WHERE NOT EXISTS (
     SELECT 1

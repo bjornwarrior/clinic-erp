@@ -3,6 +3,9 @@ import type {
   BillingOrderOption,
   CostAllocationResult,
   DecimalValue,
+  DebitNoteFilter,
+  DebitNotePayload,
+  DebitNoteRow,
   GoodsReceiptFilter,
   GoodsReceiptPayload,
   GoodsReceiptRow,
@@ -12,6 +15,8 @@ import type {
   PurchaseRequestFilter,
   PurchaseRequestPayload,
   PurchaseRequestRow,
+  PurchasingAuditFilter,
+  PurchasingAuditRow,
   PurchasingOptions,
   VendorBillFilter,
   VendorBillPayload,
@@ -175,6 +180,38 @@ export const purchasingApi = {
   forceApproveBill: async (id: string, discrepancyNotes: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/force-approve`, {
       discrepancy_notes: discrepancyNotes,
+    })
+    return res.data
+  },
+
+  // --- Debit Notes / Purchase Returns -------------------------------------
+  listReturns: async (filter: DebitNoteFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<DebitNoteRow[]>>('/purchasing/returns', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getReturn: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<DebitNoteRow>>(`/purchasing/returns/${id}`)
+    return res.data.data
+  },
+  createReturn: async (payload: DebitNotePayload) => {
+    const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/purchasing/returns', payload)
+    return res.data.data
+  },
+  issueReturn: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/issue`)
+    return res.data
+  },
+  acceptReturn: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/accept`)
+    return res.data
+  },
+
+  // --- Audit Pengadaan -----------------------------------------------------
+  listAuditLogs: async (filter: PurchasingAuditFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<PurchasingAuditRow[]>>('/purchasing/audit-logs', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
     })
     return res.data
   },

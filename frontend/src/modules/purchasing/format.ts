@@ -79,6 +79,29 @@ const MATCH_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   REJECTED: { label: 'Ditolak', tone: 'neutral' },
 }
 
+const DEBIT_NOTE_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  DRAFT: { label: 'Draf Retur', tone: 'neutral' },
+  ISSUED_TO_VENDOR: { label: 'Menunggu Konfirmasi Vendor', tone: 'warning' },
+  ACCEPTED_BY_VENDOR: { label: 'Disetujui Vendor', tone: 'success' },
+  REFUNDED: { label: 'Sudah Dikembalikan', tone: 'primary' },
+  CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
+}
+
+export const RETURN_REASON_LABELS: Record<string, string> = {
+  DAMAGED_GOODS: 'Barang Rusak',
+  WRONG_ITEM: 'Salah Kirim',
+  OVER_BILLED: 'Kelebihan Tagih',
+  EXPIRED: 'Kedaluwarsa',
+  OTHER: 'Lainnya',
+}
+
+export function debitNoteStatusLabel(status: string): string {
+  return DEBIT_NOTE_STATUS[status]?.label ?? status.replaceAll('_', ' ')
+}
+export function debitNoteStatusTone(status: string): BadgeTone {
+  return DEBIT_NOTE_STATUS[status]?.tone ?? 'neutral'
+}
+
 export function requestStatusLabel(status: string): string {
   return REQUEST_STATUS[status]?.label ?? status
 }
@@ -157,6 +180,8 @@ export const ACTION_LABELS: Record<string, string> = {
   REMATCHED: 'Dicocokkan Ulang',
   DISCREPANCY: 'Selisih Ditemukan',
   FORCE_APPROVED: 'Disetujui Paksa',
+  ISSUED_TO_VENDOR: 'Diterbitkan ke Vendor',
+  ACCEPTED_BY_VENDOR: 'Disetujui Vendor',
 }
 
 export const ENTITY_LABELS: Record<string, string> = {
@@ -164,6 +189,7 @@ export const ENTITY_LABELS: Record<string, string> = {
   PURCHASE_ORDER: 'Pesanan Pembelian',
   GOODS_RECEIPT: 'Penerimaan Barang',
   VENDOR_BILL: 'Faktur Pemasok',
+  DEBIT_NOTE: 'Nota Debit / Retur',
   ITEM_BATCH: 'Batch Item',
 }
 
@@ -207,6 +233,13 @@ export const FIELD_LABELS: Record<string, string> = {
   tax_amount: 'Pajak',
   shipping_fee_amount: 'Ongkos Kirim',
   credited_amount: 'Nilai Dikreditkan',
+  return_reason: 'Alasan Retur',
+  goods_receipt_number: 'Nomor Penerimaan (GRN)',
+  vendor_bill_number: 'Nomor Faktur Pemasok',
+  quantity_returned: 'Kuantitas Diretur',
+  bill_credited: 'Tagihan Dikreditkan',
+  stock_reduced: 'Stok Dikurangi',
+  physical_items: 'Item Fisik',
 }
 
 export function fieldLabel(key: string): string {
@@ -214,4 +247,66 @@ export function fieldLabel(key: string): string {
   return key
     .replaceAll('_', ' ')
     .replace(/\b\w/g, (char) => char.toUpperCase())
+}
+
+// --- Perbandingan audit -----------------------------------------------------
+
+const MONEY_KEYS = new Set([
+  'total_amount',
+  'subtotal_amount',
+  'tax_amount',
+  'shipping_cost',
+  'shipping_fee_amount',
+  'credited_amount',
+  'price_variance_amount',
+  'unit_price',
+  'unit_cost',
+])
+
+export function auditKeyLabel(key: string): string {
+  return fieldLabel(key)
+}
+
+export function auditEntries(values: Record<string, unknown> | null | undefined): Array<[string, unknown]> {
+  if (!values) return []
+  return Object.entries(values).filter(([key, value]) => {
+    if (value === null || value === undefined || value === '') return false
+    // UUID/foreign key mentah tidak pernah ditampilkan di UI audit.
+    if (key.endsWith('_id') || key === 'id') return false
+    return true
+  })
+}
+
+export function formatAuditValue(value: unknown, key?: string): string {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'boolean') return value ? 'Ya' : 'Tidak'
+  if (typeof value === 'number') {
+    if (key && MONEY_KEYS.has(key)) return formatCurrency(value)
+    return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 4 }).format(value)
+  }
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}T/.test(value)) {
+      const parsed = new Date(value)
+      if (!Number.isNaN(parsed.getTime())) return formatDateTimeID(value)
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const parsed = new Date(`${value}T00:00:00`)
+      if (!Number.isNaN(parsed.getTime())) return formatDateID(value)
+    }
+    if (key && MONEY_KEYS.has(key) && /^-?\d+(\.\d+)?$/.test(value)) {
+      return formatCurrency(Number(value))
+    }
+    return value
+  }
+  if (Array.isArray(value)) return `${value.length} baris`
+  if (typeof value === 'object') return `${Object.keys(value as Record<string, unknown>).length} atribut`
+  return String(value)
+}
+
+function formatCurrency(value: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(value)
 }

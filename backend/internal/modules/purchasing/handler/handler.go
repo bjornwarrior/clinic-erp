@@ -64,6 +64,16 @@ func ResourceDefinitions() []iam.ResourceDef {
 		},
 		{
 			Module:   "purchasing",
+			Resource: "return",
+			Label:    "Nota Debit / Retur Pembelian",
+			Permissions: []iam.PermissionDef{
+				{Action: "read", Name: "Lihat Nota Debit", Description: "Melihat daftar dan detail retur pembelian"},
+				{Action: "create", Name: "Buat Nota Debit", Description: "Membuat draf nota debit retur pembelian"},
+				{Action: "approve", Name: "Terbitkan Nota Debit", Description: "Menerbitkan nota debit dan memotong stok/tagihan secara atomik"},
+			},
+		},
+		{
+			Module:   "purchasing",
 			Resource: "audit",
 			Label:    "Audit Pengadaan",
 			Permissions: []iam.PermissionDef{
@@ -126,19 +136,6 @@ func (h *Handler) Options(c echo.Context) error {
 		return h.writeServiceError(c, err, "gagal memuat pilihan data pengadaan")
 	}
 	return response.JSON(c, http.StatusOK, "pilihan data pengadaan", res)
-}
-
-func (h *Handler) ListAuditLogs(c echo.Context) error {
-	var f domain.AuditFilter
-	if err := c.Bind(&f); err != nil {
-		return response.JSON(c, http.StatusBadRequest, "parameter filter tidak valid", nil)
-	}
-	_, scope := h.actor(c)
-	res, err := h.service.ListAuditLogs(c.Request().Context(), f, scope)
-	if err != nil {
-		return h.writeServiceError(c, err, "gagal memuat audit pengadaan")
-	}
-	return response.JSONWithMeta(c, http.StatusOK, "audit pengadaan", res.Items, h.pageMeta(res.Total, res.Page, res.Limit, res.Summary))
 }
 
 // --- Purchase Requests ------------------------------------------------------
