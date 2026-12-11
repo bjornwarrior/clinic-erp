@@ -1,0 +1,400 @@
+// Kontrak data modul Pengadaan & Penerimaan Barang (MVP-1).
+// Kolom NUMERIC dikirim backend sebagai string desimal; gunakan helper `toNumber`
+// pada format.ts sebelum melakukan aritmetika presentasi.
+
+export type DecimalValue = string | number
+export type ItemType = 'PRODUCT' | 'INGREDIENT'
+
+export interface MasterOption {
+  id: number
+  code: string
+  name: string
+  subtitle?: string | null
+}
+
+export interface UnitOption {
+  id: number
+  code: string
+  name: string
+  symbol: string
+}
+
+export interface PurchasingOptions {
+  vendors: MasterOption[]
+  companies: MasterOption[]
+  departments: MasterOption[]
+  outlets: MasterOption[]
+  couriers: MasterOption[]
+  units: UnitOption[]
+}
+
+// --- Purchase Request -------------------------------------------------------
+
+export interface PurchaseRequestItem {
+  id: string
+  purchase_request_id: string
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  quantity_requested: DecimalValue
+  quantity_ordered: DecimalValue
+  remaining_quantity: DecimalValue
+  buyer_company_id: number
+  notes: string | null
+  created_at: string
+}
+
+export interface PurchaseRequestRow {
+  id: string
+  purchase_request_number: string
+  requested_by_user_id: string
+  requester_name: string
+  requesting_department_id: number
+  department_name: string
+  destination_outlet_id: number
+  outlet_name: string
+  buyer_company_id: number
+  company_name: string
+  purpose: string
+  urgency: string
+  priority: string
+  expected_delivery_date: string | null
+  notes: string | null
+  status: string
+  approval_level_1_by_user_id: string | null
+  approval_level_1_by_name: string | null
+  approval_level_1_at: string | null
+  approval_level_2_by_user_id: string | null
+  approval_level_2_by_name: string | null
+  approval_level_2_at: string | null
+  rejection_reason: string | null
+  item_count: number
+  total_quantity_requested: DecimalValue
+  total_quantity_ordered: DecimalValue
+  items?: PurchaseRequestItem[]
+  created_at: string
+  updated_at: string
+}
+
+export interface PurchaseRequestFilter {
+  search?: string
+  outlet_id?: number | ''
+  department_id?: number | ''
+  urgency?: string
+  status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+
+export interface PurchaseRequestItemPayload {
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number
+  quantity_requested: number
+  buyer_company_id: number
+  notes: string | null
+}
+
+export interface PurchaseRequestPayload {
+  requesting_department_id: number | null
+  destination_outlet_id: number | null
+  buyer_company_id: number | null
+  purpose: string
+  urgency: string
+  priority: string
+  expected_delivery_date: string | null
+  notes: string | null
+  items: PurchaseRequestItemPayload[]
+}
+
+export interface PurchaseRequestSummary {
+  total_requests: number
+  pending_approval: number
+  urgent_requests: number
+  ready_for_order: number
+}
+
+// --- Purchase Order ---------------------------------------------------------
+
+export interface PurchaseOrderItem {
+  id: string
+  purchase_order_id: string
+  purchase_request_item_id: string | null
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  quantity_ordered: DecimalValue
+  unit_price: DecimalValue
+  discount_amount: DecimalValue
+  tax_rate: DecimalValue
+  tax_amount: DecimalValue
+  subtotal_amount: DecimalValue
+  quantity_received: DecimalValue
+  remaining_quantity: DecimalValue
+  buyer_company_id: number
+  weight_gram: DecimalValue
+  volume_cubic_centimeter: DecimalValue
+  created_at: string
+  updated_at: string
+}
+
+export interface PurchaseOrderRow {
+  id: string
+  purchase_order_number: string
+  vendor_id: number
+  vendor_name: string
+  buyer_company_id: number
+  company_name: string
+  destination_outlet_id: number
+  outlet_name: string
+  purchase_request_id: string | null
+  purchase_request_numbers: string[] | null
+  currency_code: string
+  exchange_rate: DecimalValue
+  subtotal_amount: DecimalValue
+  discount_amount: DecimalValue
+  tax_amount: DecimalValue
+  total_amount: DecimalValue
+  status: string
+  expected_delivery_date: string | null
+  payment_terms: string | null
+  notes: string | null
+  created_by_user_id: string
+  created_by_name: string | null
+  approved_by_user_id: string | null
+  approved_by_name: string | null
+  approved_at: string | null
+  item_count: number
+  total_quantity_ordered: DecimalValue
+  total_quantity_received: DecimalValue
+  items?: PurchaseOrderItem[]
+  receipts?: Array<{
+    id: string
+    goods_receipt_number: string
+    status: string
+    received_at: string
+  }>
+  created_at: string
+  updated_at: string
+}
+
+export interface PurchaseOrderFilter {
+  search?: string
+  outlet_id?: number | ''
+  vendor_id?: number | ''
+  buyer_company_id?: number | ''
+  status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+
+export interface PurchaseOrderItemPayload {
+  purchase_request_item_id: string | null
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number
+  quantity_ordered: number
+  unit_price: number
+  discount_amount: number
+  tax_rate: number
+  buyer_company_id: number
+}
+
+export interface PurchaseOrderPayload {
+  vendor_id: number | null
+  buyer_company_id: number | null
+  destination_outlet_id: number | null
+  purchase_request_ids: string[]
+  currency_code: string
+  exchange_rate: number
+  expected_delivery_date: string | null
+  payment_terms: string | null
+  notes: string | null
+  items: PurchaseOrderItemPayload[]
+}
+
+export interface PurchaseOrderSummary {
+  total_orders: number
+  pending_approval: number
+  pending_receipt: number
+  total_order_value: DecimalValue
+}
+
+// --- Goods Receipt ----------------------------------------------------------
+
+export interface GoodsReceiptItem {
+  id: string
+  goods_receipt_id: string
+  purchase_order_item_id: string
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  quantity_ordered: DecimalValue
+  quantity_received: DecimalValue
+  quantity_accepted: DecimalValue
+  quantity_rejected: DecimalValue
+  batch_id: string | null
+  batch_number: string | null
+  expiry_date: string | null
+  rejection_reason: string | null
+  serial_numbers: string[] | null
+  conversion_factor: DecimalValue
+  base_quantity_accepted: DecimalValue
+  weight_gram: DecimalValue
+  volume_cubic_centimeter: DecimalValue
+  unit_price: DecimalValue
+  discount_amount: DecimalValue
+  base_unit_cost: DecimalValue
+  created_at: string
+}
+
+export interface GoodsReceiptRow {
+  id: string
+  goods_receipt_number: string
+  purchase_order_id: string
+  purchase_order_number: string
+  vendor_id: number
+  vendor_name: string
+  receiver_company_id: number
+  company_name: string
+  destination_outlet_id: number
+  outlet_name: string
+  courier_id: number | null
+  courier_name: string | null
+  shipping_carrier_name: string | null
+  tracking_number: string | null
+  shipping_cost: DecimalValue
+  shipping_cost_paid_by: string
+  cost_allocation_method: string
+  received_by_user_id: string
+  received_by_name: string | null
+  received_at: string
+  status: string
+  notes: string | null
+  item_count: number
+  total_accepted: DecimalValue
+  total_rejected: DecimalValue
+  items?: GoodsReceiptItem[]
+  created_at: string
+  updated_at: string
+}
+
+export interface GoodsReceiptFilter {
+  search?: string
+  outlet_id?: number | ''
+  vendor_id?: number | ''
+  cost_allocation_method?: string
+  status?: string
+  date_from?: string
+  date_to?: string
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  limit?: number
+}
+
+export interface GoodsReceiptItemPayload {
+  purchase_order_item_id: string
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number
+  quantity_received: number
+  quantity_accepted: number
+  quantity_rejected: number
+  batch_number: string | null
+  expiry_date: string | null
+  rejection_reason: string | null
+  serial_numbers: string[]
+}
+
+export interface GoodsReceiptPayload {
+  purchase_order_id: string
+  receiver_company_id: number | null
+  destination_outlet_id: number | null
+  courier_id: number | null
+  shipping_carrier_name: string | null
+  tracking_number: string | null
+  shipping_cost: number
+  shipping_cost_paid_by: string
+  cost_allocation_method: string
+  notes: string | null
+  items: GoodsReceiptItemPayload[]
+}
+
+export interface GoodsReceiptSummary {
+  total_receipts: number
+  draft_receipts: number
+  receipts_with_reject: number
+  total_shipping_cost: DecimalValue
+}
+
+export interface CostAllocationLine {
+  item_type: ItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  base_quantity_accepted: DecimalValue
+  base_unit_cost: DecimalValue
+  weight_gram: DecimalValue
+  volume_cubic_centimeter: DecimalValue
+  weight: DecimalValue
+  portion_percent: DecimalValue
+  allocated_amount: DecimalValue
+  unit_cost_increase: DecimalValue
+  batch_id?: string
+}
+
+export interface CostAllocationResult {
+  method: string
+  shipping_cost: DecimalValue
+  total_weight: DecimalValue
+  lines: CostAllocationLine[]
+}
+
+// --- Audit ------------------------------------------------------------------
+
+export interface PurchasingAuditRow {
+  id: number
+  entity_type: string
+  entity_id: string
+  action: string
+  actor_user_id: string | null
+  actor_name: string | null
+  outlet_id: number | null
+  outlet_name: string | null
+  reason: string | null
+  document_number: string | null
+  batch_number: string | null
+  item_name: string | null
+  item_code: string | null
+  old_values: Record<string, unknown> | null
+  new_values: Record<string, unknown> | null
+  created_at: string
+}

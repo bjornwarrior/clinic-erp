@@ -39,6 +39,7 @@ import {
   InventoryValuationPage,
 } from './modules/inventory'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
+import { GoodsReceiptsPage, PurchaseOrdersPage, PurchaseRequestsPage } from './modules/purchasing'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
 import { UsersListPage } from './modules/iam/UsersListPage'
@@ -483,6 +484,36 @@ export function App() {
                   <ProtectedRoute permission="inventory:audit:read">
                     <DashboardLayout>
                       <InventoryAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/requests"
+                element={
+                  <ProtectedRoute permission="purchasing:request:read">
+                    <DashboardLayout>
+                      <PurchaseRequestsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/orders"
+                element={
+                  <ProtectedRoute permission="purchasing:order:read">
+                    <DashboardLayout>
+                      <PurchaseOrdersPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/receipts"
+                element={
+                  <ProtectedRoute permission="purchasing:receipt:read">
+                    <DashboardLayout>
+                      <GoodsReceiptsPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

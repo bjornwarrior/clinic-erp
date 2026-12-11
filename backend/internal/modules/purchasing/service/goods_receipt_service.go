@@ -1,0 +1,467 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+)
+
+var validAllocationMethods = map[string]bool{
+	"BY_VOLUME": true, "BY_WEIGHT": true, "BY_QUANTITY": true, "BY_VALUE": true,
+}
+var validPaidBy = map[string]bool{"BUYER": true, "SUPPLIER": true, "SHARED": true}
+
+func (s *Service) ListGoodsReceipts(ctx context.Context, f domain.GoodsReceiptFilter, outletScope *int) (*PageResult[domain.GoodsReceiptRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, summary, err := s.repo.ListGoodsReceipts(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.GoodsReceiptRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit, Summary: summary}, nil
+}
+
+func (s *Service) GetGoodsReceipt(ctx context.Context, id string) (*domain.GoodsReceiptRow, error) {
+	return s.repo.GetGoodsReceipt(ctx, s.repo.DB(), id)
+}
+
+func (s *Service) validateGoodsReceiptHeader(input *domain.GoodsReceiptInput) error {
+	input.ShippingCostPaidBy = strings.ToUpper(strings.TrimSpace(input.ShippingCostPaidBy))
+	input.CostAllocationMethod = strings.ToUpper(strings.TrimSpace(input.CostAllocationMethod))
+	if input.ShippingCostPaidBy == "" {
+		input.ShippingCostPaidBy = "BUYER"
+	}
+	if input.CostAllocationMethod == "" {
+		input.CostAllocationMethod = "BY_VALUE"
+	}
+	if !validPaidBy[input.ShippingCostPaidBy] {
+		return fmt.Errorf("%w: pihak penanggung ongkos kirim tidak dikenal", ErrInvalidInput)
+	}
+	if !validAllocationMethods[input.CostAllocationMethod] {
+		return fmt.Errorf("%w: metode pembagian biaya tidak dikenal", ErrInvalidInput)
+	}
+	if input.ShippingCost.LessThan(decimal.Zero) {
+		return fmt.Errorf("%w: ongkos kirim tidak boleh negatif", ErrInvalidInput)
+	}
+	if input.DestinationOutletID <= 0 || input.ReceiverCompanyID <= 0 {
+		return fmt.Errorf("%w: cabang penerima dan PT penerima wajib dipilih", ErrInvalidInput)
+	}
+	if len(input.Items) == 0 {
+		return fmt.Errorf("%w: penerimaan minimal memiliki satu item", ErrInvalidInput)
+	}
+	return nil
+}
+
+func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsReceiptInput, actorID string, outletScope *int) (string, error) {
+	if err := s.validateGoodsReceiptHeader(&input); err != nil {
+		return "", err
+	}
+	if outletScope != nil {
+		input.DestinationOutletID = *outletScope
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	order, err := s.repo.GetPurchaseOrder(ctx, tx, input.PurchaseOrderID)
+	if err != nil {
+		return "", err
+	}
+	if order.Status != "APPROVED" && order.Status != "PARTIALLY_RECEIVED" {
+		return "", fmt.Errorf("%w: penerimaan hanya untuk PO Disetujui atau Diterima Sebagian", ErrInvalidState)
+	}
+	if outletScope != nil && order.DestinationOutletID != *outletScope {
+		return "", ErrNotFound
+	}
+	orderItems := make(map[string]domain.PurchaseOrderItemRow, len(order.Items))
+	for _, item := range order.Items {
+		orderItems[item.ID] = item
+	}
+	seen := map[string]bool{}
+	for i := range input.Items {
+		item := &input.Items[i]
+		item.ItemType = strings.ToUpper(strings.TrimSpace(item.ItemType))
+		ref, ok := orderItems[item.PurchaseOrderItemID]
+		if !ok {
+			return "", fmt.Errorf("%w: item penerimaan tidak berasal dari PO ini", ErrInvalidInput)
+		}
+		if seen[item.PurchaseOrderItemID] {
+			return "", fmt.Errorf("%w: satu item PO hanya boleh diterima sekali per dokumen", ErrInvalidInput)
+		}
+		seen[item.PurchaseOrderItemID] = true
+		if !sameItemRef(item.ItemType, item.ProductID, item.IngredientID, ref.ItemType, ref.ProductID, ref.IngredientID) ||
+			item.UnitID != ref.UnitID {
+			return "", fmt.Errorf("%w: referensi item/satuan penerimaan tidak sesuai PO", ErrInvalidInput)
+		}
+		if item.QuantityReceived.LessThan(decimal.Zero) || item.QuantityAccepted.LessThan(decimal.Zero) || item.QuantityRejected.LessThan(decimal.Zero) {
+			return "", fmt.Errorf("%w: kuantitas penerimaan tidak boleh negatif", ErrInvalidInput)
+		}
+		if !item.QuantityAccepted.Add(item.QuantityRejected).Equal(item.QuantityReceived) {
+			return "", fmt.Errorf("%w: kuantitas lolos + ditolak harus sama dengan kuantitas diterima", ErrInvalidInput)
+		}
+		if item.QuantityReceived.GreaterThan(ref.RemainingQuantity) {
+			return "", fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan %s", ErrInvalidInput, ref.ItemName)
+		}
+		if item.QuantityRejected.GreaterThan(decimal.Zero) && (item.RejectionReason == nil || strings.TrimSpace(*item.RejectionReason) == "") {
+			return "", fmt.Errorf("%w: alasan penolakan wajib diisi bila ada barang ditolak", ErrInvalidInput)
+		}
+		if item.ExpiryDate != nil && strings.TrimSpace(*item.ExpiryDate) == "" {
+			item.ExpiryDate = nil
+		}
+	}
+
+	number, err := s.repo.NextDocumentNumber(ctx, tx, "purchasing.goods_receipts", "goods_receipt_number", "GRN")
+	if err != nil {
+		return "", err
+	}
+	id, err := s.repo.CreateGoodsReceipt(ctx, tx, input, number, actorID)
+	if err != nil {
+		return "", err
+	}
+	newValues := auditIdentity(map[string]any{
+		"status":                 "DRAFT",
+		"purchase_order_number":  order.PurchaseOrderNumber,
+		"shipping_cost":          input.ShippingCost,
+		"cost_allocation_method": input.CostAllocationMethod,
+		"item_count":             len(input.Items),
+	}, number, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "GOODS_RECEIPT", id, "CREATED", actorID, &input.DestinationOutletID, nil, nil, newValues); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit penerimaan barang: %w", err)
+	}
+	return id, nil
+}
+
+// --- Landed cost allocation engine ------------------------------------------
+
+type allocationSource struct {
+	ItemType              string
+	ProductID             *int
+	IngredientID          *int
+	ItemCode              string
+	ItemName              string
+	BaseQuantityAccepted  decimal.Decimal
+	BaseUnitCost          decimal.Decimal
+	WeightGram            decimal.Decimal
+	VolumeCubicCentimeter decimal.Decimal
+	BatchID               string
+}
+
+// calculateCostAllocation implements the four PRD-015 methods with 4-decimal
+// rounding; the rounding remainder is always pushed to the last line so the
+// allocated sum equals the shipping cost exactly.
+func calculateCostAllocation(sources []allocationSource, shippingCost decimal.Decimal, method string) (*domain.CostAllocationResult, error) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if !validAllocationMethods[method] {
+		return nil, fmt.Errorf("%w: metode pembagian biaya tidak dikenal", ErrInvalidInput)
+	}
+	result := &domain.CostAllocationResult{Method: method, ShippingCost: shippingCost, Lines: []domain.CostAllocationLine{}}
+	if shippingCost.LessThanOrEqual(decimal.Zero) || len(sources) == 0 {
+		return result, nil
+	}
+	active := make([]allocationSource, 0, len(sources))
+	for _, source := range sources {
+		if source.BaseQuantityAccepted.GreaterThan(decimal.Zero) {
+			active = append(active, source)
+		}
+	}
+	if len(active) == 0 {
+		return nil, fmt.Errorf("%w: tidak ada kuantitas lolos QC untuk dialokasikan", ErrInvalidInput)
+	}
+
+	weights := make([]decimal.Decimal, len(active))
+	totalWeight := decimal.Zero
+	for i, source := range active {
+		var weight decimal.Decimal
+		switch method {
+		case "BY_VOLUME":
+			if source.VolumeCubicCentimeter.LessThanOrEqual(decimal.Zero) {
+				return nil, fmt.Errorf("%w: volume item %s masih 0, lengkapi dimensi master atau pilih metode lain", ErrInvalidInput, source.ItemName)
+			}
+			weight = source.BaseQuantityAccepted.Mul(source.VolumeCubicCentimeter)
+		case "BY_WEIGHT":
+			if source.WeightGram.LessThanOrEqual(decimal.Zero) {
+				return nil, fmt.Errorf("%w: berat item %s masih 0, lengkapi dimensi master atau pilih metode lain", ErrInvalidInput, source.ItemName)
+			}
+			weight = source.BaseQuantityAccepted.Mul(source.WeightGram)
+		case "BY_QUANTITY":
+			weight = source.BaseQuantityAccepted
+		case "BY_VALUE":
+			weight = source.BaseQuantityAccepted.Mul(source.BaseUnitCost)
+		}
+		weights[i] = round4(weight)
+		totalWeight = totalWeight.Add(weights[i])
+	}
+	if totalWeight.LessThanOrEqual(decimal.Zero) {
+		return nil, fmt.Errorf("%w: bobot dasar alokasi bernilai 0, periksa nilai/harga item", ErrInvalidInput)
+	}
+	result.TotalWeight = round4(totalWeight)
+
+	allocatedSum := decimal.Zero
+	for i, source := range active {
+		allocated := decimal.Zero
+		if i == len(active)-1 {
+			allocated = shippingCost.Sub(allocatedSum)
+		} else {
+			allocated = round4(shippingCost.Mul(weights[i]).Div(totalWeight))
+			allocatedSum = allocatedSum.Add(allocated)
+		}
+		portion := round4(weights[i].Mul(decimal.NewFromInt(100)).Div(totalWeight))
+		increase := decimal.Zero
+		if source.BaseQuantityAccepted.GreaterThan(decimal.Zero) {
+			increase = round4(allocated.Div(source.BaseQuantityAccepted))
+		}
+		result.Lines = append(result.Lines, domain.CostAllocationLine{
+			ItemType:              source.ItemType,
+			ProductID:             source.ProductID,
+			IngredientID:          source.IngredientID,
+			ItemCode:              source.ItemCode,
+			ItemName:              source.ItemName,
+			BaseQuantityAccepted:  source.BaseQuantityAccepted,
+			BaseUnitCost:          source.BaseUnitCost,
+			WeightGram:            source.WeightGram,
+			VolumeCubicCentimeter: source.VolumeCubicCentimeter,
+			Weight:                weights[i],
+			PortionPercent:        portion,
+			AllocatedAmount:       allocated,
+			UnitCostIncrease:      increase,
+			BatchID:               source.BatchID,
+		})
+	}
+	return result, nil
+}
+
+// PreviewGoodsReceiptAllocation resolves PO lines and returns the live
+// allocation preview without writing anything.
+func (s *Service) PreviewGoodsReceiptAllocation(ctx context.Context, input domain.GoodsReceiptInput) (*domain.CostAllocationResult, error) {
+	if err := s.validateGoodsReceiptHeader(&input); err != nil {
+		return nil, err
+	}
+	if input.ShippingCostPaidBy == "SUPPLIER" || !input.ShippingCost.GreaterThan(decimal.Zero) {
+		return &domain.CostAllocationResult{Method: input.CostAllocationMethod, ShippingCost: input.ShippingCost, Lines: []domain.CostAllocationLine{}}, nil
+	}
+	order, err := s.repo.GetPurchaseOrder(ctx, s.repo.DB(), input.PurchaseOrderID)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]domain.PurchaseOrderItemRow{}
+	for _, item := range order.Items {
+		refs[item.ID] = item
+	}
+	sources := make([]allocationSource, 0, len(input.Items))
+	for _, item := range input.Items {
+		ref, ok := refs[item.PurchaseOrderItemID]
+		if !ok {
+			return nil, fmt.Errorf("%w: item penerimaan tidak berasal dari PO ini", ErrInvalidInput)
+		}
+		factor, err := s.repo.ItemConversionFactor(ctx, s.repo.DB(), ref.ItemType, ref.ProductID, ref.IngredientID, ref.UnitID)
+		if err != nil {
+			return nil, err
+		}
+		baseUnitCost := baseUnitCost(ref, order.ExchangeRate, factor)
+		sources = append(sources, allocationSource{
+			ItemType: ref.ItemType, ProductID: ref.ProductID, IngredientID: ref.IngredientID,
+			ItemCode: ref.ItemCode, ItemName: ref.ItemName,
+			BaseQuantityAccepted: round4(item.QuantityAccepted.Mul(factor)),
+			BaseUnitCost:         baseUnitCost,
+			WeightGram:           ref.WeightGram,
+			VolumeCubicCentimeter: ref.VolumeCubicCentimeter,
+		})
+	}
+	return calculateCostAllocation(sources, input.ShippingCost, input.CostAllocationMethod)
+}
+
+func baseUnitCost(ref domain.PurchaseOrderItemRow, exchangeRate, factor decimal.Decimal) decimal.Decimal {
+	if !positive(factor) || !positive(ref.QuantityOrdered) {
+		return decimal.Zero
+	}
+	discountPerUnit := ref.DiscountAmount.Div(ref.QuantityOrdered)
+	netUnit := ref.UnitPrice.Sub(discountPerUnit)
+	if netUnit.LessThan(decimal.Zero) {
+		netUnit = decimal.Zero
+	}
+	return round4(netUnit.Mul(exchangeRate).Div(factor))
+}
+
+// PostGoodsReceipt performs the atomic GRN posting: batch FEFO creation, branch
+// balances, stock card, valuation layers, serial numbers, landed cost
+// allocation, PO receipt status, and audit — all in one DBTX transaction.
+func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) error {
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	receipt, err := s.repo.LockGoodsReceipt(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if receipt.Status != "DRAFT" {
+		return fmt.Errorf("%w: hanya draf penerimaan yang dapat diposting", ErrInvalidState)
+	}
+	order, err := s.repo.GetPurchaseOrder(ctx, tx, receipt.PurchaseOrderID)
+	if err != nil {
+		return err
+	}
+	if order.Status != "APPROVED" && order.Status != "PARTIALLY_RECEIVED" {
+		return fmt.Errorf("%w: status PO tidak mengizinkan penerimaan", ErrInvalidState)
+	}
+	orderItems := make(map[string]domain.PurchaseOrderItemRow, len(order.Items))
+	for _, item := range order.Items {
+		orderItems[item.ID] = item
+	}
+
+	type movementLine struct {
+		itemType    string
+		productID   *int
+		ingredientID *int
+		quantity    decimal.Decimal
+		unitCost    decimal.Decimal
+		batchID     string
+	}
+	movementLines := make([]movementLine, 0, len(receipt.Items))
+	allocSources := make([]allocationSource, 0, len(receipt.Items))
+	batchNumbers := make(map[string]string, len(receipt.Items))
+
+	for index, item := range receipt.Items {
+		ref, ok := orderItems[item.PurchaseOrderItemID]
+		if !ok {
+			return fmt.Errorf("%w: item penerimaan tidak lagi ditemukan pada PO", ErrInvalidInput)
+		}
+		if item.QuantityAccepted.GreaterThan(decimal.Zero) {
+			factor, err := s.repo.ItemConversionFactor(ctx, tx, item.ItemType, item.ProductID, item.IngredientID, item.UnitID)
+			if err != nil {
+				return err
+			}
+			baseQty := round4(item.QuantityAccepted.Mul(factor))
+			unitCost := baseUnitCost(ref, order.ExchangeRate, factor)
+			batchNumber := ""
+			if item.BatchNumber != nil {
+				batchNumber = strings.TrimSpace(*item.BatchNumber)
+			}
+			if batchNumber == "" {
+				batchNumber = fmt.Sprintf("%s-%02d", receipt.GoodsReceiptNumber, index+1)
+			}
+			batchID, err := s.repo.UpsertInventoryBatch(ctx, tx, item.ItemType, item.ProductID, item.IngredientID,
+				batchNumber, &order.VendorID, item.ExpiryDate, baseQty)
+			if err != nil {
+				return err
+			}
+			batchNumbers[item.ID] = batchNumber
+			if err := s.repo.SetGoodsReceiptItemBatch(ctx, tx, item.ID, batchID); err != nil {
+				return err
+			}
+			if err := s.repo.AddInventoryBatchStock(ctx, tx, batchID, receipt.DestinationOutletID, baseQty); err != nil {
+				return err
+			}
+			if err := s.repo.EnsureInventoryStock(ctx, tx, item.ItemType, item.ProductID, item.IngredientID, receipt.DestinationOutletID); err != nil {
+				return err
+			}
+			if err := s.repo.AddInventoryStock(ctx, tx, item.ItemType, item.ProductID, item.IngredientID, receipt.DestinationOutletID, baseQty); err != nil {
+				return err
+			}
+			if err := s.repo.InsertValuationLayer(ctx, tx, item.ItemType, item.ProductID, item.IngredientID,
+				receipt.DestinationOutletID, batchID, baseQty, unitCost); err != nil {
+				return err
+			}
+			if item.ItemType == "PRODUCT" {
+				for _, serial := range item.SerialNumbers {
+					if strings.TrimSpace(serial) == "" {
+						continue
+					}
+					if err := s.repo.UpsertSerialNumber(ctx, tx, item.ProductID, serial, batchID, receipt.DestinationOutletID, nil, nil); err != nil {
+						return err
+					}
+				}
+			}
+			movementLines = append(movementLines, movementLine{
+				itemType: item.ItemType, productID: item.ProductID, ingredientID: item.IngredientID,
+				quantity: baseQty, unitCost: unitCost, batchID: batchID,
+			})
+			allocSources = append(allocSources, allocationSource{
+				ItemType: item.ItemType, ProductID: item.ProductID, IngredientID: item.IngredientID,
+				ItemCode: item.ItemCode, ItemName: item.ItemName,
+				BaseQuantityAccepted: baseQty, BaseUnitCost: unitCost,
+				WeightGram: item.WeightGram, VolumeCubicCentimeter: item.VolumeCubicCentimeter,
+				BatchID: batchID,
+			})
+		}
+		if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityReceived); err != nil {
+			return err
+		}
+	}
+
+	movementID, err := s.repo.InsertStockMovement(ctx, tx, receipt.GoodsReceiptNumber, "purchasing-grn-"+receipt.ID,
+		receipt.DestinationOutletID, receipt.GoodsReceiptNumber, actorID, receipt.Notes, receipt.ID)
+	if err != nil {
+		return err
+	}
+	for _, line := range movementLines {
+		if err := s.repo.InsertStockMovementDetail(ctx, tx, movementID, line.itemType, line.productID, line.ingredientID,
+			line.quantity, line.unitCost, line.batchID); err != nil {
+			return err
+		}
+	}
+
+	if receipt.ShippingCost.GreaterThan(decimal.Zero) && receipt.ShippingCostPaidBy != "SUPPLIER" {
+		allocation, err := calculateCostAllocation(allocSources, receipt.ShippingCost, receipt.CostAllocationMethod)
+		if err != nil {
+			return err
+		}
+		for _, line := range allocation.Lines {
+			batchID := line.BatchID
+			if batchID == "" {
+				continue
+			}
+			if err := s.repo.InsertCostAdjustment(ctx, tx, line.ItemType, line.ProductID, line.IngredientID,
+				receipt.DestinationOutletID, batchID, line.AllocatedAmount, receipt.ID, actorID, strPtr("Alokasi ongkos kirim "+receipt.GoodsReceiptNumber)); err != nil {
+				return err
+			}
+			if err := s.repo.IncreaseValuationLayerCost(ctx, tx, batchID, receipt.DestinationOutletID,
+				line.ItemType, line.ProductID, line.IngredientID, line.UnitCostIncrease); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := s.repo.UpdatePurchaseOrderReceiptStatus(ctx, tx, order.ID); err != nil {
+		return err
+	}
+	if err := s.repo.SetGoodsReceiptPosted(ctx, tx, id); err != nil {
+		return err
+	}
+	newValues := auditIdentity(map[string]any{
+		"status":                 "RECEIVED",
+		"purchase_order_number":  order.PurchaseOrderNumber,
+		"shipping_cost":          receipt.ShippingCost,
+		"cost_allocation_method": receipt.CostAllocationMethod,
+		"item_count":             len(receipt.Items),
+	}, receipt.GoodsReceiptNumber, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "GOODS_RECEIPT", id, "POSTED", actorID, &receipt.DestinationOutletID, nil, nil, newValues); err != nil {
+		return err
+	}
+	for _, item := range receipt.Items {
+		if item.QuantityAccepted.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		payload := auditIdentity(map[string]any{
+			"quantity_accepted": item.QuantityAccepted,
+			"batch_id":          item.BatchID,
+			"item_type":         item.ItemType,
+		}, receipt.GoodsReceiptNumber, batchNumbers[item.ID], item.ItemName, item.ItemCode)
+		if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", id, "POSTED", actorID, &receipt.DestinationOutletID, nil, nil, payload); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit posting penerimaan: %w", err)
+	}
+	return nil
+}

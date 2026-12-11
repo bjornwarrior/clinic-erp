@@ -1,0 +1,56 @@
+package handler
+
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v4"
+	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/service"
+)
+
+func init() {
+	iam.RegisterGeneratedResources(ResourceDefinitions())
+}
+
+// RegisterRoutes wires every purchasing MVP-1 endpoint under /api/v1/purchasing.
+func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
+	svc := service.New(repository.New(db))
+	h := NewHandler(svc)
+
+	g := v1.Group("/purchasing", mw.Authenticate)
+
+	g.GET("/options", h.Options, mw.RequirePermission("purchasing:request:read"))
+
+	// --- Purchase Requests ---------------------------------------------------
+	g.GET("/requests", h.ListPurchaseRequests, mw.RequirePermission("purchasing:request:read"))
+	g.GET("/requests/approved", h.ApprovedPurchaseRequests, mw.RequirePermission("purchasing:order:create"))
+	g.GET("/requests/:id", h.GetPurchaseRequest, mw.RequirePermission("purchasing:request:read"))
+	g.POST("/requests", h.CreatePurchaseRequest, mw.RequirePermission("purchasing:request:create"))
+	g.PUT("/requests/:id", h.UpdatePurchaseRequest, mw.RequirePermission("purchasing:request:create"))
+	g.POST("/requests/:id/submit", h.SubmitPurchaseRequest, mw.RequirePermission("purchasing:request:create"))
+	g.POST("/requests/:id/approve-level-1", h.ApprovePurchaseRequestLevel1, mw.RequirePermission("purchasing:request:approve_l1"))
+	g.POST("/requests/:id/approve-level-2", h.ApprovePurchaseRequestLevel2, mw.RequirePermission("purchasing:request:approve_l2"))
+	g.POST("/requests/:id/reject", h.RejectPurchaseRequest, mw.RequirePermission("purchasing:request:approve_l1"))
+	g.POST("/requests/:id/cancel", h.CancelPurchaseRequest, mw.RequirePermission("purchasing:request:create"))
+
+	// --- Purchase Orders -----------------------------------------------------
+	g.GET("/orders", h.ListPurchaseOrders, mw.RequirePermission("purchasing:order:read"))
+	g.GET("/orders/available", h.AvailablePurchaseOrders, mw.RequirePermission("purchasing:receipt:create"))
+	g.GET("/orders/:id", h.GetPurchaseOrder, mw.RequirePermission("purchasing:order:read"))
+	g.POST("/orders", h.CreatePurchaseOrder, mw.RequirePermission("purchasing:order:create"))
+	g.PUT("/orders/:id", h.UpdatePurchaseOrder, mw.RequirePermission("purchasing:order:create"))
+	g.POST("/orders/:id/submit", h.SubmitPurchaseOrder, mw.RequirePermission("purchasing:order:create"))
+	g.POST("/orders/:id/approve", h.ApprovePurchaseOrder, mw.RequirePermission("purchasing:order:approve"))
+	g.POST("/orders/:id/cancel", h.CancelPurchaseOrder, mw.RequirePermission("purchasing:order:approve"))
+	g.POST("/orders/:id/close", h.ClosePurchaseOrder, mw.RequirePermission("purchasing:order:approve"))
+
+	// --- Goods Receipts ------------------------------------------------------
+	g.GET("/receipts", h.ListGoodsReceipts, mw.RequirePermission("purchasing:receipt:read"))
+	g.GET("/receipts/:id", h.GetGoodsReceipt, mw.RequirePermission("purchasing:receipt:read"))
+	g.POST("/receipts/preview-allocation", h.PreviewGoodsReceiptAllocation, mw.RequirePermission("purchasing:receipt:create"))
+	g.POST("/receipts", h.CreateGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))
+	g.POST("/receipts/:id/post", h.PostGoodsReceipt, mw.RequirePermission("purchasing:receipt:post"))
+
+	// --- Audit trail ---------------------------------------------------------
+	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("purchasing:audit:read"))
+}

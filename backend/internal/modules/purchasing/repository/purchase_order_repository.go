@@ -1,0 +1,474 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+)
+
+var purchaseOrderSortColumns = map[string]string{
+	"purchase_order_number":  "po.purchase_order_number",
+	"created_at":             "po.created_at",
+	"expected_delivery_date": "po.expected_delivery_date",
+	"vendor_name":            "v.name",
+	"outlet_name":            "o.name",
+	"total_amount":           "po.total_amount",
+	"status":                 "po.status",
+}
+
+const purchaseOrderBase = `
+FROM purchasing.purchase_orders po
+JOIN master.vendors v ON v.id = po.vendor_id
+JOIN master.outlets o ON o.id = po.destination_outlet_id
+JOIN master.companies c ON c.id = po.buyer_company_id
+JOIN iam.users cu ON cu.id = po.created_by_user_id
+LEFT JOIN iam.users au ON au.id = po.approved_by_user_id`
+
+func purchaseOrderConditions(f domain.PurchaseOrderFilter, outletScope *int) (string, []any) {
+	conditions := []string{"1 = 1"}
+	var args []any
+	idx := 1
+	add := func(cond string, value any) {
+		conditions = append(conditions, fmt.Sprintf(cond, argument(idx)))
+		args = append(args, value)
+		idx++
+	}
+	if f.OutletID != nil {
+		add("po.destination_outlet_id = %s", *f.OutletID)
+	} else if outletScope != nil {
+		add("po.destination_outlet_id = %s", *outletScope)
+	}
+	if f.VendorID != nil {
+		add("po.vendor_id = %s", *f.VendorID)
+	}
+	if f.BuyerCompanyID != nil {
+		add("po.buyer_company_id = %s", *f.BuyerCompanyID)
+	}
+	if v := strings.TrimSpace(f.Status); v != "" {
+		add("po.status = %s", v)
+	}
+	if v := strings.TrimSpace(f.DateFrom); v != "" {
+		add("po.created_at::date >= %s::date", v)
+	}
+	if v := strings.TrimSpace(f.DateTo); v != "" {
+		add("po.created_at::date <= %s::date", v)
+	}
+	if v := strings.TrimSpace(f.Search); v != "" {
+		pattern := "%" + v + "%"
+		conditions = append(conditions, fmt.Sprintf(
+			`(po.purchase_order_number ILIKE %s OR v.name ILIKE %s OR COALESCE(po.notes, '') ILIKE %s
+			  OR EXISTS (SELECT 1 FROM purchasing.purchase_order_items poi
+			             JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+			             JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
+			             WHERE poi.purchase_order_id = po.id AND pr.purchase_request_number ILIKE %s))`,
+			argument(idx), argument(idx), argument(idx), argument(idx)))
+		args = append(args, pattern)
+		idx++
+	}
+	return "WHERE " + strings.Join(conditions, " AND "), args
+}
+
+func (r *Repository) ListPurchaseOrders(ctx context.Context, f domain.PurchaseOrderFilter, outletScope *int) ([]domain.PurchaseOrderRow,
+	int64, *domain.PurchaseOrderSummary, error) {
+	where, args := purchaseOrderConditions(f, outletScope)
+	var total int64
+	if err := r.db.QueryRow(ctx, "SELECT COUNT(*) "+purchaseOrderBase+" "+where, args...).Scan(&total); err != nil {
+		return nil, 0, nil, fmt.Errorf("hitung pesanan pembelian: %w", err)
+	}
+	summary := &domain.PurchaseOrderSummary{}
+	var orderValue string
+	summarySQL := `SELECT COUNT(*),
+		COUNT(*) FILTER (WHERE po.status = 'SUBMITTED'),
+		COUNT(*) FILTER (WHERE po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')),
+		COALESCE(SUM(po.total_amount) FILTER (WHERE po.status <> 'CANCELLED'), 0)::text
+		` + purchaseOrderBase + " " + where
+	if err := r.db.QueryRow(ctx, summarySQL, args...).Scan(&summary.TotalOrders, &summary.PendingApproval, &summary.PendingReceipt, &orderValue); err != nil {
+		return nil, 0, nil, fmt.Errorf("ringkasan pesanan pembelian: %w", err)
+	}
+	summary.TotalOrderValue = dec(orderValue)
+
+	query := `SELECT po.id::text, po.purchase_order_number, po.vendor_id, v.name, po.buyer_company_id, c.name,
+		po.destination_outlet_id, o.name, po.purchase_request_id::text,
+		COALESCE((SELECT ARRAY_AGG(DISTINCT pr.purchase_request_number)
+			FROM purchasing.purchase_order_items poi
+			JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+			JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
+			WHERE poi.purchase_order_id = po.id), ARRAY[]::varchar[]),
+		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
+		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
+		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
+		po.approved_by_user_id::text, au.full_name, po.approved_at,
+		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		po.created_at, po.updated_at
+		` + purchaseOrderBase + " " + where + " ORDER BY " +
+		sortedClause(f.SortBy, f.SortDir, purchaseOrderSortColumns, "po.created_at DESC") +
+		fmt.Sprintf(" LIMIT %s OFFSET %s", argument(len(args)+1), argument(len(args)+2))
+	args = append(args, f.Limit, (f.Page-1)*f.Limit)
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("daftar pesanan pembelian: %w", err)
+	}
+	defer rows.Close()
+	items := make([]domain.PurchaseOrderRow, 0)
+	for rows.Next() {
+		row, err := scanPurchaseOrderHeader(rows)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		items = append(items, *row)
+	}
+	return items, total, summary, rows.Err()
+}
+
+func scanPurchaseOrderHeader(rows rowScanner) (*domain.PurchaseOrderRow, error) {
+	var row domain.PurchaseOrderRow
+	var expected string
+	var rate, subtotal, discount, tax, total, qtyOrdered, qtyReceived string
+	var createdName, approvedID, approvedName *string
+	if err := rows.Scan(&row.ID, &row.PurchaseOrderNumber, &row.VendorID, &row.VendorName,
+		&row.BuyerCompanyID, &row.CompanyName, &row.DestinationOutletID, &row.OutletName,
+		&row.PurchaseRequestID, &row.PurchaseRequestNumbers, &row.CurrencyCode, &rate, &subtotal, &discount,
+		&tax, &total, &row.Status, &expected, &row.PaymentTerms, &row.Notes,
+		&row.CreatedByUserID, &createdName, &approvedID, &approvedName, &row.ApprovedAt,
+		&row.ItemCount, &qtyOrdered, &qtyReceived, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		return nil, err
+	}
+	if expected != "" {
+		row.ExpectedDeliveryDate = &expected
+	}
+	row.CreatedByName = createdName
+	row.ApprovedByUserID = approvedID
+	row.ApprovedByName = approvedName
+	row.ExchangeRate = dec(rate)
+	row.SubtotalAmount = dec(subtotal)
+	row.DiscountAmount = dec(discount)
+	row.TaxAmount = dec(tax)
+	row.TotalAmount = dec(total)
+	row.TotalQuantityOrdered = dec(qtyOrdered)
+	row.TotalQuantityReceived = dec(qtyReceived)
+	return &row, nil
+}
+
+func (r *Repository) GetPurchaseOrder(ctx context.Context, exec DBTX, id string) (*domain.PurchaseOrderRow, error) {
+	query := `SELECT po.id::text, po.purchase_order_number, po.vendor_id, v.name, po.buyer_company_id, c.name,
+		po.destination_outlet_id, o.name, po.purchase_request_id::text,
+		COALESCE((SELECT ARRAY_AGG(DISTINCT pr.purchase_request_number)
+			FROM purchasing.purchase_order_items poi
+			JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+			JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
+			WHERE poi.purchase_order_id = po.id), ARRAY[]::varchar[]),
+		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
+		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
+		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
+		po.approved_by_user_id::text, au.full_name, po.approved_at,
+		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		po.created_at, po.updated_at
+		` + purchaseOrderBase + ` WHERE po.id = $1`
+	row, err := scanPurchaseOrderHeader(exec.QueryRow(ctx, query, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil pesanan pembelian: %w", err)
+	}
+	row.Items, err = r.purchaseOrderItems(ctx, exec, id)
+	if err != nil {
+		return nil, err
+	}
+	row.Receipts, err = r.GoodsReceiptsByOrder(ctx, exec, id)
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID string) ([]domain.PurchaseOrderItemRow, error) {
+	rows, err := exec.Query(ctx, `SELECT poi.id::text, poi.purchase_order_id::text, poi.purchase_request_item_id::text,
+		poi.item_type, poi.product_id, poi.ingredient_id,
+		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		poi.unit_id, u.code, u.name,
+		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
+		poi.tax_amount::text, poi.subtotal_amount::text, poi.quantity_received::text,
+		GREATEST(poi.quantity_ordered - poi.quantity_received, 0)::text, poi.buyer_company_id,
+		COALESCE(p.weight_gram, i.weight_gram, 0)::text,
+		COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::text,
+		poi.created_at, poi.updated_at
+		FROM purchasing.purchase_order_items poi
+		JOIN master.units u ON u.id = poi.unit_id
+		LEFT JOIN master.products p ON p.id = poi.product_id
+		LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
+		WHERE poi.purchase_order_id = $1
+		ORDER BY COALESCE(p.name, i.name)`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil item pesanan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.PurchaseOrderItemRow, 0)
+	for rows.Next() {
+		var item domain.PurchaseOrderItemRow
+		var qty, price, disc, rate, tax, subtotal, received, remaining, weight, volume string
+		if err := rows.Scan(&item.ID, &item.PurchaseOrderID, &item.PurchaseRequestItemID, &item.ItemType,
+			&item.ProductID, &item.IngredientID, &item.ItemCode, &item.ItemName,
+			&item.UnitID, &item.UnitCode, &item.UnitName, &qty, &price, &disc, &rate, &tax, &subtotal,
+			&received, &remaining, &item.BuyerCompanyID, &weight, &volume, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		item.QuantityOrdered = dec(qty)
+		item.UnitPrice = dec(price)
+		item.DiscountAmount = dec(disc)
+		item.TaxRate = dec(rate)
+		item.TaxAmount = dec(tax)
+		item.SubtotalAmount = dec(subtotal)
+		item.QuantityReceived = dec(received)
+		item.RemainingQuantity = dec(remaining)
+		item.WeightGram = dec(weight)
+		item.VolumeCubicCentimeter = dec(volume)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func scanPurchaseOrderRow(row rowScanner) (*domain.PurchaseOrderRow, error) {
+	return scanPurchaseOrderHeader(row)
+}
+
+func (r *Repository) CreatePurchaseOrder(ctx context.Context, exec DBTX, input domain.PurchaseOrderInput, number, actorID string,
+	subtotal, discount, tax, total decimal.Decimal) (string, error) {
+	var id string
+	primaryPR := ""
+	if len(input.PurchaseRequestIDs) > 0 {
+		primaryPR = input.PurchaseRequestIDs[0]
+	}
+	if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_orders
+		(purchase_order_number, vendor_id, buyer_company_id, destination_outlet_id, purchase_request_id,
+		 currency_code, exchange_rate, subtotal_amount, discount_amount, tax_amount, total_amount,
+		 status, expected_delivery_date, payment_terms, notes, created_by_user_id)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6, $7, $8, $9, $10, $11, 'DRAFT',
+		 NULLIF($12, '')::date, $13, $14, $15::uuid)
+		RETURNING id::text`,
+		number, input.VendorID, input.BuyerCompanyID, input.DestinationOutletID, primaryPR,
+		strings.ToUpper(strings.TrimSpace(input.CurrencyCode)), input.ExchangeRate,
+		subtotal, discount, tax, total, stringPtrValue(input.ExpectedDeliveryDate),
+		input.PaymentTerms, input.Notes, actorID).Scan(&id); err != nil {
+		return "", fmt.Errorf("buat pesanan pembelian: %w", err)
+	}
+	for _, item := range input.Items {
+		if _, err := exec.Exec(ctx, `INSERT INTO purchasing.purchase_order_items
+			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
+			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
+			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
+			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID); err != nil {
+			return "", fmt.Errorf("simpan item pesanan: %w", err)
+		}
+	}
+	return id, nil
+}
+
+func (r *Repository) UpdatePurchaseOrder(ctx context.Context, exec DBTX, id string, input domain.PurchaseOrderInput,
+	subtotal, discount, tax, total decimal.Decimal) error {
+	primaryPR := ""
+	if len(input.PurchaseRequestIDs) > 0 {
+		primaryPR = input.PurchaseRequestIDs[0]
+	}
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.purchase_orders
+		SET vendor_id = $2, buyer_company_id = $3, destination_outlet_id = $4,
+			purchase_request_id = NULLIF($5, '')::uuid, currency_code = $6, exchange_rate = $7,
+			subtotal_amount = $8, discount_amount = $9, tax_amount = $10, total_amount = $11,
+			expected_delivery_date = NULLIF($12, '')::date, payment_terms = $13, notes = $14, updated_at = NOW()
+		WHERE id = $1 AND status = 'DRAFT'`,
+		id, input.VendorID, input.BuyerCompanyID, input.DestinationOutletID, primaryPR,
+		strings.ToUpper(strings.TrimSpace(input.CurrencyCode)), input.ExchangeRate, subtotal, discount, tax, total,
+		stringPtrValue(input.ExpectedDeliveryDate), input.PaymentTerms, input.Notes)
+	if err != nil {
+		return fmt.Errorf("ubah pesanan pembelian: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
+	}
+	if _, err := exec.Exec(ctx, `DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id = $1`, id); err != nil {
+		return fmt.Errorf("hapus item pesanan: %w", err)
+	}
+	for _, item := range input.Items {
+		if _, err := exec.Exec(ctx, `INSERT INTO purchasing.purchase_order_items
+			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
+			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
+			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
+			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID); err != nil {
+			return fmt.Errorf("simpan item pesanan: %w", err)
+		}
+	}
+	return nil
+}
+
+func (r *Repository) UpdatePurchaseOrderStatus(ctx context.Context, exec DBTX, id string, fromStatuses []string, toStatus string) error {
+	placeholders := make([]string, len(fromStatuses))
+	args := []any{id, toStatus}
+	for i, status := range fromStatuses {
+		placeholders[i] = argument(i + 3)
+		args = append(args, status)
+	}
+	tag, err := exec.Exec(ctx, fmt.Sprintf(`UPDATE purchasing.purchase_orders SET status = $2, updated_at = NOW()
+		WHERE id = $1 AND status IN (%s)`, strings.Join(placeholders, ", ")), args...)
+	if err != nil {
+		return fmt.Errorf("ubah status pesanan: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
+	}
+	return nil
+}
+
+func (r *Repository) ApprovePurchaseOrder(ctx context.Context, exec DBTX, id, actorID string) error {
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.purchase_orders
+		SET status = 'APPROVED', approved_by_user_id = $2::uuid, approved_at = NOW(), updated_at = NOW()
+		WHERE id = $1 AND status = 'SUBMITTED'`, id, actorID)
+	if err != nil {
+		return fmt.Errorf("setujui pesanan: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
+	}
+	return nil
+}
+
+// PurchaseOrderItemsForApproval returns lines with their PR reference so the
+// service can raise quantity_ordered inside the same transaction.
+type PurchaseOrderItemApproval struct {
+	ID                    string
+	PurchaseRequestItemID *string
+	QuantityOrdered       decimal.Decimal
+}
+
+func (r *Repository) PurchaseOrderItemsForApproval(ctx context.Context, exec DBTX, orderID string) ([]PurchaseOrderItemApproval, error) {
+	rows, err := exec.Query(ctx, `SELECT id::text, purchase_request_item_id::text, quantity_ordered::text
+		FROM purchasing.purchase_order_items WHERE purchase_order_id = $1 ORDER BY created_at`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PurchaseOrderItemApproval, 0)
+	for rows.Next() {
+		var item PurchaseOrderItemApproval
+		var qty string
+		if err := rows.Scan(&item.ID, &item.PurchaseRequestItemID, &qty); err != nil {
+			return nil, err
+		}
+		item.QuantityOrdered = dec(qty)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) PurchaseRequestIDsForOrder(ctx context.Context, exec DBTX, orderID string) ([]string, error) {
+	rows, err := exec.Query(ctx, `SELECT DISTINCT pri.purchase_request_id::text
+		FROM purchasing.purchase_order_items poi
+		JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+		WHERE poi.purchase_order_id = $1`, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (r *Repository) UpdatePurchaseOrderReceiptStatus(ctx context.Context, exec DBTX, orderID string) error {
+	if _, err := exec.Exec(ctx, `UPDATE purchasing.purchase_orders po
+		SET status = CASE
+			WHEN NOT EXISTS (
+				SELECT 1 FROM purchasing.purchase_order_items poi
+				WHERE poi.purchase_order_id = po.id AND poi.quantity_received < poi.quantity_ordered
+			) THEN 'RECEIVED'
+			ELSE 'PARTIALLY_RECEIVED' END,
+			updated_at = NOW()
+		WHERE po.id = $1 AND po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')`, orderID); err != nil {
+		return fmt.Errorf("perbarui status penerimaan PO: %w", err)
+	}
+	return nil
+}
+
+// AddReceivedQuantity raises quantity_received for one PO line with an
+// over-receipt guard.
+func (r *Repository) AddReceivedQuantity(ctx context.Context, exec DBTX, orderItemID string, quantity decimal.Decimal) error {
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.purchase_order_items
+		SET quantity_received = quantity_received + $2, updated_at = NOW()
+		WHERE id = $1 AND quantity_received + $2 <= quantity_ordered`, orderItemID, quantity)
+	if err != nil {
+		return fmt.Errorf("perbarui kuantitas diterima: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan", ErrInvalidInput)
+	}
+	return nil
+}
+
+// LockPurchaseOrderStatus locks the PO header for a state transition.
+func (r *Repository) LockPurchaseOrderStatus(ctx context.Context, exec DBTX, id string) (string, error) {
+	var status string
+	err := exec.QueryRow(ctx, `SELECT status FROM purchasing.purchase_orders WHERE id = $1 FOR UPDATE`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("kunci pesanan pembelian: %w", err)
+	}
+	return status, nil
+}
+
+func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int) ([]domain.PurchaseOrderRow, error) {
+	where := "WHERE po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')"
+	args := []any{}
+	if outletScope != nil {
+		where += " AND po.destination_outlet_id = $1"
+		args = append(args, *outletScope)
+	}
+	rows, err := r.db.Query(ctx, `SELECT po.id::text, po.purchase_order_number, po.vendor_id, v.name, po.buyer_company_id, c.name,
+		po.destination_outlet_id, o.name, po.purchase_request_id::text, ARRAY[]::varchar[],
+		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
+		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
+		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
+		po.approved_by_user_id::text, au.full_name, po.approved_at,
+		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		po.created_at, po.updated_at
+		`+purchaseOrderBase+` `+where+` ORDER BY po.created_at DESC LIMIT 100`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("daftar PO siap terima: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.PurchaseOrderRow, 0)
+	for rows.Next() {
+		row, err := scanPurchaseOrderHeader(rows)
+		if err != nil {
+			return nil, err
+		}
+		items, err := r.purchaseOrderItems(ctx, r.db, row.ID)
+		if err != nil {
+			return nil, err
+		}
+		row.Items = items
+		out = append(out, *row)
+	}
+	return out, rows.Err()
+}
