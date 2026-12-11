@@ -697,12 +697,9 @@ SELECT 'f1100000-0000-4000-8000-000000000202', 'PRODUCT',
 
 -- -----------------------------------------------------------------------------
 -- 10. AUDIT TRAIL (CREATED / SUBMITTED / APPROVED / REJECTED / POSTED)
+-- Insert bersifat anti-join: baris yang sudah ada (termasuk aksi live pengguna)
+-- tidak pernah dihapus/diduplikasi saat seeder dijalankan ulang.
 -- -----------------------------------------------------------------------------
-DELETE FROM purchasing.purchasing_audit_logs
- WHERE entity_id IN (SELECT id FROM purchasing.purchase_requests WHERE purchase_request_number LIKE 'PR-202612-%')
-    OR entity_id IN (SELECT id FROM purchasing.purchase_orders WHERE purchase_order_number LIKE 'PO-202612-%')
-    OR entity_id IN (SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number LIKE 'GRN-202612-%');
-
 INSERT INTO purchasing.purchasing_audit_logs
     (entity_type, entity_id, action, actor_user_id, actor_name, outlet_id, reason, old_values, new_values, created_at)
 SELECT v.entity_type, v.entity_id, v.action,
@@ -939,6 +936,15 @@ SELECT v.entity_type, v.entity_id, v.action,
      (SELECT id FROM master.outlets WHERE code = 'OUT-BKS-01'), NULL,
      jsonb_build_object('document_number', 'GRN-202612-0003', 'status', 'DRAFT'),
      '2026-12-11 11:00:00+07'::timestamptz)
-  ) AS v(entity_type, entity_id, action, actor, outlet_id, reason, new_values, created_at);
+  ) AS v(entity_type, entity_id, action, actor, outlet_id, reason, new_values, created_at)
+ WHERE NOT EXISTS (
+    SELECT 1
+      FROM purchasing.purchasing_audit_logs l
+     WHERE l.entity_type = v.entity_type
+       AND l.entity_id = v.entity_id
+       AND (l.action = v.action OR (v.action = 'SUBMITTED' AND l.action = 'SUBMIT'))
+       AND COALESCE(l.new_values->>'item_code', '') = COALESCE(v.new_values::jsonb->>'item_code', '')
+       AND COALESCE(l.new_values->>'batch_number', '') = COALESCE(v.new_values::jsonb->>'batch_number', '')
+ );
 
 COMMIT;
