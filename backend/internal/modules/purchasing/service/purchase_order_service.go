@@ -68,6 +68,13 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 		input.PurchaseRequestIDs = nil
 	}
 
+	rules, err := s.repo.ListApplicableDiscountRules(ctx, exec, input.VendorID)
+	if err != nil {
+		return zero, zero, zero, zero, err
+	}
+	input.AppliedDiscounts = nil
+	lineDiscountBase := make([]decimal.Decimal, len(input.Items))
+
 	reserved := map[string]decimal.Decimal{}
 	subtotal, discount, tax, total := zero, zero, zero, zero
 	for i := range input.Items {
@@ -89,6 +96,41 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 			item.BuyerCompanyID = input.BuyerCompanyID
 		}
 		gross := round4(item.QuantityOrdered.Mul(item.UnitPrice))
+		lineDiscountBase[i] = gross
+
+		// Rule-based line and quantity-tier discounts stack on top of any manual
+		// discount the buyer typed, but never exceed the gross line value.
+		for _, rule := range rules {
+			if rule.DiscountCategory != "ITEM_LINE_DISCOUNT" && rule.DiscountCategory != "MINIMUM_QUANTITY_TIER" {
+				continue
+			}
+			if !discountRuleMatchesItem(rule, item) {
+				continue
+			}
+			if rule.DiscountCategory == "MINIMUM_QUANTITY_TIER" && rule.MinimumQuantity.GreaterThan(item.QuantityOrdered) {
+				continue
+			}
+			ruleAmount := discountRuleAmount(rule, gross)
+			if !ruleAmount.GreaterThan(zero) {
+				continue
+			}
+			remaining := gross.Sub(item.DiscountAmount)
+			if ruleAmount.GreaterThan(remaining) {
+				ruleAmount = remaining
+			}
+			if !ruleAmount.GreaterThan(zero) {
+				continue
+			}
+			item.DiscountAmount = item.DiscountAmount.Add(ruleAmount)
+			input.AppliedDiscounts = append(input.AppliedDiscounts, domain.AppliedDiscountInput{
+				PurchaseOrderItemIndex: i,
+				VendorDiscountRuleID:   &rule.ID,
+				DiscountCategory:       rule.DiscountCategory,
+				DiscountSource:         "RULE",
+				AppliedPercentage:      appliedRulePercentage(rule, gross, ruleAmount),
+				AppliedAmount:          round4(ruleAmount),
+			})
+		}
 		if item.DiscountAmount.GreaterThan(gross) {
 			return zero, zero, zero, zero, fmt.Errorf("%w: diskon baris melebihi nilai bruto", ErrInvalidInput)
 		}
@@ -117,8 +159,129 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 		discount = discount.Add(item.DiscountAmount)
 		tax = tax.Add(lineTax)
 	}
+
+	// Order-threshold discount: computed after line discounts, then propagated
+	// proportionally by net value so inventory valuation (HPP) reflects it.
+	var bestOrderRule *domain.VendorDiscountRuleRow
+	bestOrderAmount := zero
+	for idx := range rules {
+		rule := &rules[idx]
+		if rule.DiscountCategory != "MINIMUM_ORDER_AMOUNT" || !rule.MinimumOrderAmount.GreaterThan(zero) {
+			continue
+		}
+		if subtotal.LessThan(rule.MinimumOrderAmount) {
+			continue
+		}
+		candidate := discountRuleAmount(*rule, subtotal)
+		if candidate.GreaterThan(bestOrderAmount) {
+			bestOrderRule = rule
+			bestOrderAmount = candidate
+		}
+	}
+	if bestOrderRule != nil && bestOrderAmount.GreaterThan(zero) {
+		if bestOrderAmount.GreaterThan(subtotal) {
+			bestOrderAmount = subtotal
+		}
+		netBases := make([]decimal.Decimal, len(input.Items))
+		for i := range input.Items {
+			netBases[i] = input.Items[i].SubtotalAmount
+		}
+		allocated := zero
+		for i := range input.Items {
+			item := &input.Items[i]
+			var share decimal.Decimal
+			if i == len(input.Items)-1 {
+				share = round4(bestOrderAmount.Sub(allocated))
+				if share.LessThan(zero) {
+					share = zero
+				}
+			} else if subtotal.GreaterThan(zero) {
+				share = round4(bestOrderAmount.Mul(netBases[i]).Div(subtotal))
+			}
+			allocated = allocated.Add(share)
+			item.DiscountAmount = item.DiscountAmount.Add(share)
+			gross := lineDiscountBase[i]
+			if item.DiscountAmount.GreaterThan(gross) {
+				item.DiscountAmount = gross
+			}
+			item.SubtotalAmount = round4(gross.Sub(item.DiscountAmount))
+			item.TaxAmount = round4(item.SubtotalAmount.Mul(item.TaxRate).Div(decimal.NewFromInt(100)))
+		}
+		input.OrderDiscountRuleID = &bestOrderRule.ID
+		input.OrderDiscountAmount = round4(bestOrderAmount)
+		if subtotal.GreaterThan(zero) {
+			input.OrderDiscountPercentage = round4(bestOrderAmount.Mul(decimal.NewFromInt(100)).Div(subtotal))
+		}
+		input.AppliedDiscounts = append(input.AppliedDiscounts, domain.AppliedDiscountInput{
+			PurchaseOrderItemIndex: -1,
+			VendorDiscountRuleID:   &bestOrderRule.ID,
+			DiscountCategory:       "MINIMUM_ORDER_AMOUNT",
+			DiscountSource:         "RULE",
+			AppliedPercentage:      appliedRulePercentage(*bestOrderRule, subtotal, bestOrderAmount),
+			AppliedAmount:          round4(bestOrderAmount),
+		})
+		// Recompute aggregates from the adjusted lines.
+		subtotal, discount, tax = zero, zero, zero
+		for i := range input.Items {
+			subtotal = subtotal.Add(input.Items[i].SubtotalAmount)
+			discount = discount.Add(input.Items[i].DiscountAmount)
+			tax = tax.Add(input.Items[i].TaxAmount)
+		}
+	}
+
+	// Early-payment term is informational on the PO; the actual cash discount is
+	// applied when Finance pays the vendor bill before the deadline.
+	for idx := range rules {
+		rule := &rules[idx]
+		if rule.DiscountCategory != "EARLY_PAYMENT_TERM" {
+			continue
+		}
+		input.EarlyPaymentRuleID = &rule.ID
+		input.NormalPaymentTermDays = rule.NormalPaymentTermDays
+		input.DiscountPaymentTermDays = rule.DiscountPaymentTermDays
+		input.EarlyPaymentDiscountPercentage = rule.DiscountPercentage
+		if input.PaymentTerms == nil || strings.TrimSpace(*input.PaymentTerms) == "" {
+			label := fmt.Sprintf("%s/%d n/%d", rule.DiscountPercentage.StringFixed(2), rule.DiscountPaymentTermDays, rule.NormalPaymentTermDays)
+			input.PaymentTerms = &label
+		}
+		break
+	}
+	if input.NormalPaymentTermDays <= 0 {
+		input.NormalPaymentTermDays = 30
+	}
+
 	total = subtotal.Add(tax)
 	return round4(subtotal), round4(discount), round4(tax), round4(total), nil
+}
+
+func discountRuleMatchesItem(rule domain.VendorDiscountRuleRow, item *domain.PurchaseOrderItemInput) bool {
+	if rule.ItemType == nil || strings.TrimSpace(*rule.ItemType) == "" {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(*rule.ItemType), item.ItemType) {
+		return false
+	}
+	if item.ItemType == "PRODUCT" {
+		return rule.ProductID != nil && item.ProductID != nil && *rule.ProductID == *item.ProductID
+	}
+	return rule.IngredientID != nil && item.IngredientID != nil && *rule.IngredientID == *item.IngredientID
+}
+
+func discountRuleAmount(rule domain.VendorDiscountRuleRow, base decimal.Decimal) decimal.Decimal {
+	if strings.EqualFold(rule.DiscountValueType, "FIXED_AMOUNT") {
+		return round4(rule.DiscountFixedAmount)
+	}
+	return round4(base.Mul(rule.DiscountPercentage).Div(decimal.NewFromInt(100)))
+}
+
+func appliedRulePercentage(rule domain.VendorDiscountRuleRow, base, amount decimal.Decimal) decimal.Decimal {
+	if strings.EqualFold(rule.DiscountValueType, "FIXED_AMOUNT") {
+		if base.GreaterThan(decimal.Zero) {
+			return round4(amount.Mul(decimal.NewFromInt(100)).Div(base))
+		}
+		return decimal.Zero
+	}
+	return rule.DiscountPercentage
 }
 
 func (s *Service) CreatePurchaseOrder(ctx context.Context, input domain.PurchaseOrderInput, actorID string, outletScope *int) (string, error) {

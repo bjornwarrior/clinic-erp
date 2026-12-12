@@ -471,6 +471,9 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 	if err := s.repo.SetGoodsReceiptPosted(ctx, tx, id); err != nil {
 		return err
 	}
+	if err := s.autoDraftItemRequestTransfers(ctx, tx, receipt, order, actorID); err != nil {
+		return err
+	}
 	newValues := auditIdentity(map[string]any{
 		"status":                 "RECEIVED",
 		"purchase_order_number":  order.PurchaseOrderNumber,

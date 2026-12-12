@@ -17,6 +17,7 @@ var (
 	ErrNotFound          = repository.ErrNotFound
 	ErrDuplicate         = repository.ErrDuplicate
 	ErrInsufficientStock = repository.ErrInsufficientStock
+	ErrInvalidState      = repository.ErrInvalidState
 	ErrInvalidRequest    = errors.New("permintaan inventory tidak valid")
 )
 

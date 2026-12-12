@@ -1,0 +1,521 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/modules/delivery/domain"
+	"github.com/username/project-erp/backend/internal/modules/delivery/repository"
+)
+
+var (
+	ErrNotFound     = repository.ErrNotFound
+	ErrDuplicate    = repository.ErrDuplicate
+	ErrInvalidState = repository.ErrInvalidState
+	ErrInvalidInput = repository.ErrInvalidInput
+)
+
+type Service struct{ repo *repository.Repository }
+
+func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+
+type PageResult[T any] struct {
+	Items   []T   `json:"items"`
+	Total   int64 `json:"total"`
+	Page    int   `json:"page"`
+	Limit   int   `json:"limit"`
+	Summary any   `json:"summary,omitempty"`
+}
+
+func normalizePage(page, limit int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 || limit > 200 {
+		limit = 20
+	}
+	return page, limit
+}
+
+func round4(value decimal.Decimal) decimal.Decimal { return value.Round(4) }
+
+var validReferenceTypes = map[string]bool{
+	"PURCHASE_ORDER": true, "GOODS_RECEIPT": true, "SALES_ORDER": true,
+	"STOCK_TRANSFER": true, "FULFILLMENT_ORDER": true,
+}
+
+var validFreightTypes = map[string]bool{
+	"BASE_FREIGHT": true, "FUEL_SURCHARGE": true, "INSURANCE": true,
+	"LOADING_UNLOADING": true, "CUSTOMS_DUTY": true, "PACKING_FEE": true, "OTHER": true,
+}
+
+var validAllocationMethods = map[string]bool{
+	"BY_VOLUME": true, "BY_WEIGHT": true, "BY_QUANTITY": true, "BY_VALUE": true,
+}
+
+var validBearer = map[string]bool{"BUYER": true, "SELLER": true, "CUSTOMER": true}
+
+func (s *Service) ListShipments(ctx context.Context, f domain.ShipmentFilter, outletScope *int) (*PageResult[domain.ShipmentRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, summary, err := s.repo.ListShipments(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.ShipmentRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit, Summary: summary}, nil
+}
+
+func (s *Service) GetShipment(ctx context.Context, id string) (*domain.ShipmentRow, error) {
+	return s.repo.GetShipment(ctx, s.repo.DB(), id)
+}
+
+func (s *Service) Options(ctx context.Context) (*domain.Options, error) { return s.repo.Options(ctx) }
+
+func (s *Service) ListAuditLogs(ctx context.Context, f domain.AuditFilter, outletScope *int) (*PageResult[domain.AuditLogRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, err := s.repo.ListAuditLogs(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.AuditLogRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit}, nil
+}
+
+func validateItemReference(itemType string, productID, ingredientID *int) error {
+	switch strings.ToUpper(strings.TrimSpace(itemType)) {
+	case "PRODUCT":
+		if productID == nil || *productID <= 0 || ingredientID != nil {
+			return fmt.Errorf("%w: referensi produk tidak valid", ErrInvalidInput)
+		}
+	case "INGREDIENT":
+		if ingredientID == nil || *ingredientID <= 0 || productID != nil {
+			return fmt.Errorf("%w: referensi bahan baku tidak valid", ErrInvalidInput)
+		}
+	default:
+		return fmt.Errorf("%w: jenis item harus Produk atau Bahan Baku", ErrInvalidInput)
+	}
+	return nil
+}
+
+func (s *Service) validateInput(input *domain.ShipmentInput) (decimal.Decimal, decimal.Decimal, error) {
+	input.ReferenceType = strings.ToUpper(strings.TrimSpace(input.ReferenceType))
+	if !validReferenceTypes[input.ReferenceType] {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: jenis referensi pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	if strings.TrimSpace(input.ReferenceID) == "" {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: dokumen referensi wajib dipilih", ErrInvalidInput)
+	}
+	if input.CourierID <= 0 || input.CompanyID <= 0 {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: perusahaan dan kurir wajib dipilih", ErrInvalidInput)
+	}
+	if strings.TrimSpace(input.OriginAddress) == "" || strings.TrimSpace(input.DestinationAddress) == "" {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: alamat asal dan tujuan wajib diisi", ErrInvalidInput)
+	}
+	if input.TotalPackages <= 0 {
+		input.TotalPackages = 1
+	}
+	if len(input.Items) == 0 {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: surat jalan minimal memiliki satu item", ErrInvalidInput)
+	}
+	totalWeight, totalVolume := decimal.Zero, decimal.Zero
+	for i := range input.Items {
+		item := &input.Items[i]
+		item.ItemType = strings.ToUpper(strings.TrimSpace(item.ItemType))
+		if err := validateItemReference(item.ItemType, item.ProductID, item.IngredientID); err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		if item.UnitID <= 0 || !item.QuantityShipped.GreaterThan(decimal.Zero) {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("%w: satuan dan kuantitas kirim wajib valid", ErrInvalidInput)
+		}
+		if item.UnitValueAmount.LessThan(decimal.Zero) || item.WeightGram.LessThan(decimal.Zero) || item.VolumeCubicCentimeter.LessThan(decimal.Zero) {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("%w: nilai, berat, dan volume tidak boleh negatif", ErrInvalidInput)
+		}
+		totalWeight = totalWeight.Add(item.QuantityShipped.Mul(item.WeightGram))
+		totalVolume = totalVolume.Add(item.QuantityShipped.Mul(item.VolumeCubicCentimeter))
+	}
+	for i := range input.FreightCosts {
+		cost := &input.FreightCosts[i]
+		cost.CostType = strings.ToUpper(strings.TrimSpace(cost.CostType))
+		cost.PaymentBearer = strings.ToUpper(strings.TrimSpace(cost.PaymentBearer))
+		cost.CurrencyCode = strings.ToUpper(strings.TrimSpace(cost.CurrencyCode))
+		if cost.CurrencyCode == "" {
+			cost.CurrencyCode = "IDR"
+		}
+		if !cost.ExchangeRate.GreaterThan(decimal.Zero) {
+			cost.ExchangeRate = decimal.NewFromInt(1)
+		}
+		if !validFreightTypes[cost.CostType] {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("%w: komponen biaya pengiriman tidak dikenal", ErrInvalidInput)
+		}
+		if !validBearer[cost.PaymentBearer] {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("%w: penanggung biaya pengiriman harus Pembeli, Penjual, atau Pelanggan", ErrInvalidInput)
+		}
+		if cost.Amount.LessThan(decimal.Zero) {
+			return decimal.Zero, decimal.Zero, fmt.Errorf("%w: nominal biaya pengiriman tidak boleh negatif", ErrInvalidInput)
+		}
+	}
+	return round4(totalWeight), round4(totalVolume), nil
+}
+
+func (s *Service) CreateShipment(ctx context.Context, input domain.ShipmentInput, actorID string, outletScope *int) (string, error) {
+	totalWeight, totalVolume, err := s.validateInput(&input)
+	if err != nil {
+		return "", err
+	}
+	if outletScope != nil && input.ReferenceType == "STOCK_TRANSFER" {
+		input.SourceOutletID = outletScope
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	number, err := s.repo.NextShipmentNumber(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	id, err := s.repo.CreateShipment(ctx, tx, input, number, actorID, totalWeight, totalVolume)
+	if err != nil {
+		return "", err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "CREATED", actorID, input.SourceOutletID, input.Notes,
+		nil, map[string]any{
+			"status": "DRAFT", "shipment_number": number, "reference_type": input.ReferenceType,
+			"reference_number": input.ReferenceID, "item_count": len(input.Items),
+		}); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit surat jalan: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Service) AddFreightCost(ctx context.Context, id string, input domain.FreightCostInput, actorID string) error {
+	input.CostType = strings.ToUpper(strings.TrimSpace(input.CostType))
+	input.PaymentBearer = strings.ToUpper(strings.TrimSpace(input.PaymentBearer))
+	if !validFreightTypes[input.CostType] || !validBearer[input.PaymentBearer] {
+		return fmt.Errorf("%w: komponen biaya atau penanggung biaya tidak dikenal", ErrInvalidInput)
+	}
+	if input.Amount.LessThan(decimal.Zero) {
+		return fmt.Errorf("%w: nominal biaya tidak boleh negatif", ErrInvalidInput)
+	}
+	if strings.TrimSpace(input.CurrencyCode) == "" {
+		input.CurrencyCode = "IDR"
+	}
+	if !input.ExchangeRate.GreaterThan(decimal.Zero) {
+		input.ExchangeRate = decimal.NewFromInt(1)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if shipment.Status == "DELIVERED" || shipment.Status == "CANCELLED" {
+		return fmt.Errorf("%w: biaya tidak dapat diubah pada pengiriman %s", ErrInvalidState, shipment.Status)
+	}
+	if err := s.repo.AddFreightCost(ctx, tx, id, shipment.CompanyID, input); err != nil {
+		return err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "FREIGHT_ADDED", actorID, shipment.SourceOutletID, input.Notes,
+		nil, map[string]any{"shipment_number": shipment.ShipmentNumber, "cost_type": input.CostType, "amount": input.Amount}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) ManifestShipment(ctx context.Context, id, actorID string) error {
+	return s.transition(ctx, id, actorID, "MANIFESTED", "MANIFESTED")
+}
+
+func (s *Service) DispatchShipment(ctx context.Context, id, actorID string) error {
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.DispatchShipment(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := s.repo.MarkTransferInTransit(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "DISPATCHED", actorID, shipment.SourceOutletID, nil,
+		map[string]any{"status": shipment.Status},
+		map[string]any{"status": "IN_TRANSIT", "shipment_number": shipment.ShipmentNumber, "reference_number": shipment.ReferenceNumber}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) DeliverShipment(ctx context.Context, id string, input domain.DeliverInput, actorID string) error {
+	input.ReceivedByName = strings.TrimSpace(input.ReceivedByName)
+	if input.ReceivedByName == "" {
+		return fmt.Errorf("%w: nama penerima wajib diisi", ErrInvalidInput)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	for _, item := range input.Items {
+		if item.QuantityReceived.LessThan(decimal.Zero) || item.QuantityDamaged.LessThan(decimal.Zero) {
+			return fmt.Errorf("%w: kuantitas terima dan rusak tidak boleh negatif", ErrInvalidInput)
+		}
+	}
+	if err := s.repo.CompleteShipment(ctx, tx, id, input); err != nil {
+		return err
+	}
+	if err := s.repo.MarkTransferCompleted(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "DELIVERED", actorID, shipment.TargetOutletID, input.Notes,
+		map[string]any{"status": shipment.Status},
+		map[string]any{"status": "DELIVERED", "shipment_number": shipment.ShipmentNumber, "received_by": input.ReceivedByName}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) CancelShipment(ctx context.Context, id, actorID string, reason *string) error {
+	trimmed := ""
+	if reason != nil {
+		trimmed = strings.TrimSpace(*reason)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.CancelShipment(ctx, tx, id); err != nil {
+		return err
+	}
+	var reasonPtr *string
+	if trimmed != "" {
+		reasonPtr = &trimmed
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "CANCELLED", actorID, shipment.SourceOutletID, reasonPtr,
+		map[string]any{"status": shipment.Status},
+		map[string]any{"status": "CANCELLED", "shipment_number": shipment.ShipmentNumber}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) transition(ctx context.Context, id, actorID, target, action string) error {
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.SetShipmentStatus(ctx, tx, id, "DRAFT", "MANIFESTED", target); err != nil {
+		return err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, action, actorID, shipment.SourceOutletID, nil,
+		map[string]any{"status": shipment.Status},
+		map[string]any{"status": target, "shipment_number": shipment.ShipmentNumber}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// --- Landed cost allocation engine (4 methods) ------------------------------
+
+type allocationSource struct {
+	ShipmentItemID        string
+	ItemType              string
+	ProductID             *int
+	IngredientID          *int
+	ItemCode              string
+	ItemName              string
+	BatchID               *string
+	QuantityShipped       decimal.Decimal
+	UnitValueAmount       decimal.Decimal
+	WeightGram            decimal.Decimal
+	VolumeCubicCentimeter decimal.Decimal
+}
+
+// calculateAllocation distributes the freight amount by the chosen base. The
+// rounding remainder is pushed to the last line so the sum matches exactly.
+func calculateAllocation(sources []allocationSource, freight decimal.Decimal, method string) (*domain.AllocationResult, error) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if !validAllocationMethods[method] {
+		return nil, fmt.Errorf("%w: metode alokasi biaya tidak dikenal", ErrInvalidInput)
+	}
+	result := &domain.AllocationResult{Method: method, FreightAmount: freight, Lines: []domain.AllocationLine{}}
+	if !freight.GreaterThan(decimal.Zero) || len(sources) == 0 {
+		return result, nil
+	}
+	active := make([]allocationSource, 0, len(sources))
+	for _, source := range sources {
+		if source.QuantityShipped.GreaterThan(decimal.Zero) {
+			active = append(active, source)
+		}
+	}
+	if len(active) == 0 {
+		return nil, fmt.Errorf("%w: tidak ada kuantitas dikirim untuk dialokasikan", ErrInvalidInput)
+	}
+	weights := make([]decimal.Decimal, len(active))
+	totalWeight := decimal.Zero
+	for i, source := range active {
+		var weight decimal.Decimal
+		switch method {
+		case "BY_VOLUME":
+			if !source.VolumeCubicCentimeter.GreaterThan(decimal.Zero) {
+				return nil, fmt.Errorf("%w: volume item %s masih 0, lengkapi dimensi atau pilih metode lain", ErrInvalidInput, source.ItemName)
+			}
+			weight = source.QuantityShipped.Mul(source.VolumeCubicCentimeter)
+		case "BY_WEIGHT":
+			if !source.WeightGram.GreaterThan(decimal.Zero) {
+				return nil, fmt.Errorf("%w: berat item %s masih 0, lengkapi dimensi atau pilih metode lain", ErrInvalidInput, source.ItemName)
+			}
+			weight = source.QuantityShipped.Mul(source.WeightGram)
+		case "BY_QUANTITY":
+			weight = source.QuantityShipped
+		case "BY_VALUE":
+			weight = source.QuantityShipped.Mul(source.UnitValueAmount)
+		}
+		weights[i] = round4(weight)
+		totalWeight = totalWeight.Add(weights[i])
+	}
+	if !totalWeight.GreaterThan(decimal.Zero) {
+		return nil, fmt.Errorf("%w: bobot dasar alokasi bernilai 0, periksa nilai item", ErrInvalidInput)
+	}
+	result.TotalWeight = round4(totalWeight)
+	allocatedSum := decimal.Zero
+	for i, source := range active {
+		allocated := decimal.Zero
+		if i == len(active)-1 {
+			allocated = freight.Sub(allocatedSum)
+		} else {
+			allocated = round4(freight.Mul(weights[i]).Div(totalWeight))
+			allocatedSum = allocatedSum.Add(allocated)
+		}
+		portion := round4(weights[i].Mul(decimal.NewFromInt(100)).Div(totalWeight))
+		increase := decimal.Zero
+		if source.QuantityShipped.GreaterThan(decimal.Zero) {
+			increase = round4(allocated.Div(source.QuantityShipped))
+		}
+		result.Lines = append(result.Lines, domain.AllocationLine{
+			ShipmentItemID: source.ShipmentItemID, ItemType: source.ItemType,
+			ProductID: source.ProductID, IngredientID: source.IngredientID,
+			ItemCode: source.ItemCode, ItemName: source.ItemName, BatchID: source.BatchID,
+			QuantityShipped: source.QuantityShipped, UnitValueAmount: source.UnitValueAmount,
+			WeightGram: source.WeightGram, VolumeCubicCentimeter: source.VolumeCubicCentimeter,
+			Weight: weights[i], PortionPercent: portion, AllocatedAmount: allocated,
+			UnitCostIncrease: increase,
+		})
+	}
+	return result, nil
+}
+
+func (s *Service) PreviewAllocation(ctx context.Context, id string, req domain.AllocationRequest) (*domain.AllocationResult, error) {
+	shipment, err := s.repo.GetShipment(ctx, s.repo.DB(), id)
+	if err != nil {
+		return nil, err
+	}
+	freight := req.FreightAmount
+	if !freight.GreaterThan(decimal.Zero) {
+		freight, err = s.repo.BuyerFreightTotal(ctx, s.repo.DB(), id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	sources := make([]allocationSource, 0, len(shipment.Items))
+	for _, item := range shipment.Items {
+		sources = append(sources, allocationSource{
+			ShipmentItemID: item.ID, ItemType: item.ItemType, ProductID: item.ProductID,
+			IngredientID: item.IngredientID, ItemCode: item.ItemCode, ItemName: item.ItemName,
+			BatchID: item.BatchID, QuantityShipped: item.QuantityShipped,
+			UnitValueAmount: item.UnitValueAmount, WeightGram: item.WeightGram,
+			VolumeCubicCentimeter: item.VolumeCubicCentimeter,
+		})
+	}
+	return calculateAllocation(sources, freight, req.Method)
+}
+
+// ApplyAllocation posts the computed landed cost to inventory.cost_adjustments
+// and raises inventory.valuation_layers.unit_cost inside one DBTX.
+func (s *Service) ApplyAllocation(ctx context.Context, id string, req domain.AllocationRequest, actorID string) (*domain.AllocationResult, error) {
+	preview, err := s.PreviewAllocation(ctx, id, req)
+	if err != nil {
+		return nil, err
+	}
+	if len(preview.Lines) == 0 {
+		return preview, nil
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	outletID := 1
+	if shipment.SourceOutletID != nil {
+		outletID = *shipment.SourceOutletID
+	}
+	for _, line := range preview.Lines {
+		if line.AllocatedAmount.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		var layerID *string
+		if line.BatchID != nil {
+			layerID, err = s.repo.FindValuationLayer(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, outletID, line.BatchID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		adjustmentID, err := s.repo.InsertCostAdjustment(ctx, tx, *shipment, line, "FREIGHT", actorID,
+			"Alokasi ongkos kirim "+shipment.ShipmentNumber)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.repo.InsertCostAllocation(ctx, tx, id, line.ShipmentItemID, line, preview.Method, adjustmentID, layerID); err != nil {
+			return nil, err
+		}
+		if layerID != nil && line.UnitCostIncrease.GreaterThan(decimal.Zero) {
+			if err := s.repo.IncreaseValuationLayerCost(ctx, tx, *layerID, line.UnitCostIncrease); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := s.repo.MarkFreightCostsApplied(ctx, tx, id); err != nil {
+		return nil, err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "ALLOCATION_APPLIED", actorID, shipment.SourceOutletID, nil,
+		nil, map[string]any{
+			"shipment_number": shipment.ShipmentNumber,
+			"allocation_method": preview.Method,
+			"freight_amount": preview.FreightAmount,
+			"line_count": len(preview.Lines),
+		}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit alokasi biaya: %w", err)
+	}
+	return preview, nil
+}

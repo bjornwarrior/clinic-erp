@@ -1,0 +1,33 @@
+package handler
+
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/labstack/echo/v4"
+	"github.com/username/project-erp/backend/internal/modules/delivery/repository"
+	"github.com/username/project-erp/backend/internal/modules/delivery/service"
+	"github.com/username/project-erp/backend/internal/modules/iam"
+)
+
+func init() {
+	iam.RegisterGeneratedResources(ResourceDefinitions())
+}
+
+// RegisterRoutes wires the delivery module under /api/v1/delivery.
+func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
+	svc := service.New(repository.New(db))
+	h := NewHandler(svc)
+	g := v1.Group("/delivery", mw.Authenticate)
+
+	g.GET("/options", h.Options, mw.RequirePermission("delivery:shipment:read"))
+	g.GET("/shipments", h.ListShipments, mw.RequirePermission("delivery:shipment:read"))
+	g.GET("/shipments/:id", h.GetShipment, mw.RequirePermission("delivery:shipment:read"))
+	g.POST("/shipments", h.CreateShipment, mw.RequirePermission("delivery:shipment:create"))
+	g.POST("/shipments/:id/freight-costs", h.AddFreightCost, mw.RequirePermission("delivery:freight:manage"))
+	g.POST("/shipments/:id/manifest", h.ManifestShipment, mw.RequirePermission("delivery:shipment:manifest"))
+	g.POST("/shipments/:id/dispatch", h.DispatchShipment, mw.RequirePermission("delivery:shipment:dispatch"))
+	g.POST("/shipments/:id/deliver", h.DeliverShipment, mw.RequirePermission("delivery:shipment:deliver"))
+	g.POST("/shipments/:id/cancel", h.CancelShipment, mw.RequirePermission("delivery:shipment:cancel"))
+	g.POST("/shipments/:id/preview-allocation", h.PreviewAllocation, mw.RequirePermission("delivery:shipment:read"))
+	g.POST("/shipments/:id/apply-allocation", h.ApplyAllocation, mw.RequirePermission("delivery:allocation:manage"))
+	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("delivery:audit:read"))
+}

@@ -337,6 +337,8 @@ func (h *Handler) writeServiceError(c echo.Context, err error, fallback string) 
 		return response.JSON(c, http.StatusConflict, err.Error(), nil)
 	case errors.Is(err, service.ErrInsufficientStock):
 		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
+	case errors.Is(err, service.ErrInvalidState):
+		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	case errors.Is(err, service.ErrInvalidRequest):
 		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
 	default:

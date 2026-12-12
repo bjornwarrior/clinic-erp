@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
 )
 
 func (s *Service) ListVendorBills(ctx context.Context, f domain.VendorBillFilter, outletScope *int) (*PageResult[domain.VendorBillRow], error) {
@@ -159,6 +161,15 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 	id, err := s.repo.CreateVendorBill(ctx, tx, input, number, actorID, input.TotalAmount)
 	if err != nil {
 		return "", err
+	}
+	if rule, ruleErr := s.repo.PurchaseOrderEarlyPaymentRule(ctx, tx, input.PurchaseOrderID); ruleErr == nil && rule != nil {
+		deadline := billDate.AddDate(0, 0, rule.DiscountPaymentTermDays).Format("2006-01-02")
+		if err := s.repo.ApplyVendorBillEarlyPayment(ctx, tx, id, rule.NormalPaymentTermDays,
+			rule.DiscountPaymentTermDays, rule.DiscountPercentage, deadline); err != nil {
+			return "", err
+		}
+	} else if ruleErr != nil && !errors.Is(ruleErr, repository.ErrNotFound) {
+		return "", ruleErr
 	}
 	evaluation := evaluateThreeWayMatch(input.SubtotalAmount, input.TaxAmount, match)
 	if err := s.repo.UpsertThreeWayMatch(ctx, tx, id, input.PurchaseOrderID, evaluation); err != nil {

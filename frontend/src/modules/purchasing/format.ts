@@ -317,3 +317,22 @@ function formatCurrency(value: number): string {
     maximumFractionDigits: 0,
   }).format(value)
 }
+
+// --- Sprint 3.3: Diskon Vendor ----------------------------------------------
+
+export const DISCOUNT_CATEGORY_LABEL: Record<string, string> = {
+  ITEM_LINE_DISCOUNT: 'Diskon per Baris Item',
+  MINIMUM_QUANTITY_TIER: 'Diskon Bertingkat Kuantitas',
+  MINIMUM_ORDER_AMOUNT: 'Diskon Nilai Pesanan Minimum',
+  EARLY_PAYMENT_TERM: 'Diskon Pembayaran Cepat',
+}
+
+export const DISCOUNT_VALUE_TYPE_LABEL: Record<string, string> = {
+  PERCENTAGE: 'Persentase',
+  FIXED_AMOUNT: 'Nominal Tetap',
+}
+
+export function discountCategoryLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return DISCOUNT_CATEGORY_LABEL[value] ?? value.replaceAll('_', ' ')
+}

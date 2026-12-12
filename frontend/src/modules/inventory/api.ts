@@ -14,7 +14,15 @@ import type {
   FEFOResult,
   InventoryAuditRow,
   InventoryOptions,
+  ItemRequestFilter,
+  ItemRequestOptions,
+  ItemRequestPayload,
+  ItemRequestRow,
   ItemSearchFilter,
+  FulfillPayload,
+  TriageFilter,
+  TriageLineRow,
+  TriageSummary,
   ManualMovementPayload,
   MovementFilter,
   MovementRow,
@@ -237,4 +245,66 @@ export const inventoryApi = {
     const res = await apiClient.patch<ApiEnvelope<SerialNumberRow>>(`/inventory/serial-numbers/${id}`, payload)
     return res.data.data
   },
+
+  // --- Sprint 3.3: Permintaan Barang (Item Request) ------------------------
+  itemRequestOptions: async () => {
+    const res = await apiClient.get<ApiEnvelope<ItemRequestOptions>>('/inventory/item-requests/options')
+    return res.data.data
+  },
+  listItemRequests: async (filter: ItemRequestFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<ItemRequestRow[]>>('/inventory/item-requests', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getItemRequest: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<ItemRequestRow>>(`/inventory/item-requests/${id}`)
+    return res.data.data
+  },
+  createItemRequest: async (payload: ItemRequestPayload) => {
+    const res = await apiClient.post<ApiEnvelope<ItemRequestRow>>('/inventory/item-requests', payload)
+    return res.data.data
+  },
+  submitItemRequest: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/item-requests/${id}/submit`)
+    return res.data
+  },
+  validateItemRequest: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/item-requests/${id}/validate`)
+    return res.data
+  },
+  approveItemRequest: async (id: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/item-requests/${id}/approve`)
+    return res.data
+  },
+  rejectItemRequest: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/item-requests/${id}/reject`, { reason })
+    return res.data
+  },
+  cancelItemRequest: async (id: string, reason?: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/item-requests/${id}/cancel`, { reason: reason ?? null })
+    return res.data
+  },
+  forwardItemRequest: async (id: string, notes: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/inventory/item-requests/${id}/forward`, { notes })
+    return res.data
+  },
+  fulfillItemRequest: async (id: string, payload: FulfillPayload) => {
+    const res = await apiClient.post<ApiEnvelope<ItemRequestRow>>(`/inventory/item-requests/${id}/fulfill`, payload)
+    return res.data.data
+  },
+  listTriageLines: async (filter: TriageFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<TriageLineRow[]>>('/inventory/item-requests/triage', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+}
+
+export interface TriagePage {
+  items: TriageLineRow[]
+  total: number
+  page: number
+  limit: number
+  summary?: TriageSummary
 }

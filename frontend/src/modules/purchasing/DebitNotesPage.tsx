@@ -42,6 +42,7 @@ import type {
   ItemType,
   VendorBillRow,
 } from './types'
+import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 
 const PAGE_SIZE = 20
 const RETURN_REASONS = ['DAMAGED_GOODS', 'WRONG_ITEM', 'OVER_BILLED', 'EXPIRED', 'OTHER']
@@ -489,6 +490,7 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
       width="max-w-5xl"
       footer={
         <>
+          <LineageLinkButton documentType="DEBIT_NOTE" documentId={data.id} />
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>

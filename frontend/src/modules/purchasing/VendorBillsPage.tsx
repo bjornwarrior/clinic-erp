@@ -32,6 +32,7 @@ import {
   toNumber,
 } from './format'
 import type { BillingOrderOption, VendorBillFilter, VendorBillRow, VendorBillSummary } from './types'
+import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 
 const PAGE_SIZE = 20
 
@@ -489,6 +490,7 @@ function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () =
       width="max-w-5xl"
       footer={
         <>
+          <LineageLinkButton documentType="VENDOR_BILL" documentId={data.id} />
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>

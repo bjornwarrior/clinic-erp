@@ -1,5 +1,6 @@
 import { apiClient, type ApiEnvelope } from '../../api/client'
 import type {
+  AutoDraftDistribution,
   BillingOrderOption,
   CostAllocationResult,
   DecimalValue,
@@ -19,6 +20,10 @@ import type {
   PurchasingAuditRow,
   PurchasingOptions,
   VendorBillFilter,
+  VendorDiscountOptions,
+  VendorDiscountRuleFilter,
+  VendorDiscountRuleInput,
+  VendorDiscountRuleRow,
   VendorBillPayload,
   VendorBillRow,
 } from './types'
@@ -210,6 +215,49 @@ export const purchasingApi = {
   acceptReturn: async (id: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/accept`)
     return res.data
+  },
+
+  // --- Sprint 3.3: Aturan Diskon Vendor ------------------------------------
+  discountOptions: async () => {
+    const res = await apiClient.get<ApiEnvelope<VendorDiscountOptions>>('/purchasing/discounts/options')
+    return res.data.data
+  },
+  listDiscounts: async (filter: VendorDiscountRuleFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<VendorDiscountRuleRow[]>>('/purchasing/discounts', {
+      params: cleanParams({ page: 1, limit: 20, ...filter }),
+    })
+    return res.data
+  },
+  getDiscount: async (id: string) => {
+    const res = await apiClient.get<ApiEnvelope<VendorDiscountRuleRow>>(`/purchasing/discounts/${id}`)
+    return res.data.data
+  },
+  createDiscount: async (payload: VendorDiscountRuleInput) => {
+    const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/purchasing/discounts', payload)
+    return res.data.data
+  },
+  updateDiscount: async (id: string, payload: VendorDiscountRuleInput) => {
+    const res = await apiClient.put<ApiEnvelope<null>>(`/purchasing/discounts/${id}`, payload)
+    return res.data
+  },
+  toggleDiscount: async (id: string, isActive: boolean) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/discounts/${id}/toggle`, { is_active: isActive })
+    return res.data
+  },
+
+  // --- Distribusi Alokasi Otomatis FIFO ------------------------------------
+  getAutoDraftDistribution: async (purchaseOrderId: string) => {
+    const res = await apiClient.get<ApiEnvelope<AutoDraftDistribution>>(
+      `/purchasing/orders/${purchaseOrderId}/auto-draft-distribution`,
+    )
+    return res.data.data
+  },
+  reprioritizeAutoDraftDistribution: async (purchaseOrderId: string, transferIds: string[]) => {
+    const res = await apiClient.post<ApiEnvelope<AutoDraftDistribution>>(
+      `/purchasing/orders/${purchaseOrderId}/auto-draft-distribution/reprioritize`,
+      { transfer_ids: transferIds },
+    )
+    return res.data.data
   },
 
   // --- Audit Pengadaan -----------------------------------------------------

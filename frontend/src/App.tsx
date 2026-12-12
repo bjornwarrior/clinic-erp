@@ -37,7 +37,11 @@ import {
   InventoryStocksPage,
   InventoryTransfersPage,
   InventoryValuationPage,
+  ItemRequestsPage,
+  ItemRequestTriagePage,
 } from './modules/inventory'
+import { DeliveryShipmentsPage, DeliveryAuditLogsPage } from './modules/delivery'
+import { SupplyChainLineagePage } from './modules/supplychain'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import {
   DebitNotesPage,
@@ -46,6 +50,7 @@ import {
   PurchaseRequestsPage,
   PurchasingAuditLogsPage,
   VendorBillsPage,
+  VendorDiscountsPage,
 } from './modules/purchasing'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
@@ -456,6 +461,26 @@ export function App() {
                 }
               />
               <Route
+                path="/inventory/item-requests"
+                element={
+                  <ProtectedRoute permission="inventory:item_request:read">
+                    <DashboardLayout>
+                      <ItemRequestsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/item-requests/triage"
+                element={
+                  <ProtectedRoute permission="inventory:item_request:triage">
+                    <DashboardLayout>
+                      <ItemRequestTriagePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/inventory/transfers"
                 element={
                   <ProtectedRoute permission="inventory:transfer:read">
@@ -546,11 +571,51 @@ export function App() {
                 }
               />
               <Route
+                path="/purchasing/discounts"
+                element={
+                  <ProtectedRoute permission="purchasing:discount:read">
+                    <DashboardLayout>
+                      <VendorDiscountsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/purchasing/audit-logs"
                 element={
                   <ProtectedRoute permission="purchasing:audit:read">
                     <DashboardLayout>
                       <PurchasingAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/logistics/shipments"
+                element={
+                  <ProtectedRoute permission="delivery:shipment:read">
+                    <DashboardLayout>
+                      <DeliveryShipmentsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/logistics/audit-logs"
+                element={
+                  <ProtectedRoute permission="delivery:audit:read">
+                    <DashboardLayout>
+                      <DeliveryAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/supply-chain/lineage"
+                element={
+                  <ProtectedRoute permission="supply_chain:lineage:read">
+                    <DashboardLayout>
+                      <SupplyChainLineagePage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

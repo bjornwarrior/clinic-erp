@@ -33,6 +33,7 @@ import type {
   TransferRow,
   TransferShipPayload,
 } from './types'
+import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 
 const PAGE_SIZE = 20
 
@@ -689,6 +690,7 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={transferStatusTone(transfer.status)}>{transferStatusLabel(transfer.status)}</Badge>
+              <LineageLinkButton documentType="STOCK_TRANSFER" documentId={transfer.id} />
               <span className="text-xs text-[var(--text-secondary)]">
                 Diajukan {formatDateTime(transfer.requested_at)} oleh {transfer.requested_by_name || 'Sistem'}
               </span>

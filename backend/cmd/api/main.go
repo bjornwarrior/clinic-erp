@@ -14,6 +14,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
 	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
+	deliveryhandler "github.com/username/project-erp/backend/internal/modules/delivery/handler"
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	inventoryhandler "github.com/username/project-erp/backend/internal/modules/inventory/handler"
@@ -22,6 +23,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/logs"
 	"github.com/username/project-erp/backend/internal/modules/master"
 	purchasinghandler "github.com/username/project-erp/backend/internal/modules/purchasing/handler"
+	supplychainhandler "github.com/username/project-erp/backend/internal/modules/supplychain/handler"
 	"github.com/username/project-erp/backend/internal/platform/database"
 	"github.com/username/project-erp/backend/internal/shared/response"
 	"golang.org/x/time/rate"
@@ -125,6 +127,8 @@ func main() {
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
 	inventoryhandler.RegisterRoutes(v1, dbPool, iamService)
 	purchasinghandler.RegisterRoutes(v1, dbPool, iamService)
+	deliveryhandler.RegisterRoutes(v1, dbPool, iamService)
+	supplychainhandler.RegisterRoutes(v1, dbPool, iamService)
 
 	// Reservation auto-release worker: expires stale stock locks every 5 minutes.
 	inventoryService := inventoryservice.New(inventoryrepository.New(dbPool))

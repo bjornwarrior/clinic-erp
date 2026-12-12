@@ -799,3 +799,193 @@ export interface CourierOption {
   code: string
   name: string
 }
+
+// --- Sprint 3.3: Permintaan Barang (Item Request) & Triage ------------------
+
+export interface ItemRequestItemRow {
+  id: string
+  item_request_id: string
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  quantity_requested: number
+  quantity_transferred: number
+  quantity_purchased: number
+  remaining_quantity: number
+  notes: string | null
+  real_atp: number
+  source_outlet_id: number | null
+  created_at: string
+}
+
+export interface ItemRequestFulfillmentRow {
+  id: string
+  item_request_id: string
+  item_request_item_id: string
+  fulfillment_channel: string
+  source_outlet_id: number | null
+  stock_transfer_id: string | null
+  stock_transfer_number: string | null
+  purchase_request_id: string | null
+  purchase_request_number: string | null
+  requested_item_type: string
+  requested_product_id: number | null
+  requested_ingredient_id: number | null
+  fulfilled_item_type: string
+  fulfilled_product_id: number | null
+  fulfilled_ingredient_id: number | null
+  fulfilled_item_name: string
+  unit_id: number
+  allocated_quantity: number
+  is_substituted: boolean
+  substitution_reason: string | null
+  created_at: string
+}
+
+export interface ItemRequestRow {
+  id: string
+  item_request_number: string
+  requesting_outlet_id: number
+  requesting_outlet_name: string
+  requesting_department_id: number
+  department_name: string
+  requested_by_user_id: string
+  requested_by_name: string | null
+  requested_by_role: string | null
+  purpose: string
+  urgency: string
+  needed_by_date: string | null
+  notes: string | null
+  status: string
+  validated_by_manager_user_id: string | null
+  validated_by_manager_name: string | null
+  validated_by_manager_at: string | null
+  approved_by_head_office_user_id: string | null
+  approved_by_head_office_name: string | null
+  approved_by_head_office_at: string | null
+  rejection_reason: string | null
+  forwarded_to_purchasing_at: string | null
+  forward_notes: string | null
+  created_at: string
+  updated_at: string
+  item_count: number
+  total_requested_quantity: number
+  items?: ItemRequestItemRow[]
+  fulfillments?: ItemRequestFulfillmentRow[]
+}
+
+export interface ItemRequestSummary {
+  pending_validation: number
+  ready_to_process: number
+  partially_fulfilled: number
+  fulfilled_this_month: number
+}
+
+export interface ItemRequestFilter {
+  search?: string
+  outlet_id?: number | ''
+  department_id?: number | ''
+  urgency?: string
+  status?: string
+  date_from?: string
+  date_to?: string
+  page?: number
+  limit?: number
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc' | ''
+}
+
+export interface ItemRequestItemPayload {
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number
+  quantity_requested: number
+  notes: string | null
+}
+
+export interface ItemRequestPayload {
+  requesting_outlet_id: number | null
+  requesting_department_id: number | null
+  purpose: string
+  urgency: string
+  needed_by_date: string | null
+  notes: string | null
+  items: ItemRequestItemPayload[]
+}
+
+export interface FulfillAllocationPayload {
+  item_request_item_id: string
+  channel: 'STOCK_TRANSFER' | 'PURCHASE_REQUEST'
+  quantity: number
+  source_outlet_id: number | null
+  target_stock_transfer_id: string | null
+  target_purchase_request_id: string | null
+  fulfilled_item_type: string
+  fulfilled_product_id: number | null
+  fulfilled_ingredient_id: number | null
+  unit_id: number
+  substitution_reason: string | null
+}
+
+export interface FulfillPayload {
+  notes: string | null
+  allocations: FulfillAllocationPayload[]
+}
+
+export interface TriageLineRow {
+  id: string
+  item_request_id: string
+  item_request_number: string
+  requesting_outlet_id: number
+  requesting_outlet_name: string
+  department_name: string
+  urgency: string
+  needed_by_date: string | null
+  item_type: InventoryItemType
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  quantity_requested: number
+  quantity_remaining: number
+  real_atp: number
+  source_outlet_id: number | null
+  status: string
+  created_at: string
+}
+
+export interface TriageSummary {
+  pending_lines: number
+  requested_quantity: number
+  available_quantity: number
+  shortage_quantity: number
+}
+
+export interface TriageFilter {
+  search?: string
+  outlet_id?: number | ''
+  source_outlet_id?: number | ''
+  status?: string
+  forwarded?: boolean | ''
+  date_from?: string
+  date_to?: string
+  page?: number
+  limit?: number
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc' | ''
+}
+
+export interface ItemRequestOptions {
+  outlets: Array<{ id: number; code: string; name: string; city: string; is_central_warehouse: boolean }>
+  departments: Array<{ id: number; code: string; name: string; company_id: number }>
+  companies: Array<{ id: number; code: string; name: string }>
+  central_warehouse: { id: number; code: string; name: string; city: string; is_central_warehouse: boolean } | null
+}

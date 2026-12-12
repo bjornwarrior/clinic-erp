@@ -1,0 +1,290 @@
+package domain
+
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+// ShipmentRow is one delivery document enriched for the logistics workspace.
+type ShipmentRow struct {
+	ID                        string          `json:"id"`
+	ShipmentNumber            string          `json:"shipment_number"`
+	TrackingNumber            *string         `json:"tracking_number"`
+	CompanyID                 int             `json:"company_id"`
+	CompanyName               string          `json:"company_name"`
+	ReferenceType             string          `json:"reference_type"`
+	ReferenceID               string          `json:"reference_id"`
+	ReferenceNumber           string          `json:"reference_number"`
+	CourierID                 int             `json:"courier_id"`
+	CourierName               string          `json:"courier_name"`
+	DriverName                *string         `json:"driver_name"`
+	VehiclePlateNumber        *string         `json:"vehicle_plate_number"`
+	SourceOutletID            *int            `json:"source_outlet_id"`
+	SourceOutletName          *string         `json:"source_outlet_name"`
+	TargetOutletID            *int            `json:"target_outlet_id"`
+	TargetOutletName          *string         `json:"target_outlet_name"`
+	OriginAddress             string          `json:"origin_address"`
+	OriginCity                *string         `json:"origin_city"`
+	DestinationAddress        string          `json:"destination_address"`
+	DestinationCity           *string         `json:"destination_city"`
+	Status                    string          `json:"status"`
+	ShippedAt                 *time.Time      `json:"shipped_at"`
+	EstimatedArrivalAt        *time.Time      `json:"estimated_arrival_at"`
+	DeliveredAt               *time.Time      `json:"delivered_at"`
+	TotalWeightGram           decimal.Decimal `json:"total_weight_gram"`
+	TotalVolumeCubicCentimeter decimal.Decimal `json:"total_volume_cubic_centimeter"`
+	TotalPackages             int             `json:"total_packages"`
+	Notes                     *string         `json:"notes"`
+	CreatedByUserID           string          `json:"created_by_user_id"`
+	CreatedByName             *string         `json:"created_by_name"`
+	CreatedAt                 time.Time       `json:"created_at"`
+	UpdatedAt                 time.Time       `json:"updated_at"`
+
+	TotalShippingCost decimal.Decimal `json:"total_shipping_cost"`
+	ItemCount         int             `json:"item_count"`
+
+	Items          []ShipmentItemRow  `json:"items,omitempty"`
+	FreightCosts   []FreightCostRow   `json:"freight_costs,omitempty"`
+	Allocations    []CostAllocationRow `json:"cost_allocations,omitempty"`
+	ProofOfDelivery *ProofOfDeliveryRow `json:"proof_of_delivery,omitempty"`
+}
+
+type ShipmentItemRow struct {
+	ID                    string          `json:"id"`
+	ShipmentID            string          `json:"shipment_id"`
+	ItemType              string          `json:"item_type"`
+	ProductID             *int            `json:"product_id"`
+	IngredientID          *int            `json:"ingredient_id"`
+	ItemCode              string          `json:"item_code"`
+	ItemName              string          `json:"item_name"`
+	UnitID                int             `json:"unit_id"`
+	UnitCode              string          `json:"unit_code"`
+	BatchID               *string         `json:"batch_id"`
+	BatchNumber           *string         `json:"batch_number"`
+	QuantityShipped       decimal.Decimal `json:"quantity_shipped"`
+	QuantityReceived      decimal.Decimal `json:"quantity_received"`
+	QuantityDamaged       decimal.Decimal `json:"quantity_damaged"`
+	UnitValueAmount       decimal.Decimal `json:"unit_value_amount"`
+	WeightGram            decimal.Decimal `json:"weight_gram"`
+	VolumeCubicCentimeter decimal.Decimal `json:"volume_cubic_centimeter"`
+	CreatedAt             time.Time       `json:"created_at"`
+}
+
+type FreightCostRow struct {
+	ID            string          `json:"id"`
+	ShipmentID    string          `json:"shipment_id"`
+	CompanyID     int             `json:"company_id"`
+	CostType      string          `json:"cost_type"`
+	Amount        decimal.Decimal `json:"amount"`
+	CurrencyCode  string          `json:"currency_code"`
+	ExchangeRate  decimal.Decimal `json:"exchange_rate"`
+	PaymentBearer string          `json:"payment_bearer"`
+	PaymentStatus string          `json:"payment_status"`
+	Notes         *string         `json:"notes"`
+	CreatedAt     time.Time       `json:"created_at"`
+}
+
+type CostAllocationRow struct {
+	ID                        string          `json:"id"`
+	ShipmentID                string          `json:"shipment_id"`
+	ShipmentItemID            string          `json:"shipment_item_id"`
+	ItemType                  string          `json:"item_type"`
+	ProductID                 *int            `json:"product_id"`
+	IngredientID              *int            `json:"ingredient_id"`
+	ItemCode                  string          `json:"item_code"`
+	ItemName                  string          `json:"item_name"`
+	BatchID                   *string         `json:"batch_id"`
+	AllocationMethod          string          `json:"allocation_method"`
+	AllocatedCostAmount       decimal.Decimal `json:"allocated_cost_amount"`
+	ValuationLayerID          *string         `json:"valuation_layer_id"`
+	CostAdjustmentID          *string         `json:"cost_adjustment_id"`
+	IsAppliedToCostOfGoodsSold bool           `json:"is_applied_to_cost_of_goods_sold"`
+	CreatedAt                 time.Time       `json:"created_at"`
+}
+
+type ProofOfDeliveryRow struct {
+	ID                 string          `json:"id"`
+	ShipmentID         string          `json:"shipment_id"`
+	ReceivedByName     string          `json:"received_by_name"`
+	ReceivedAt         time.Time       `json:"received_at"`
+	RecipientRelation  *string         `json:"recipient_relation"`
+	SignatureImageURL  *string         `json:"signature_image_url"`
+	PhotoProofURL      *string         `json:"photo_proof_url"`
+	Latitude           *decimal.Decimal `json:"latitude"`
+	Longitude          *decimal.Decimal `json:"longitude"`
+	Notes              *string         `json:"notes"`
+	CreatedAt          time.Time       `json:"created_at"`
+}
+
+type ShipmentFilter struct {
+	Search         string `query:"search"`
+	OutletID       *int   `query:"outlet_id"`
+	SourceOutletID *int   `query:"source_outlet_id"`
+	TargetOutletID *int   `query:"target_outlet_id"`
+	ReferenceType  string `query:"reference_type"`
+	CourierID      *int   `query:"courier_id"`
+	Status         string `query:"status"`
+	DateFrom       string `query:"date_from"`
+	DateTo         string `query:"date_to"`
+	Page           int    `query:"page"`
+	Limit          int    `query:"limit"`
+	SortBy         string `query:"sort_by"`
+	SortDir        string `query:"sort_dir"`
+}
+
+type ShipmentSummary struct {
+	ReadyToShip           int64           `json:"ready_to_ship"`
+	InTransit             int64           `json:"in_transit"`
+	DeliveredThisMonth    int64           `json:"delivered_this_month"`
+	TotalFreightCost      decimal.Decimal `json:"total_freight_cost"`
+}
+
+type ShipmentItemInput struct {
+	ItemType              string          `json:"item_type"`
+	ProductID             *int            `json:"product_id"`
+	IngredientID          *int            `json:"ingredient_id"`
+	UnitID                int             `json:"unit_id"`
+	BatchID               *string         `json:"batch_id"`
+	QuantityShipped       decimal.Decimal `json:"quantity_shipped"`
+	UnitValueAmount       decimal.Decimal `json:"unit_value_amount"`
+	WeightGram            decimal.Decimal `json:"weight_gram"`
+	VolumeCubicCentimeter decimal.Decimal `json:"volume_cubic_centimeter"`
+}
+
+type FreightCostInput struct {
+	CostType      string          `json:"cost_type"`
+	Amount        decimal.Decimal `json:"amount"`
+	CurrencyCode  string          `json:"currency_code"`
+	ExchangeRate  decimal.Decimal `json:"exchange_rate"`
+	PaymentBearer string          `json:"payment_bearer"`
+	Notes         *string         `json:"notes"`
+}
+
+type ShipmentInput struct {
+	ReferenceType          string             `json:"reference_type"`
+	ReferenceID            string             `json:"reference_id"`
+	CourierID              int                `json:"courier_id"`
+	DriverName             *string            `json:"driver_name"`
+	VehiclePlateNumber     *string            `json:"vehicle_plate_number"`
+	CompanyID              int                `json:"company_id"`
+	SourceOutletID         *int               `json:"source_outlet_id"`
+	TargetOutletID         *int               `json:"target_outlet_id"`
+	OriginAddress          string             `json:"origin_address"`
+	OriginCity             *string            `json:"origin_city"`
+	DestinationAddress     string             `json:"destination_address"`
+	DestinationCity        *string            `json:"destination_city"`
+	EstimatedArrivalAt     *string            `json:"estimated_arrival_at"`
+	TotalPackages          int                `json:"total_packages"`
+	TrackingNumber         *string            `json:"tracking_number"`
+	Notes                  *string            `json:"notes"`
+	Items                  []ShipmentItemInput `json:"items" validate:"required,min=1,dive"`
+	FreightCosts           []FreightCostInput `json:"freight_costs"`
+}
+
+type DeliverInput struct {
+	ReceivedByName    string           `json:"received_by_name" validate:"required"`
+	RecipientRelation *string          `json:"recipient_relation"`
+	SignatureImageURL *string          `json:"signature_image_url"`
+	PhotoProofURL     *string          `json:"photo_proof_url"`
+	Latitude          *decimal.Decimal `json:"latitude"`
+	Longitude         *decimal.Decimal `json:"longitude"`
+	Notes             *string          `json:"notes"`
+	Items             []DeliverItemInput `json:"items"`
+}
+
+type DeliverItemInput struct {
+	ID               string          `json:"id"`
+	QuantityReceived decimal.Decimal `json:"quantity_received"`
+	QuantityDamaged  decimal.Decimal `json:"quantity_damaged"`
+}
+
+type AllocationLine struct {
+	ShipmentItemID          string          `json:"shipment_item_id"`
+	ItemType                string          `json:"item_type"`
+	ProductID               *int            `json:"product_id"`
+	IngredientID            *int            `json:"ingredient_id"`
+	ItemCode                string          `json:"item_code"`
+	ItemName                string          `json:"item_name"`
+	BatchID                 *string         `json:"batch_id"`
+	QuantityShipped         decimal.Decimal `json:"quantity_shipped"`
+	UnitValueAmount         decimal.Decimal `json:"unit_value_amount"`
+	WeightGram              decimal.Decimal `json:"weight_gram"`
+	VolumeCubicCentimeter   decimal.Decimal `json:"volume_cubic_centimeter"`
+	Weight                  decimal.Decimal `json:"weight"`
+	PortionPercent          decimal.Decimal `json:"portion_percent"`
+	AllocatedAmount         decimal.Decimal `json:"allocated_cost_amount"`
+	UnitCostIncrease        decimal.Decimal `json:"unit_cost_increase"`
+}
+
+type AllocationResult struct {
+	Method        string           `json:"method"`
+	FreightAmount decimal.Decimal  `json:"freight_amount"`
+	TotalWeight   decimal.Decimal  `json:"total_weight"`
+	Lines         []AllocationLine `json:"lines"`
+}
+
+type AllocationRequest struct {
+	Method          string          `json:"method"`
+	FreightAmount   decimal.Decimal `json:"freight_amount"`
+	FreightCostIDs  []string        `json:"freight_cost_ids"`
+}
+
+type Options struct {
+	Companies []OptionItem `json:"companies"`
+	Outlets   []OutletOption `json:"outlets"`
+	Couriers  []OptionItem `json:"couriers"`
+	References []ReferenceOption `json:"references"`
+	CentralWarehouse *OutletOption `json:"central_warehouse"`
+}
+
+type OptionItem struct {
+	ID   int    `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type OutletOption struct {
+	ID                 int    `json:"id"`
+	Code               string `json:"code"`
+	Name               string `json:"name"`
+	City               string `json:"city"`
+	Address            string `json:"address"`
+	IsCentralWarehouse bool   `json:"is_central_warehouse"`
+}
+
+type ReferenceOption struct {
+	ID            string `json:"id"`
+	Number        string `json:"number"`
+	ReferenceType string `json:"reference_type"`
+	Status        string `json:"status"`
+	OutletID      int    `json:"outlet_id"`
+	OutletName    string `json:"outlet_name"`
+}
+
+type AuditLogRow struct {
+	ID            int64      `json:"id"`
+	EntityType    string     `json:"entity_type"`
+	EntityID      string     `json:"entity_id"`
+	DocumentNumber string    `json:"document_number"`
+	Action        string     `json:"action"`
+	ActorUserID   *string    `json:"actor_user_id"`
+	ActorName     *string    `json:"actor_name"`
+	OutletID      *int       `json:"outlet_id"`
+	OutletName    *string    `json:"outlet_name"`
+	Reason        *string    `json:"reason"`
+	OldValues     map[string]any `json:"old_values"`
+	NewValues     map[string]any `json:"new_values"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type AuditFilter struct {
+	Search     string `query:"search"`
+	EntityType string `query:"entity_type"`
+	Action     string `query:"action"`
+	OutletID   *int   `query:"outlet_id"`
+	DateFrom   string `query:"date_from"`
+	DateTo     string `query:"date_to"`
+	Page       int    `query:"page"`
+	Limit      int    `query:"limit"`
+}

@@ -33,6 +33,14 @@ type PurchaseOrderRow struct {
 	ApprovedByUserID       *string         `json:"approved_by_user_id"`
 	ApprovedByName         *string         `json:"approved_by_name"`
 	ApprovedAt             *time.Time      `json:"approved_at"`
+	OrderDiscountRuleID    *string         `json:"order_discount_rule_id"`
+	OrderDiscountPercentage decimal.Decimal `json:"order_discount_percentage"`
+	OrderDiscountAmount    decimal.Decimal `json:"order_discount_amount"`
+	EarlyPaymentRuleID     *string         `json:"early_payment_rule_id"`
+	NormalPaymentTermDays  int             `json:"normal_payment_term_days"`
+	DiscountPaymentTermDays int            `json:"discount_payment_term_days"`
+	EarlyPaymentDiscountPercentage decimal.Decimal `json:"early_payment_discount_percentage"`
+	AppliedDiscounts       []AppliedDiscountRow `json:"applied_discounts,omitempty"`
 	ItemCount              int             `json:"item_count"`
 	TotalQuantityOrdered   decimal.Decimal `json:"total_quantity_ordered"`
 	TotalQuantityReceived  decimal.Decimal `json:"total_quantity_received"`
@@ -97,6 +105,14 @@ type PurchaseOrderInput struct {
 	ExpectedDeliveryDate *string                  `json:"expected_delivery_date"`
 	PaymentTerms         *string                  `json:"payment_terms"`
 	Notes                *string                  `json:"notes"`
+	OrderDiscountRuleID  *string                  `json:"order_discount_rule_id"`
+	OrderDiscountPercentage decimal.Decimal       `json:"order_discount_percentage"`
+	OrderDiscountAmount  decimal.Decimal          `json:"order_discount_amount"`
+	EarlyPaymentRuleID   *string                  `json:"early_payment_rule_id"`
+	NormalPaymentTermDays int                     `json:"normal_payment_term_days"`
+	DiscountPaymentTermDays int                   `json:"discount_payment_term_days"`
+	EarlyPaymentDiscountPercentage decimal.Decimal `json:"early_payment_discount_percentage"`
+	AppliedDiscounts     []AppliedDiscountInput   `json:"applied_discounts"`
 	Items                []PurchaseOrderItemInput `json:"items"`
 }
 

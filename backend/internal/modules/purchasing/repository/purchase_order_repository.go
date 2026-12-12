@@ -188,6 +188,21 @@ func (r *Repository) GetPurchaseOrder(ctx context.Context, exec DBTX, id string)
 	if err != nil {
 		return nil, err
 	}
+	var pct, amount, earlyPct string
+	if err := exec.QueryRow(ctx, `SELECT order_discount_rule_id::text, order_discount_percentage::text,
+		order_discount_amount::text, early_payment_rule_id::text, normal_payment_term_days,
+		discount_payment_term_days, early_payment_discount_percentage::text
+		FROM purchasing.purchase_orders WHERE id = $1::uuid`, id).
+		Scan(&row.OrderDiscountRuleID, &pct, &amount, &row.EarlyPaymentRuleID,
+			&row.NormalPaymentTermDays, &row.DiscountPaymentTermDays, &earlyPct); err == nil {
+		row.OrderDiscountPercentage = dec(pct)
+		row.OrderDiscountAmount = dec(amount)
+		row.EarlyPaymentDiscountPercentage = dec(earlyPct)
+	}
+	row.AppliedDiscounts, err = r.PurchaseOrderAppliedDiscounts(ctx, exec, id)
+	if err != nil {
+		return nil, err
+	}
 	return row, nil
 }
 
@@ -261,16 +276,26 @@ func (r *Repository) CreatePurchaseOrder(ctx context.Context, exec DBTX, input d
 		input.PaymentTerms, input.Notes, actorID).Scan(&id); err != nil {
 		return "", fmt.Errorf("buat pesanan pembelian: %w", err)
 	}
+	itemIDs := make([]string, 0, len(input.Items))
 	for _, item := range input.Items {
-		if _, err := exec.Exec(ctx, `INSERT INTO purchasing.purchase_order_items
+		var itemID string
+		if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_order_items
 			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
 			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			RETURNING id::text`,
 			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
 			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
-			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID); err != nil {
+			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID).Scan(&itemID); err != nil {
 			return "", fmt.Errorf("simpan item pesanan: %w", err)
 		}
+		itemIDs = append(itemIDs, itemID)
+	}
+	if err := r.ReplacePurchaseOrderAppliedDiscounts(ctx, exec, id, itemIDs, input.AppliedDiscounts); err != nil {
+		return "", err
+	}
+	if err := r.UpdatePurchaseOrderDiscountMeta(ctx, exec, id, input, input.OrderDiscountAmount, input.OrderDiscountPercentage); err != nil {
+		return "", err
 	}
 	return id, nil
 }
@@ -299,16 +324,26 @@ func (r *Repository) UpdatePurchaseOrder(ctx context.Context, exec DBTX, id stri
 	if _, err := exec.Exec(ctx, `DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id = $1`, id); err != nil {
 		return fmt.Errorf("hapus item pesanan: %w", err)
 	}
+	itemIDs := make([]string, 0, len(input.Items))
 	for _, item := range input.Items {
-		if _, err := exec.Exec(ctx, `INSERT INTO purchasing.purchase_order_items
+		var itemID string
+		if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_order_items
 			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
 			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			RETURNING id::text`,
 			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
 			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
-			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID); err != nil {
+			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID).Scan(&itemID); err != nil {
 			return fmt.Errorf("simpan item pesanan: %w", err)
 		}
+		itemIDs = append(itemIDs, itemID)
+	}
+	if err := r.ReplacePurchaseOrderAppliedDiscounts(ctx, exec, id, itemIDs, input.AppliedDiscounts); err != nil {
+		return err
+	}
+	if err := r.UpdatePurchaseOrderDiscountMeta(ctx, exec, id, input, input.OrderDiscountAmount, input.OrderDiscountPercentage); err != nil {
+		return err
 	}
 	return nil
 }

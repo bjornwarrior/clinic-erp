@@ -18,6 +18,7 @@ var (
 	ErrNotFound          = errors.New("data inventory tidak ditemukan")
 	ErrDuplicate         = errors.New("data inventory sudah terdaftar (duplikat)")
 	ErrInsufficientStock = errors.New("stok tersedia tidak mencukupi")
+	ErrInvalidState      = errors.New("status dokumen tidak mengizinkan aksi ini")
 )
 
 // DBTX is the minimal executor contract so stock balances, ledger entries, and
@@ -35,6 +36,10 @@ type Repository struct {
 func New(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 
 func (r *Repository) Begin(ctx context.Context) (pgx.Tx, error) { return r.db.Begin(ctx) }
+
+// DB exposes the pool through the DBTX contract so read paths share the same
+// repository helpers used inside transactions.
+func (r *Repository) DB() DBTX { return r.db }
 
 func (r *Repository) ListStocks(ctx context.Context, f domain.StockFilter, outletScope *int) ([]domain.StockRow, int64, error) {
 	conditions := []string{"s.is_active = true"}

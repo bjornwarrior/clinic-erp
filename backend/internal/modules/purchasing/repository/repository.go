@@ -15,10 +15,10 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("data pengadaan tidak ditemukan")
-	ErrDuplicate     = errors.New("data pengadaan sudah terdaftar (duplikat)")
-	ErrInvalidState  = errors.New("status dokumen tidak mengizinkan aksi ini")
-	ErrInvalidInput  = errors.New("data pengadaan tidak valid")
+	ErrNotFound     = errors.New("data pengadaan tidak ditemukan")
+	ErrDuplicate    = errors.New("data pengadaan sudah terdaftar (duplikat)")
+	ErrInvalidState = errors.New("status dokumen tidak mengizinkan aksi ini")
+	ErrInvalidInput = errors.New("data pengadaan tidak valid")
 )
 
 // DBTX is the minimal executor shared by the pool and pgx.Tx so every mutation

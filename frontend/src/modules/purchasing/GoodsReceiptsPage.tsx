@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Ban, ClipboardCheck, PackageCheck, Plus, Search } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { AlertTriangle, Ban, ChevronDown, ChevronUp, ClipboardCheck, PackageCheck, Plus, Search } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -42,6 +42,7 @@ import type {
   PurchaseOrderItem,
   PurchaseOrderRow,
 } from './types'
+import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 
 const PAGE_SIZE = 20
 
@@ -443,9 +444,12 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
       onClose={onClose}
       width="max-w-5xl"
       footer={
-        <Button variant="secondary" onClick={onClose}>
-          Tutup
-        </Button>
+        <>
+          <LineageLinkButton documentType="GOODS_RECEIPT" documentId={receipt.id} />
+          <Button variant="secondary" onClick={onClose}>
+            Tutup
+          </Button>
+        </>
       }
     >
       <div className="space-y-4">
@@ -468,6 +472,8 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
             <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {receipt.notes}
           </p>
         )}
+
+        <AutoDraftDistributionPanel purchaseOrderId={receipt.purchase_order_id} receiptStatus={receipt.status} />
 
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat rincian penerimaan..." />
@@ -933,5 +939,146 @@ function ReceiptFormModal({
         )}
       </div>
     </Modal>
+  )
+}
+
+/**
+ * Panel distribusi alokasi FIFO: kepala inventori dapat menggeser prioritas
+ * cabang peminta selama draf transfer belum disetujui. Total stok terkunci
+ * tidak berubah; backend menghitung ulang pembagian kuota secara FIFO.
+ */
+function AutoDraftDistributionPanel({
+  purchaseOrderId,
+  receiptStatus,
+}: {
+  purchaseOrderId: string
+  receiptStatus: string
+}) {
+  const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
+  const [order, setOrder] = useState<string[]>([])
+
+  const distributionQuery = useQuery({
+    queryKey: ['auto-draft-distribution', purchaseOrderId],
+    queryFn: () => purchasingApi.getAutoDraftDistribution(purchaseOrderId),
+    enabled: receiptStatus === 'RECEIVED',
+  })
+  const transfers = useMemo(() => distributionQuery.data?.transfers ?? [], [distributionQuery.data])
+
+  useEffect(() => {
+    setOrder(transfers.map((transfer) => transfer.transfer_id))
+  }, [transfers])
+
+  const mutation = useMutation({
+    mutationFn: (transferIds: string[]) => purchasingApi.reprioritizeAutoDraftDistribution(purchaseOrderId, transferIds),
+    onSuccess: (data) => {
+      toast.success('Prioritas distribusi berhasil disimpan.')
+      queryClient.setQueryData(['auto-draft-distribution', purchaseOrderId], data)
+      void queryClient.invalidateQueries({ queryKey: ['purchasing-receipt'] })
+      void queryClient.invalidateQueries({ queryKey: ['inventory-transfers'] })
+    },
+    onError: (error) => toast.error(extractErrorMessage(error, 'Gagal menyimpan prioritas distribusi')),
+  })
+
+  if (receiptStatus !== 'RECEIVED') return null
+
+  const orderedTransfers = order
+    .map((id) => transfers.find((transfer) => transfer.transfer_id === id))
+    .filter((transfer): transfer is NonNullable<typeof transfer> => Boolean(transfer))
+  const defaultOrder = transfers.map((transfer) => transfer.transfer_id)
+  const isDirty = order.length > 0 && order.join('|') !== defaultOrder.join('|')
+
+  const move = (index: number, direction: -1 | 1) => {
+    const target = index + direction
+    if (target < 0 || target >= order.length) return
+    const next = [...order]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    setOrder(next)
+  }
+
+  return (
+    <section className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)]">
+      <header className="flex flex-col gap-2 border-b border-[var(--border-card)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-semibold text-[var(--text-primary)]">Distribusi Alokasi Otomatis</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+            Kuota FIFO dari penerimaan gudang pusat. Geser prioritas cabang peminta selama draf transfer belum
+            disetujui; total stok terkunci tetap sama.
+          </p>
+        </div>
+        {isDirty && (
+          <PermissionGuard permission="inventory:transfer:approve">
+            <Button
+              type="button"
+              onClick={() => mutation.mutate(order)}
+              disabled={mutation.isPending}
+              className="whitespace-nowrap"
+            >
+              {mutation.isPending ? 'Menyimpan...' : 'Simpan Prioritas'}
+            </Button>
+          </PermissionGuard>
+        )}
+      </header>
+
+      {distributionQuery.isLoading ? (
+        <div className="px-4 py-4">
+          <LoadingBlock label="Memuat distribusi alokasi..." />
+        </div>
+      ) : distributionQuery.isError ? (
+        <div className="px-4 py-4">
+          <Alert tone="error">{extractErrorMessage(distributionQuery.error, 'Gagal memuat distribusi alokasi')}</Alert>
+        </div>
+      ) : orderedTransfers.length === 0 ? (
+        <p className="px-4 py-4 text-xs text-[var(--text-secondary)]">
+          Belum ada draf transfer otomatis untuk pesanan ini. Distribusi terbentuk saat penerimaan gudang pusat
+          diposting dan permintaan cabang masih menunggu.
+        </p>
+      ) : (
+        <ol className="divide-y divide-[var(--border-card)]">
+          {orderedTransfers.map((transfer, index) => (
+            <li key={transfer.transfer_id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--bg-muted)] text-[11px] font-bold text-[var(--text-secondary)]">
+                  {index + 1}
+                </span>
+                <div>
+                  <p className="text-xs font-semibold text-[var(--text-primary)]">
+                    {transfer.requesting_outlet_name} · {transfer.item_request_number}
+                  </p>
+                  <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">{transfer.transfer_number}</p>
+                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                    {transfer.items
+                      .map((item) => `${item.item_name} ${formatQty(item.quantity_allocated)} ${item.unit_name}`)
+                      .join(' · ') || 'Tidak ada kuota'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 self-end sm:self-auto">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => move(index, -1)}
+                  disabled={index === 0 || mutation.isPending}
+                  aria-label={`Naikkan prioritas ${transfer.item_request_number}`}
+                  className="px-2"
+                >
+                  <ChevronUp className="h-4 w-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => move(index, 1)}
+                  disabled={index === orderedTransfers.length - 1 || mutation.isPending}
+                  aria-label={`Turunkan prioritas ${transfer.item_request_number}`}
+                  className="px-2"
+                >
+                  <ChevronDown className="h-4 w-4" />
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   )
 }

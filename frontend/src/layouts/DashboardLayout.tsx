@@ -1,6 +1,7 @@
 import {
   AlarmClockCheck,
   ArrowLeftRight,
+  BadgePercent,
   Boxes,
   Building2,
   CalendarCheck2,
@@ -14,6 +15,7 @@ import {
   ClipboardList,
   Coins,
   Database,
+  GitBranch,
   History,
   KeyRound,
   Layers,
@@ -31,6 +33,7 @@ import {
   Sparkles,
   Stethoscope,
   Sun,
+  Truck,
   Undo2,
   UserCheck,
   Users,
@@ -205,9 +208,13 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         'inventory:transfer:read',
         'inventory:opname:manage',
         'inventory:valuation:read',
+        'inventory:item_request:read',
+        'inventory:item_request:triage',
       ],
       items: [
         { to: '/inventory/stocks', label: 'Saldo Stok', icon: Boxes, permission: 'inventory:stock:read' },
+        { to: '/inventory/item-requests', label: 'Permintaan Barang', icon: ClipboardList, permission: 'inventory:item_request:read' },
+        { to: '/inventory/item-requests/triage', label: 'Triage Permintaan', icon: GitBranch, permission: 'inventory:item_request:triage' },
         { to: '/inventory/batches', label: 'Batch & Kedaluwarsa', icon: Layers, permission: 'inventory:batch:read' },
         { to: '/inventory/movements', label: 'Kartu Stok & Mutasi', icon: ArrowLeftRight, permission: 'inventory:movement:read' },
         { to: '/inventory/transfers', label: 'Transfer Antar-Cabang', icon: Send, permission: 'inventory:transfer:read' },
@@ -226,6 +233,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         'purchasing:bill:read',
         'purchasing:return:read',
         'purchasing:audit:read',
+        'purchasing:discount:read',
       ],
       items: [
         { to: '/purchasing/requests', label: 'Permintaan Pembelian', icon: ClipboardEdit, permission: 'purchasing:request:read' },
@@ -233,7 +241,22 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         { to: '/purchasing/receipts', label: 'Penerimaan Barang', icon: PackageCheck, permission: 'purchasing:receipt:read' },
         { to: '/purchasing/bills', label: 'Faktur Pemasok', icon: ReceiptText, permission: 'purchasing:bill:read' },
         { to: '/purchasing/returns', label: 'Nota Debit & Retur', icon: Undo2, permission: 'purchasing:return:read' },
+        { to: '/purchasing/discounts', label: 'Aturan Diskon Vendor', icon: BadgePercent, permission: 'purchasing:discount:read' },
         { to: '/purchasing/audit-logs', label: 'Jejak Audit Pengadaan', icon: ScrollText, permission: 'purchasing:audit:read' },
+      ],
+    },
+    {
+      id: 'logistics',
+      label: 'Logistik & Rantai Pasok',
+      anyOf: [
+        'delivery:shipment:read',
+        'delivery:audit:read',
+        'supply_chain:lineage:read',
+      ],
+      items: [
+        { to: '/logistics/shipments', label: 'Pengiriman & Surat Jalan', icon: Truck, permission: 'delivery:shipment:read' },
+        { to: '/logistics/audit-logs', label: 'Jejak Audit Pengiriman', icon: ScrollText, permission: 'delivery:audit:read' },
+        { to: '/supply-chain/lineage', label: 'Alur Dokumen', icon: GitBranch, permission: 'supply_chain:lineage:read' },
       ],
     },
     {

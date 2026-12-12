@@ -633,3 +633,137 @@ export interface PurchasingAuditFilter {
   limit?: number
 }
 
+
+// --- Sprint 3.3: Aturan Diskon Vendor ---------------------------------------
+
+export type DiscountCategory =
+  | 'ITEM_LINE_DISCOUNT'
+  | 'MINIMUM_QUANTITY_TIER'
+  | 'MINIMUM_ORDER_AMOUNT'
+  | 'EARLY_PAYMENT_TERM'
+
+export type DiscountValueType = 'PERCENTAGE' | 'FIXED_AMOUNT'
+
+export interface VendorDiscountRuleRow {
+  id: string
+  rule_code: string
+  rule_name: string
+  vendor_id: number
+  vendor_name: string
+  discount_category: DiscountCategory
+  item_type: ItemType | null
+  product_id: number | null
+  ingredient_id: number | null
+  item_name: string | null
+  unit_id: number | null
+  unit_name: string | null
+  minimum_quantity: DecimalValue
+  minimum_order_amount: DecimalValue
+  discount_value_type: DiscountValueType
+  discount_percentage: DecimalValue
+  discount_fixed_amount: DecimalValue
+  normal_payment_term_days: number
+  discount_payment_term_days: number
+  valid_from: string
+  valid_until: string | null
+  is_active: boolean
+  notes: string | null
+  created_by_name: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorDiscountRuleFilter {
+  search?: string
+  vendor_id?: number | ''
+  discount_category?: string
+  active_only?: boolean
+  page?: number
+  limit?: number
+  sort_by?: string
+  sort_dir?: 'asc' | 'desc' | ''
+}
+
+export interface VendorDiscountRuleSummary {
+  total_rules: number
+  active_rules: number
+  item_level_rules: number
+  early_payment_rules: number
+}
+
+export interface VendorDiscountRuleInput {
+  rule_code: string
+  rule_name: string
+  vendor_id: number | null
+  discount_category: DiscountCategory
+  item_type: ItemType | null
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number | null
+  minimum_quantity: number
+  minimum_order_amount: number
+  discount_value_type: DiscountValueType
+  discount_percentage: number
+  discount_fixed_amount: number
+  normal_payment_term_days: number
+  discount_payment_term_days: number
+  valid_from: string
+  valid_until: string | null
+  is_active: boolean
+  notes: string | null
+}
+
+export interface VendorDiscountOptions {
+  vendors: MasterOption[]
+  units: UnitOption[]
+  products: MasterOption[]
+  ingredients: MasterOption[]
+}
+
+export interface AppliedDiscountRow {
+  id: string
+  purchase_order_id: string
+  purchase_order_item_id: string | null
+  vendor_discount_rule_id: string | null
+  rule_code: string | null
+  rule_name: string | null
+  discount_category: string
+  discount_source: string
+  applied_percentage: DecimalValue
+  applied_amount: DecimalValue
+  created_at: string
+}
+
+// --- Sprint 3.3: FIFO auto-draft distribution & re-prioritisation ----------
+export interface AutoDraftDistributionItem {
+  transfer_item_id: string
+  item_request_item_id: string
+  item_type: 'PRODUCT' | 'INGREDIENT'
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_name: string
+  quantity_allocated: DecimalValue
+  maximum_quantity: DecimalValue
+}
+
+export interface AutoDraftDistributionTransfer {
+  transfer_id: string
+  transfer_number: string
+  priority_rank: number
+  item_request_id: string
+  item_request_number: string
+  requesting_outlet_id: number
+  requesting_outlet_name: string
+  items: AutoDraftDistributionItem[]
+}
+
+export interface AutoDraftDistribution {
+  purchase_order_id: string
+  purchase_order_number: string
+  central_outlet_id: number
+  central_outlet_name: string
+  transfers: AutoDraftDistributionTransfer[]
+}

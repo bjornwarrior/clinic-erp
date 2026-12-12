@@ -361,3 +361,62 @@ export const WARRANTY_STATE_LABEL: Record<string, string> = {
   EXPIRED: 'Garansi Berakhir',
   NONE: 'Tanpa Garansi',
 }
+
+// --- Sprint 3.3: Status Permintaan Barang -----------------------------------
+
+export const ITEM_REQUEST_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draf',
+  SUBMITTED: 'Menunggu Validasi Manajer',
+  VALIDATED_BY_MANAGER: 'Menunggu Persetujuan HO',
+  APPROVED: 'Disetujui',
+  PARTIALLY_FULFILLED: 'Dipenuhi Sebagian',
+  FULFILLED: 'Selesai Dipenuhi',
+  REJECTED: 'Ditolak',
+  CANCELLED: 'Dibatalkan',
+}
+
+export function itemRequestStatusLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return ITEM_REQUEST_STATUS_LABEL[value] ?? humanize(value)
+}
+
+export function itemRequestStatusTone(value: string): BadgeTone {
+  switch (value) {
+    case 'APPROVED':
+    case 'FULFILLED':
+      return 'success'
+    case 'SUBMITTED':
+    case 'VALIDATED_BY_MANAGER':
+      return 'warning'
+    case 'PARTIALLY_FULFILLED':
+      return 'info'
+    case 'REJECTED':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
+}
+
+export const FULFILLMENT_CHANNEL_LABEL: Record<string, string> = {
+  STOCK_TRANSFER: 'Transfer Stok',
+  PURCHASE_REQUEST: 'Permintaan Pembelian',
+}
+
+export function fulfillmentChannelLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return FULFILLMENT_CHANNEL_LABEL[value] ?? humanize(value)
+}
+
+export const ITEM_REQUEST_PURPOSE_LABEL: Record<string, string> = {
+  STOCK_REPLENISHMENT: 'Pengisian Ulang Stok',
+  OUTLET_REQUISITION: 'Permintaan Cabang',
+  PROJECT: 'Proyek',
+  MAINTENANCE: 'Perawatan',
+  OTHER: 'Lainnya',
+}
+
+export const ITEM_REQUEST_URGENCY_LABEL: Record<string, string> = {
+  NORMAL: 'Normal',
+  URGENT: 'Mendesak',
+  EMERGENCY: 'Darurat',
+}

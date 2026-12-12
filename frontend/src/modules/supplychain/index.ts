@@ -1,0 +1,1 @@
+export { SupplyChainLineagePage } from './LineagePage'

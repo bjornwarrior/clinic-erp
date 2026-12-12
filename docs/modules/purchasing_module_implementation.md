@@ -523,3 +523,59 @@ Data uji dibersihkan melalui `afterAll` (batch `E2E-DN-%`, PR berlabel `Perminta
 ### 8.5 Penelusuran Audit
 
 Buka **Pengadaan → Jejak Audit Pengadaan**. Gunakan filter cabang, entitas, aksi, rentang tanggal, atau pencarian nomor dokumen/batch/item. Klik kartu untuk melihat perbandingan **Sebelum → Sesudah** dalam format manusiawi.
+
+---
+
+## 9. Sprint 3.3 — Diskon Vendor, Item Request, FIFO Auto-Draft & Lineage
+
+> **Status:** ✅ Selesai dan tervalidasi (13 Desember 2026)
+
+### 9.1 Artefak Baru
+
+| Lapisan | Artefak | Keterangan |
+| :--- | :--- | :--- |
+| Migrasi | `20261213120000_delivery_item_request_lineage.{up,down}.sql` | `vendor_discount_rules`, `purchase_order_applied_discounts`, kolom diskon/termin PO, tautan PR↔PO, keterkaitan transfer |
+| Migrasi | `20261213130000_extend_inventory_audit_entity_types.{up,down}.sql` | Entitas/aksi audit `ITEM_REQUEST`, `ITEM_REQUEST_FULFILLMENT`, `AUTO_DRAFTED` |
+| Seeder | `backend/seeds/delivery_item_request_seed.sql` | 4 permintaan barang, 3 surat jalan, 5 aturan diskon |
+| Domain | `purchasing/domain/discount.go` | `VendorDiscountRuleRow/Input`, opsi, ringkasan |
+| Repository | `purchasing/repository/discount_repository.go`, `item_request_link_repository.go` | CRUD aturan, diskon terterap, kebutuhan IR tertunda |
+| Service | `purchasing/service/discount_service.go`, `auto_draft_service.go` | Normalisasi aturan, audit atomik, FIFO auto-draft |
+| Handler | `purchasing/handler/discount_handler.go`, routes | 5 endpoint diskon |
+| Frontend | `purchasing/VendorDiscountsPage.tsx` | `/purchasing/discounts` |
+| Frontend | `inventory/ItemRequestsPage.tsx`, `ItemRequestTriagePage.tsx` | `/inventory/item-requests`, `/inventory/item-requests/triage` |
+| Frontend | `supplychain/LineagePage.tsx`, `LineageLinkButton.tsx` | `/supply-chain/lineage` + tombol pintas |
+
+### 9.2 Mesin Harga PO
+
+`validateAndPricePurchaseOrder` kini:
+
+1. Memuat aturan aktif vendor (`valid_from <= CURRENT_DATE <= valid_until`).
+2. Menerapkan `ITEM_LINE_DISCOUNT` dan `MINIMUM_QUANTITY_TIER` per baris, memilih diskon paling menguntungkan bila beberapa aturan cocok.
+3. Menghitung `MINIMUM_ORDER_AMOUNT` dari subtotal bersih lalu mendistribusikannya proporsional **BY_VALUE** ke baris (sisa pembulatan ke baris terakhir) agar `base_unit_cost` GRN dan HPP ikut turun.
+4. Menyimpan `EARLY_PAYMENT_TERM` sebagai informasi termin (`normal_payment_term_days`, `discount_payment_term_days`, `early_payment_discount_percentage`) tanpa mengubah total PO.
+5. Menulis `purchasing.purchase_order_applied_discounts` untuk kategori 1–3 (audit rinci per aturan).
+
+**Auto-draft FIFO & reprioritas:** posting GRN gudang pusat membentuk draf `inventory.stock_transfers` per permintaan barang cabang, mengunci stok pusat lewat `inventory.stock_reservations` (`TRANSFER`/`TRANSFER`, kedaluwarsa 48 jam), lalu menyediakan panel **Distribusi Alokasi Otomatis** pada detail penerimaan. Panel tersebut memanggil `GET /purchasing/orders/:id/auto-draft-distribution` dan `POST /purchasing/orders/:id/auto-draft-distribution/reprioritize` (`inventory:transfer:approve`) untuk menggeser prioritas cabang; total stok terkunci tetap, kuota dihitung ulang FIFO, draf kosong dihapus, dan audit tercatat pada PO serta transfer.
+
+### 9.3 Endpoint Baru
+
+| Metode | Path | Permission |
+| :--- | :--- | :--- |
+| GET | `/purchasing/discounts` | `purchasing:discount:read` |
+| GET | `/purchasing/discounts/options` | `purchasing:discount:read` |
+| GET | `/purchasing/discounts/:id` | `purchasing:discount:read` |
+| POST | `/purchasing/discounts` | `purchasing:discount:create` |
+| PUT | `/purchasing/discounts/:id` | `purchasing:discount:create` |
+| POST | `/purchasing/discounts/:id/toggle` | `purchasing:discount:toggle` |
+
+### 9.4 Test & E2E Tambahan
+
+| Jenis | Nama | Fokus |
+| :--- | :--- | :--- |
+| Integrasi | `TestPurchaseOrderDiscountCategoriesAndCostOfGoodsSold` | 4 kategori, total diskon, HPP setelah diskon, termin cepat |
+| Integrasi | `TestFifoAutoDraftTransferOnPartialCentralReceipt` | GRN parsial → draf transfer FIFO + reservasi stok pusat + pemenuhan + persetujuan tanpa kunci ganda |
+| Integrasi | `TestAutoDraftDistributionReprioritization` | Reprioritas dua cabang: kuota 4/1 → 5/0, draf kosong terhapus, reservasi dan status IR menyesuaikan |
+| E2E | `Aturan Diskon Vendor Pengadaan — Empat Kategori` (di `purchasing-module.spec.ts`) | Label 4 kategori, buat aturan termin, detail, nonaktifkan, toast 2,5 detik |
+| E2E | `Skenario 2b — panel distribusi alokasi otomatis` (di `purchasing-module.spec.ts`) | Panel tampil pada detail GRN terposting beserta pesan panduan saat belum ada draf |
+
+Seeder, dokumentasi delivery, dan rangkuman lintas modul tersedia di `docs/modules/delivery_module_implementation.md` serta `docs/modules/purchasing_and_delivery_implementation.md`.

@@ -380,6 +380,25 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     expect(errors).toEqual([])
   })
 
+  test('Skenario 2b — panel distribusi alokasi otomatis tampil pada penerimaan pusat', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/receipts')
+    await expect(page.getByRole('heading', { name: 'Penerimaan Barang' })).toBeVisible()
+    await page.getByLabel('Cari penerimaan barang').fill(goodsReceiptNumber)
+    const row = page.getByRole('row', { name: new RegExp(goodsReceiptNumber) })
+    await expect(row).toBeVisible({ timeout: 15_000 })
+    await row.getByRole('button', { name: 'Detail' }).click()
+
+    const detail = page.getByRole('dialog').filter({ hasText: goodsReceiptNumber }).last()
+    await expect(detail).toBeVisible()
+    await expect(detail.getByText('Distribusi Alokasi Otomatis', { exact: true })).toBeVisible()
+    await expect(detail.getByText(/Belum ada draf transfer otomatis/)).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
   test('Skenario 3 — faktur sesuai, faktur selisih, dan persetujuan paksa bercatatan', async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -637,6 +656,118 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
 
     const submitted = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${created.id}`)
     expect(submitted.status).toBe('SUBMITTED')
+    expect(errors).toEqual([])
+  })
+})
+
+/**
+ * Sprint 3.3 — Aturan Diskon Vendor.
+ *
+ * Memastikan keempat kategori diskon tampil dengan label Bahasa Indonesia,
+ * aturan baru dapat dibuat lewat UI, notifikasi menutup sendiri setelah 2,5
+ * detik, dan penonaktifan aturan melewati modal konfirmasi.
+ */
+test.describe.serial('Aturan Diskon Vendor Pengadaan — Empat Kategori', () => {
+  const discountStamp = Date.now().toString().slice(-8)
+  const ruleCode = `E2E-DISC-${discountStamp}`
+  const ruleName = `Diskon Uji E2E ${discountStamp}`
+
+  function purgeDiscountRules(): void {
+    psql(`
+      DELETE FROM purchasing.purchasing_audit_logs
+       WHERE entity_type = 'VENDOR_DISCOUNT_RULE'
+         AND entity_id IN (SELECT id FROM purchasing.vendor_discount_rules WHERE rule_code LIKE 'E2E-DISC-%');
+      DELETE FROM purchasing.vendor_discount_rules WHERE rule_code LIKE 'E2E-DISC-%';
+      UPDATE purchasing.purchase_orders SET early_payment_rule_id = NULL
+       WHERE early_payment_rule_id NOT IN (SELECT id FROM purchasing.vendor_discount_rules);
+    `)
+  }
+
+  test.beforeAll(async ({ request }) => {
+    purgeDiscountRules()
+    const response = await request.post(`${API_BASE_URL}/auth/login`, {
+      data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+    })
+    expect(response.ok()).toBeTruthy()
+    const body = await response.json()
+    token = body?.data?.access_token
+    expect(token).toBeTruthy()
+  })
+
+  test.afterAll(() => {
+    purgeDiscountRules()
+  })
+
+  test('Empat kategori diskon tampil human-readable dan aturan baru dapat dikelola', async ({ page }) => {
+    const errors: string[] = []
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text())
+    })
+
+    await signIn(page)
+    await page.goto('/purchasing/discounts')
+
+    await expect(page.getByRole('heading', { name: 'Aturan Diskon Vendor' })).toBeVisible()
+    for (const label of ['Total Aturan', 'Aturan Aktif', 'Diskon Item', 'Pembayaran Cepat']) {
+      await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
+    }
+
+    const table = page.locator('table').first()
+    await expect(table).toContainText('Diskon per Baris Item')
+    await expect(table).toContainText('Diskon Bertingkat Kuantitas')
+    await expect(table).toContainText('Diskon Nilai Pesanan Minimum')
+    await expect(table).toContainText('Diskon Pembayaran Cepat')
+
+    // Kategori juga harus tersedia pada filter dan formulir.
+    await expect(page.getByLabel('Filter kategori diskon').locator('option')).toHaveCount(5)
+
+    await page.getByRole('button', { name: 'Tambah Aturan Diskon' }).first().click()
+    const dialog = page.getByRole('dialog').filter({ hasText: 'Tambah Aturan Diskon' }).last()
+    await expect(dialog).toBeVisible()
+
+    await dialog.getByPlaceholder('Contoh: DISC-VND1-01').fill(ruleCode)
+    await dialog.getByPlaceholder('Deskripsi singkat aturan').fill(ruleName)
+    await dialog.locator('select').nth(0).selectOption({ index: 1 })
+    await dialog.locator('select').nth(1).selectOption('EARLY_PAYMENT_TERM')
+    await expect(dialog.getByText('Ketentuan Termin', { exact: true })).toBeVisible()
+    await expect(dialog.getByText(/Termin Normal \(hari\)/).first()).toBeVisible()
+    await expect(dialog.getByText(/Termin Diskon \(hari\)/).first()).toBeVisible()
+    await dialog.locator('input[type="number"]').first().fill('2')
+
+    await dialog.getByRole('button', { name: 'Simpan Aturan' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Aturan diskon berhasil dibuat.' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('purchasing-toast')).toHaveCount(0, { timeout: 7_000 })
+
+    const createdRow = page.locator('table tbody tr').filter({ hasText: ruleCode })
+    await expect(createdRow).toBeVisible({ timeout: 15_000 })
+    await expect(createdRow).toContainText('Diskon Pembayaran Cepat')
+    await expect(createdRow).toContainText('30 hari → 10 hari')
+    await expect(createdRow).toContainText('Aktif')
+
+    // Detail ringkas tanpa UUID mentah maupun nilai ber-underscore.
+    await createdRow.getByRole('button', { name: 'Detail' }).click()
+    const detail = page.getByRole('dialog').filter({ hasText: ruleCode }).last()
+    await expect(detail).toBeVisible()
+    await expect(detail.getByText('Termin Diskon', { exact: true })).toBeVisible()
+    await detail.getByRole('button', { name: 'Tutup', exact: true }).click()
+
+    // Penonaktifan wajib melalui konfirmasi.
+    await createdRow.locator('button').last().click()
+    const confirm = page
+      .getByRole('dialog')
+      .filter({ has: page.getByRole('button', { name: 'Nonaktifkan', exact: true }) })
+      .last()
+    await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('tidak akan lagi diterapkan otomatis')
+    await confirm.getByRole('button', { name: 'Nonaktifkan', exact: true }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Aturan diskon berhasil dinonaktifkan.' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('purchasing-toast')).toHaveCount(0, { timeout: 7_000 })
+    await expect(page.locator('table tbody tr').filter({ hasText: ruleCode })).toContainText('Nonaktif')
+
     expect(errors).toEqual([])
   })
 })

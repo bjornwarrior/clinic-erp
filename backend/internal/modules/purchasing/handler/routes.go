@@ -69,4 +69,16 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 
 	// --- Audit trail ---------------------------------------------------------
 	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("purchasing:audit:read"))
+
+	// --- Sprint 3.3: Vendor discount rules (4 categories) ---------------------
+	g.GET("/discounts/options", h.VendorDiscountOptions, mw.RequirePermission("purchasing:discount:read"))
+	g.GET("/discounts", h.ListVendorDiscountRules, mw.RequirePermission("purchasing:discount:read"))
+	g.GET("/discounts/:id", h.GetVendorDiscountRule, mw.RequirePermission("purchasing:discount:read"))
+	g.POST("/discounts", h.CreateVendorDiscountRule, mw.RequirePermission("purchasing:discount:create"))
+	g.PUT("/discounts/:id", h.UpdateVendorDiscountRule, mw.RequirePermission("purchasing:discount:create"))
+	g.POST("/discounts/:id/toggle", h.ToggleVendorDiscountRule, mw.RequirePermission("purchasing:discount:toggle"))
+
+	// --- Sprint 3.3: FIFO auto-draft distribution & branch re-prioritisation --
+	g.GET("/orders/:id/auto-draft-distribution", h.GetAutoDraftDistribution, mw.RequirePermission("purchasing:order:read"))
+	g.POST("/orders/:id/auto-draft-distribution/reprioritize", h.ReprioritizeAutoDraftDistribution, mw.RequirePermission("inventory:transfer:approve"))
 }

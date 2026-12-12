@@ -73,4 +73,18 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/serial-numbers", h.CreateSerialNumber, mw.RequirePermission("inventory:batch:manage"))
 	g.PATCH("/serial-numbers/:id", h.UpdateSerialNumber, mw.RequirePermission("inventory:batch:manage"))
 	g.POST("/sync/deltas", h.SyncDeltas, mw.RequirePermission("inventory:movement:create"))
+
+	// --- Sprint 3.3: Item Request (permintaan barang cabang) ------------------
+	g.GET("/item-requests/options", h.ItemRequestOptions, mw.RequirePermission("inventory:item_request:read"))
+	g.GET("/item-requests", h.ListItemRequests, mw.RequirePermission("inventory:item_request:read"))
+	g.GET("/item-requests/triage", h.ListTriageLines, mw.RequirePermission("inventory:item_request:triage"))
+	g.GET("/item-requests/:id", h.GetItemRequest, mw.RequirePermission("inventory:item_request:read"))
+	g.POST("/item-requests", h.CreateItemRequest, mw.RequirePermission("inventory:item_request:create"))
+	g.POST("/item-requests/:id/submit", h.SubmitItemRequest, mw.RequirePermission("inventory:item_request:create"))
+	g.POST("/item-requests/:id/validate", h.ValidateItemRequest, mw.RequirePermission("inventory:item_request:validate"))
+	g.POST("/item-requests/:id/approve", h.ApproveItemRequest, mw.RequirePermission("inventory:item_request:approve"))
+	g.POST("/item-requests/:id/reject", h.RejectItemRequest, mw.RequirePermission("inventory:item_request:approve"))
+	g.POST("/item-requests/:id/cancel", h.CancelItemRequest, mw.RequirePermission("inventory:item_request:create"))
+	g.POST("/item-requests/:id/forward", h.ForwardItemRequest, mw.RequirePermission("inventory:item_request:forward"))
+	g.POST("/item-requests/:id/fulfill", h.FulfillItemRequest, mw.RequirePermission("inventory:item_request:fulfill_transfer"))
 }

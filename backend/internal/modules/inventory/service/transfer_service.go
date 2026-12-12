@@ -139,6 +139,17 @@ func (s *Service) ApproveTransfer(ctx context.Context, id, actorID string) (*dom
 		itemType string
 		itemID   int
 	}
+	// Draft transfers created by the FIFO auto-draft at goods receipt time may
+	// already hold reservations. Those locks belong to this transfer, so the
+	// approval must not count them as foreign demand nor duplicate them.
+	ownRefs, err := s.repo.ListActiveReservationsBySource(ctx, tx, transfer.ID)
+	if err != nil {
+		return nil, err
+	}
+	ownReserved := map[atpKey]float64{}
+	for _, ref := range ownRefs {
+		ownReserved[atpKey{itemType: ref.ItemType, itemID: ref.ItemID}] += ref.Quantity
+	}
 	requested := map[atpKey]float64{}
 	order := make([]atpKey, 0, len(transfer.Items))
 	for _, item := range transfer.Items {
@@ -156,22 +167,38 @@ func (s *Service) ApproveTransfer(ctx context.Context, id, actorID string) (*dom
 		if err != nil {
 			return nil, err
 		}
-		if atp+1e-9 < requested[k] {
-			return nil, fmt.Errorf("%w: stok tersedia %.4f, dibutuhkan %.4f", ErrInsufficientStock, atp, requested[k])
+		if atp+ownReserved[k]+1e-9 < requested[k] {
+			return nil, fmt.Errorf("%w: stok tersedia %.4f, dibutuhkan %.4f", ErrInsufficientStock, atp+ownReserved[k], requested[k])
 		}
 	}
 
+	remainingOwn := map[atpKey]float64{}
+	for k, v := range ownReserved {
+		remainingOwn[k] = v
+	}
 	expiry := time.Now().Add(48 * time.Hour)
 	for _, item := range transfer.Items {
 		itemID := itemIDFor(item.ItemType, item.ProductID, item.IngredientID)
 		ref := transfer.TransferNumber
+		need := item.QuantityRequested
+		if own := remainingOwn[atpKey{itemType: item.ItemType, itemID: itemID}]; own > 0 {
+			covered := need
+			if own < covered {
+				covered = own
+			}
+			need -= covered
+			remainingOwn[atpKey{itemType: item.ItemType, itemID: itemID}] = own - covered
+		}
+		if need <= 1e-9 {
+			continue
+		}
 		resID, err := s.repo.InsertReservation(ctx, tx, item.ItemType, item.ProductID, item.IngredientID,
-			transfer.SourceOutletID, item.BatchID, item.QuantityRequested, "TRANSFER", "TRANSFER",
+			transfer.SourceOutletID, item.BatchID, need, "TRANSFER", "TRANSFER",
 			&transfer.ID, &ref, &expiry, nil, actorID)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.repo.AddReservedQuantity(ctx, tx, item.ItemType, itemID, transfer.SourceOutletID, item.QuantityRequested); err != nil {
+		if err := s.repo.AddReservedQuantity(ctx, tx, item.ItemType, itemID, transfer.SourceOutletID, need); err != nil {
 			return nil, err
 		}
 		batchNumber := ""
@@ -180,7 +207,7 @@ func (s *Service) ApproveTransfer(ctx context.Context, id, actorID string) (*dom
 		}
 		itemName, itemCode := s.itemAuditIdentity(ctx, tx, item.ItemType, item.ProductID, item.IngredientID)
 		reservedValues := auditIdentity(map[string]any{
-			"quantity":         item.QuantityRequested,
+			"quantity":         need,
 			"reservation_type": "TRANSFER",
 			"transfer_id":      transfer.ID,
 			"reference_number": ref,

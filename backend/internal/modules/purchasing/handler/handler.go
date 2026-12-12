@@ -80,6 +80,16 @@ func ResourceDefinitions() []iam.ResourceDef {
 				{Action: "read", Name: "Lihat Audit Pengadaan", Description: "Melihat jejak audit pengadaan dalam Bahasa Indonesia"},
 			},
 		},
+		{
+			Module:   "purchasing",
+			Resource: "discount",
+			Label:    "Aturan Diskon Vendor",
+			Permissions: []iam.PermissionDef{
+				{Action: "read", Name: "Lihat Aturan Diskon Vendor", Description: "Melihat aturan diskon item, kuantitas, nilai belanja, dan termin pembayaran"},
+				{Action: "create", Name: "Buat Aturan Diskon Vendor", Description: "Membuat dan mengubah aturan diskon vendor"},
+				{Action: "toggle", Name: "Aktifkan/Nonaktifkan Diskon", Description: "Mengaktifkan atau menonaktifkan aturan diskon vendor"},
+			},
+		},
 	}
 }
 
