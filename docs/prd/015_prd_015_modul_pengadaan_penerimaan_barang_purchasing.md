@@ -721,3 +721,22 @@ Saat staf gudang mengisi `Biaya Ongkos Kirim (Rp) > 0` dan memilih dropdown `Met
 2. **Verifikasi Frontend & Playwright E2E (`frontend/e2e/purchasing-module.spec.ts`):**
    * `npm run -s build` lulus dengan 0 error TypeScript.
    * Pengujian E2E end-to-end mencakup alur penuh MVP-1, MVP-2, dan MVP-3: Buat PR → Approve L1 & L2 → Konversi ke PO → Approve PO → Posting GRN dengan nomor batch, tanggal ED, dan ongkos kirim metode `Massa / Berat` → verifikasi batch & HPP baru muncul di `/inventory/batches` dan `/inventory/valuation` → Catat Vendor Bill & verifikasi status `Sesuai (Three-Way Match)` → Buat & terbitkan *Debit Note* retur barang rusak → verifikasi saldo batch berkurang, 4 KPI card + filter 12-kolom + sorting bekerja di semua halaman, dan kartu audit menampilkan badge **Dokumen** & **Batch** tanpa underscore/UUID mentah.
+
+## 11. Status Implementasi & Checklist Penyempurnaan UI/UX
+
+**Status keseluruhan: ✅ SELESAI** — diverifikasi 12 Desember 2026. Dokumentasi rinci: `docs/modules/purchasing_module_implementation.md`.
+
+- [x] Migrasi & seeder idempoten untuk 11 tabel `purchasing` + permission `purchasing:*` + data demo lintas status.
+- [x] Backend PR (2 tingkat persetujuan, dual item `PRODUCT`/`INGREDIENT`, anti-backdate), PO (langsung & konversi), GRN (QC, batch, ED, nomor seri, alokasi ongkir 4 metode), Vendor Bill + Three-Way Matching, Debit Note, dan Audit Logs.
+- [x] Posting GRN & retur atomik ke `inventory` (`item_batches`, `batch_stocks`, `product_stocks`, `stock_movements`, `valuation_layers`) dalam satu `DBTX`.
+- [x] Endpoint `POST /purchasing/receipts/:id/cancel` untuk pembatalan draf GRN beserta audit.
+- [x] Modal detail bersih tanpa kartu atribut: `MetaList` 2/4 kolom, badge status inline di judul, total finansial pada `<tfoot>`, header/footer sticky, `max-w-5xl` untuk perbandingan **Pesanan PO / Penerimaan GRN / Faktur Vendor / Selisih**.
+- [x] `ConfirmActionModal` untuk seluruh aksi krusial (PR, PO, GRN, Faktur, Nota Debit) dengan penjelasan dampak dan alasan/catatan wajib pada tolak, batal, serta force-approve.
+- [x] `ToastNotification` melayang kanan atas, pesan sukses/gagal Bahasa Indonesia, auto-dismiss **2.500 ms**, tombol tutup manual; banner statis aksi dihapus.
+- [x] Tombol **Ubah** PR mengambil detail `GET /purchasing/requests/:id` terlebih dahulu sehingga `items[]`, label item, satuan, dan kuantitas terisi benar.
+- [x] Larangan tanggal perlu tiba mundur: `min` tanggal lokal + pesan *"Tanggal perlu tiba tidak boleh lebih awal dari hari ini."* di frontend; backend menolak dengan `400` dan pesan setara.
+- [x] KPI `summary` sinkron filter + cabang aktif, grid filter 12 kolom dengan `date_from`/`date_to` dan **Reset Filter**, sorting server-side whitelist + `aria-sort`.
+- [x] Zero underscore, zero UUID mentah, dan zero dump JSON pada tabel, modal, serta audit logs.
+- [x] `go build ./...`, `go vet ./...`, dan `go test -v ./internal/modules/purchasing/...` PASS.
+- [x] `npm run -s build` PASS tanpa error TypeScript.
+- [x] `npx playwright test e2e/purchasing-module.spec.ts` **5/5 PASS** (termasuk ubah item PR, anti-backdate, konfirmasi aksi, dan toast 2,5 detik).

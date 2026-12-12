@@ -1,13 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  BadgeCheck,
-  FileText,
-  Plus,
-  RotateCcw,
-  Search,
-  Send,
-  Undo2,
-} from 'lucide-react'
+import { BadgeCheck, FileText, Plus, RotateCcw, Search, Send, Undo2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
@@ -28,14 +20,16 @@ import {
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { purchasingApi } from './api'
-import { Modal, Pagination } from './components'
+import { MetaItem, MetaList, Modal, Pagination } from './components'
+import { ConfirmActionModal } from './components/ConfirmActionModal'
+import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
 import {
-  RETURN_REASON_LABELS,
   debitNoteStatusLabel,
   debitNoteStatusTone,
   formatDateID,
   formatQty,
   labelOf,
+  RETURN_REASON_LABELS,
   toNumber,
 } from './format'
 import type {
@@ -52,9 +46,43 @@ import type {
 const PAGE_SIZE = 20
 const RETURN_REASONS = ['DAMAGED_GOODS', 'WRONG_ITEM', 'OVER_BILLED', 'EXPIRED', 'OTHER']
 
+type DebitNoteAction = 'issue' | 'accept'
+
+interface DebitNoteConfirmCopy {
+  title: string
+  description: string
+  confirmLabel: string
+}
+
+function confirmCopy(action: DebitNoteAction, note: DebitNoteRow): DebitNoteConfirmCopy {
+  if (action === 'issue') {
+    return {
+      title: `Terbitkan ${note.debit_note_number} ke vendor?`,
+      description:
+        'Penerbitan nota debit akan mengurangi saldo batch dan stok cabang sebesar kuantitas retur secara atomik, lalu dokumen dikirim ke vendor untuk dikonfirmasi. Tindakan ini tidak dapat dibatalkan.',
+      confirmLabel: 'Terbitkan Sekarang',
+    }
+  }
+  return {
+    title: `Konfirmasi persetujuan vendor ${note.debit_note_number}?`,
+    description:
+      'Persetujuan vendor akan memotong nilai utang pada faktur pemasok terkait sebesar total nilai retur. Pastikan dokumen persetujuan vendor sudah diterima sebelum melanjutkan.',
+    confirmLabel: 'Konfirmasi Persetujuan',
+  }
+}
+
 export function DebitNotesPage() {
+  return (
+    <PurchasingToastProvider>
+      <DebitNotesContent />
+    </PurchasingToastProvider>
+  )
+}
+
+function DebitNotesContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [reason, setReason] = useState('')
@@ -68,7 +96,7 @@ export function DebitNotesPage() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [formOpen, setFormOpen] = useState(false)
   const [detail, setDetail] = useState<DebitNoteRow | null>(null)
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [confirm, setConfirm] = useState<{ action: DebitNoteAction; row: DebitNoteRow } | null>(null)
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -102,28 +130,25 @@ export function DebitNotesPage() {
   const totalPages = meta?.total_pages ?? 1
   const currentPage = Math.min(page, Math.max(1, totalPages))
 
-  const notify = (tone: 'success' | 'error', text: string) => setBanner({ tone, text })
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-returns'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-return'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
   }
 
-  const issueMutation = useMutation({
-    mutationFn: (row: DebitNoteRow) => purchasingApi.issueReturn(row.id),
-    onSuccess: (_res, row) => {
-      notify('success', `Nota debit ${row.debit_note_number} berhasil diterbitkan ke vendor.`)
+  const actionMutation = useMutation({
+    mutationFn: ({ action, row }: { action: DebitNoteAction; row: DebitNoteRow }) =>
+      action === 'issue' ? purchasingApi.issueReturn(row.id) : purchasingApi.acceptReturn(row.id),
+    onSuccess: (_res, variables) => {
+      toast.success(
+        variables.action === 'issue'
+          ? `Nota debit ${variables.row.debit_note_number} berhasil diterbitkan ke vendor dan stok telah disesuaikan.`
+          : `Persetujuan vendor untuk nota debit ${variables.row.debit_note_number} berhasil dicatat dan tagihan telah dipotong.`,
+      )
+      setConfirm(null)
       invalidate()
     },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Gagal menerbitkan nota debit')),
-  })
-
-  const acceptMutation = useMutation({
-    mutationFn: (row: DebitNoteRow) => purchasingApi.acceptReturn(row.id),
-    onSuccess: (_res, row) => {
-      notify('success', `Persetujuan vendor untuk nota debit ${row.debit_note_number} berhasil dicatat.`)
-      invalidate()
-    },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Gagal mencatat persetujuan vendor')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Aksi nota debit gagal')),
   })
 
   const changeSort = (column: string) => {
@@ -145,6 +170,8 @@ export function DebitNotesPage() {
     setSortDir('')
     setPage(1)
   }
+
+  const resolvedCopy = confirm ? confirmCopy(confirm.action, confirm.row) : null
 
   return (
     <div className="space-y-6">
@@ -188,12 +215,6 @@ export function DebitNotesPage() {
           tone="success"
         />
       </div>
-
-      {banner && (
-        <Alert tone={banner.tone} onClose={() => setBanner(null)}>
-          {banner.text}
-        </Alert>
-      )}
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
@@ -368,7 +389,7 @@ export function DebitNotesPage() {
                         </Button>
                         {row.status === 'DRAFT' && (
                           <PermissionGuard permission="purchasing:return:approve">
-                            <Button variant="primary" disabled={issueMutation.isPending} onClick={() => issueMutation.mutate(row)}>
+                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'issue', row })}>
                               <Send className="h-3.5 w-3.5" />
                               Terbitkan ke Vendor
                             </Button>
@@ -376,7 +397,7 @@ export function DebitNotesPage() {
                         )}
                         {row.status === 'ISSUED_TO_VENDOR' && (
                           <PermissionGuard permission="purchasing:return:approve">
-                            <Button variant="primary" disabled={acceptMutation.isPending} onClick={() => acceptMutation.mutate(row)}>
+                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'accept', row })}>
                               <BadgeCheck className="h-3.5 w-3.5" />
                               Konfirmasi Persetujuan Vendor
                             </Button>
@@ -399,59 +420,70 @@ export function DebitNotesPage() {
           onClose={() => setFormOpen(false)}
           onSaved={(text) => {
             setFormOpen(false)
-            notify('success', text)
+            toast.success(text)
             invalidate()
           }}
         />
       )}
 
-      {detail && (
-        <DebitNoteDetailModal
-          note={detail}
-          onClose={() => setDetail(null)}
-          onChanged={notify}
-          onIssue={(row) => issueMutation.mutate(row)}
-          onAccept={(row) => acceptMutation.mutate(row)}
-          issuing={issueMutation.isPending}
-          accepting={acceptMutation.isPending}
+      {detail && <DebitNoteDetailModal note={detail} onClose={() => setDetail(null)} />}
+
+      {confirm && resolvedCopy && (
+        <ConfirmActionModal
+          title={resolvedCopy.title}
+          description={resolvedCopy.description}
+          confirmLabel={resolvedCopy.confirmLabel}
+          tone={confirm.action === 'issue' ? 'warning' : 'primary'}
+          loading={actionMutation.isPending}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => actionMutation.mutate({ action: confirm.action, row: confirm.row })}
         />
       )}
     </div>
   )
 }
 
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">{label}</p>
-      <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{value}</p>
-    </div>
-  )
-}
-
-function DebitNoteDetailModal({
-  note,
-  onClose,
-  onChanged,
-  onIssue,
-  onAccept,
-  issuing,
-  accepting,
-}: {
-  note: DebitNoteRow
-  onClose: () => void
-  onChanged: (tone: 'success' | 'error', text: string) => void
-  onIssue: (row: DebitNoteRow) => void
-  onAccept: (row: DebitNoteRow) => void
-  issuing: boolean
-  accepting: boolean
-}) {
+function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
   const detailQuery = useQuery({ queryKey: ['purchasing-return', note.id], queryFn: () => purchasingApi.getReturn(note.id) })
   const data = detailQuery.data ?? note
+  const [confirmAction, setConfirmAction] = useState<DebitNoteAction | null>(null)
+  const items = data.items ?? []
+
+  const refreshDetail = () => {
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-returns'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-return', note.id] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
+  }
+
+  const issueMutation = useMutation({
+    mutationFn: () => purchasingApi.issueReturn(note.id),
+    onSuccess: () => {
+      toast.success(`Nota debit ${data.debit_note_number} berhasil diterbitkan ke vendor dan stok telah disesuaikan.`)
+      setConfirmAction(null)
+      refreshDetail()
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal menerbitkan nota debit')),
+  })
+
+  const acceptMutation = useMutation({
+    mutationFn: () => purchasingApi.acceptReturn(note.id),
+    onSuccess: () => {
+      toast.success(`Persetujuan vendor untuk nota debit ${data.debit_note_number} berhasil dicatat dan tagihan telah dipotong.`)
+      setConfirmAction(null)
+      refreshDetail()
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal mencatat persetujuan vendor')),
+  })
+
+  const subtotalReturn = items.reduce((sum, item) => sum + toNumber(item.subtotal_amount), 0)
+  const resolvedCopy = confirmAction ? confirmCopy(confirmAction, data) : null
 
   return (
     <Modal
       title={data.debit_note_number}
+      badge={<Badge tone={debitNoteStatusTone(data.status)}>{debitNoteStatusLabel(data.status)}</Badge>}
       description={`${data.vendor_name} · ${data.outlet_name} · ${labelOf(RETURN_REASON_LABELS, data.return_reason)}`}
       onClose={onClose}
       width="max-w-5xl"
@@ -462,7 +494,7 @@ function DebitNoteDetailModal({
           </Button>
           {data.status === 'DRAFT' && (
             <PermissionGuard permission="purchasing:return:approve">
-              <Button variant="primary" disabled={issuing} onClick={() => { onIssue(data); onChanged('success', 'Perintah penerbitan nota debit dikirim.') }}>
+              <Button variant="primary" disabled={issueMutation.isPending} onClick={() => setConfirmAction('issue')}>
                 <Send className="h-4 w-4" />
                 Terbitkan ke Vendor
               </Button>
@@ -470,7 +502,7 @@ function DebitNoteDetailModal({
           )}
           {data.status === 'ISSUED_TO_VENDOR' && (
             <PermissionGuard permission="purchasing:return:approve">
-              <Button variant="primary" disabled={accepting} onClick={() => { onAccept(data); onChanged('success', 'Perintah persetujuan vendor dikirim.') }}>
+              <Button variant="primary" disabled={acceptMutation.isPending} onClick={() => setConfirmAction('accept')}>
                 <BadgeCheck className="h-4 w-4" />
                 Konfirmasi Persetujuan Vendor
               </Button>
@@ -480,28 +512,31 @@ function DebitNoteDetailModal({
       }
     >
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Info label="Status" value={debitNoteStatusLabel(data.status)} />
-          <Info label="Pemasok" value={data.vendor_name} />
-          <Info label="PT Pembeli" value={data.company_name} />
-          <Info label="Cabang" value={data.outlet_name} />
-          <Info label="Penerimaan Acuan" value={data.goods_receipt_number ?? 'Tidak terhubung GRN'} />
-          <Info label="Faktur Acuan" value={data.vendor_bill_number ?? 'Tidak terhubung faktur'} />
-          <Info label="Alasan Retur" value={labelOf(RETURN_REASON_LABELS, data.return_reason)} />
-          <Info label="Dibuat Oleh" value={`${data.created_by_name ?? '-'} · ${formatDateTime(data.created_at)}`} />
-          <Info label="Subtotal" value={formatRupiah(toNumber(data.subtotal_amount))} />
-          <Info label="Pajak" value={formatRupiah(toNumber(data.tax_amount))} />
-          <Info label="Total Nilai Retur" value={formatRupiah(toNumber(data.total_amount))} />
-          <Info label="Jumlah Item" value={`${data.item_count} item`} />
-        </div>
+        <MetaList>
+          <MetaItem label="Pemasok" value={data.vendor_name} />
+          <MetaItem label="PT Pembeli" value={data.company_name} />
+          <MetaItem label="Cabang" value={data.outlet_name} />
+          <MetaItem label="Alasan Retur" value={labelOf(RETURN_REASON_LABELS, data.return_reason)} />
+          <MetaItem label="Penerimaan Acuan" value={data.goods_receipt_number ?? 'Tidak terhubung GRN'} />
+          <MetaItem label="Faktur Acuan" value={data.vendor_bill_number ?? 'Tidak terhubung faktur'} />
+          <MetaItem label="Dibuat Oleh" value={data.created_by_name ?? '-'} />
+          <MetaItem label="Jumlah Item" value={`${items.length || data.item_count} baris`} />
+        </MetaList>
 
-        {data.notes && <Alert tone="info">{data.notes}</Alert>}
+        <p className="text-xs text-[var(--text-secondary)]">
+          <span className="font-semibold text-[var(--text-primary)]">Dibuat pada:</span> {formatDateTime(data.created_at)}
+        </p>
+        {data.notes && (
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {data.notes}
+          </p>
+        )}
 
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat item retur..." />
         ) : (
           <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
-            <table className="w-full min-w-[900px] text-left text-sm">
+            <table className="w-full min-w-[720px] text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <th className="px-3 py-2.5">Item</th>
@@ -512,11 +547,13 @@ function DebitNoteDetailModal({
                 </tr>
               </thead>
               <tbody>
-                {(data.items ?? []).map((item: DebitNoteItem) => (
+                {items.map((item: DebitNoteItem) => (
                   <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
-                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code} · {item.unit_name}</p>
+                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">
+                        {item.item_code} · {item.unit_name}
+                      </p>
                     </td>
                     <td className="px-3 py-2.5">
                       {item.batch_number ? (
@@ -539,11 +576,56 @@ function DebitNoteDetailModal({
                     <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatRupiah(toNumber(item.subtotal_amount))}</td>
                   </tr>
                 ))}
+                {items.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                      Belum ada item pada nota debit ini.
+                    </td>
+                  </tr>
+                )}
               </tbody>
+              {items.length > 0 && (
+                <tfoot className="text-xs">
+                  <tr className="border-t border-[var(--border-card)]">
+                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal Retur
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(subtotalReturn)}</td>
+                  </tr>
+                  <tr>
+                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Pajak Retur
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.tax_amount))}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
+                    <td colSpan={4} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Total Nilai Retur
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.total_amount))}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
       </div>
+
+      {confirmAction && resolvedCopy && (
+        <ConfirmActionModal
+          title={resolvedCopy.title}
+          description={resolvedCopy.description}
+          confirmLabel={resolvedCopy.confirmLabel}
+          tone={confirmAction === 'issue' ? 'warning' : 'primary'}
+          loading={issueMutation.isPending || acceptMutation.isPending}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={() => (confirmAction === 'issue' ? issueMutation.mutate() : acceptMutation.mutate())}
+        />
+      )}
     </Modal>
   )
 }
@@ -757,7 +839,11 @@ function DebitNoteFormModal({
       }
     >
       <div className="space-y-4">
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
           <Field label="Penerimaan Barang (GRN)">
@@ -802,24 +888,27 @@ function DebitNoteFormModal({
         </div>
 
         {selectedReceipt && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Info label="Pemasok" value={selectedReceipt.vendor_name} />
-            <Info label="PT Pembeli" value={selectedReceipt.company_name} />
-            <Info label="Cabang" value={selectedReceipt.outlet_name} />
-            <Info label="Status GRN" value={selectedReceipt.status.replaceAll('_', ' ')} />
-          </div>
+          <MetaList>
+            <MetaItem label="Pemasok" value={selectedReceipt.vendor_name} />
+            <MetaItem label="PT Pembeli" value={selectedReceipt.company_name} />
+            <MetaItem label="Cabang" value={selectedReceipt.outlet_name} />
+            <MetaItem label="Status Penerimaan" value={STATUS_LABELS[selectedReceipt.status] ?? selectedReceipt.status} />
+          </MetaList>
         )}
         {!selectedReceipt && selectedBill && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Info label="Pemasok" value={selectedBill.vendor_name} />
-            <Info label="PT Pembeli" value={selectedBill.company_name} />
-            <Info label="Cabang" value={selectedBill.outlet_name} />
-            <Info label="Sisa Tagihan" value={formatRupiah(toNumber(selectedBill.total_amount) - toNumber(selectedBill.credited_amount))} />
-          </div>
+          <MetaList>
+            <MetaItem label="Pemasok" value={selectedBill.vendor_name} />
+            <MetaItem label="PT Pembeli" value={selectedBill.company_name} />
+            <MetaItem label="Cabang" value={selectedBill.outlet_name} />
+            <MetaItem
+              label="Sisa Tagihan"
+              value={formatRupiah(toNumber(selectedBill.total_amount) - toNumber(selectedBill.credited_amount))}
+            />
+          </MetaList>
         )}
 
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Pilih Item Retur</p>
             <p className="text-[11px] text-[var(--text-secondary)]">
               {receiptId
@@ -833,7 +922,7 @@ function DebitNoteFormModal({
           {receiptQuery.isLoading || billQuery.isLoading ? (
             <LoadingBlock label="Memuat item sumber retur..." />
           ) : lines.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-6 text-center text-xs text-[var(--text-secondary)]">
+            <div className="rounded-xl border border-dashed border-[var(--border-card)] px-4 py-6 text-center text-xs text-[var(--text-secondary)]">
               {receiptId || billId
                 ? 'Tidak ada item yang dapat diretur dari dokumen ini.'
                 : 'Pilih dokumen acuan untuk menampilkan item dan batch yang dapat diretur.'}
@@ -866,7 +955,9 @@ function DebitNoteFormModal({
                       </td>
                       <td className="px-3 py-2.5">
                         <p className="text-xs font-semibold text-[var(--text-primary)]">{line.item_name}</p>
-                        <p className="font-mono text-[10px] text-[var(--text-secondary)]">{line.item_code} · {line.unit_name}</p>
+                        <p className="font-mono text-[10px] text-[var(--text-secondary)]">
+                          {line.item_code} · {line.unit_name}
+                        </p>
                       </td>
                       <td className="px-3 py-2.5">
                         {line.batch_number ? (
@@ -906,46 +997,54 @@ function DebitNoteFormModal({
                         />
                       </td>
                       <td className="px-3 py-2.5 text-right text-xs font-semibold">
-                        {line.selected
-                          ? formatRupiah(Number(line.quantity || 0) * Number(line.unit_price || 0))
-                          : '-'}
+                        {line.selected ? formatRupiah(Number(line.quantity || 0) * Number(line.unit_price || 0)) : '-'}
                       </td>
                     </tr>
                   ))}
                 </tbody>
+                <tfoot className="text-xs">
+                  <tr className="border-t border-[var(--border-card)]">
+                    <td colSpan={6} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal Retur
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(subtotal)}</td>
+                  </tr>
+                  <tr>
+                    <td colSpan={6} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Pajak Retur
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(Number(tax || 0))}</td>
+                  </tr>
+                  <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
+                    <td colSpan={6} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Total Nilai Retur
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">{formatRupiah(total)}</td>
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
         </div>
 
-        <div className="grid gap-3 md:grid-cols-3">
-          <div className="md:col-span-2">
-            <Field label="Catatan Retur">
-              <TextArea
-                rows={3}
-                value={notes}
-                onChange={(event) => setNotes(event.target.value)}
-                placeholder="Contoh: dua vial pecah saat inspeksi dan telah difoto untuk lampiran klaim."
-                aria-label="Catatan retur"
-              />
-            </Field>
-          </div>
-          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3 text-xs">
-            <div className="flex items-center justify-between py-1">
-              <span className="text-[var(--text-secondary)]">Subtotal retur</span>
-              <span className="font-semibold">{formatRupiah(subtotal)}</span>
-            </div>
-            <div className="flex items-center justify-between py-1">
-              <span className="text-[var(--text-secondary)]">Pajak</span>
-              <span className="font-semibold">{formatRupiah(Number(tax || 0))}</span>
-            </div>
-            <div className="mt-2 flex items-center justify-between border-t border-[var(--border-card)] pt-2 text-sm">
-              <span className="font-bold">Total Nilai Retur</span>
-              <span className="font-bold text-[var(--text-primary)]">{formatRupiah(total)}</span>
-            </div>
-          </div>
-        </div>
+        <Field label="Catatan Retur">
+          <TextArea
+            rows={3}
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            placeholder="Contoh: dua vial pecah saat inspeksi dan telah difoto untuk lampiran klaim."
+            aria-label="Catatan retur"
+          />
+        </Field>
       </div>
     </Modal>
   )
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  DRAFT: 'Draf',
+  RECEIVED: 'Diterima',
+  INSPECTED: 'Diperiksa',
+  RETURNED_PARTIAL: 'Retur Sebagian',
+  CANCELLED: 'Dibatalkan',
 }

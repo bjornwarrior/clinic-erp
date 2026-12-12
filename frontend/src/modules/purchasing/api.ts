@@ -151,6 +151,10 @@ export const purchasingApi = {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/receipts/${id}/post`)
     return res.data
   },
+  cancelReceipt: async (id: string, reason?: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/receipts/${id}/cancel`, { reason: reason ?? null })
+    return res.data
+  },
 
   // --- Vendor Bills & Three-Way Matching ----------------------------------
   listBills: async (filter: VendorBillFilter = {}) => {

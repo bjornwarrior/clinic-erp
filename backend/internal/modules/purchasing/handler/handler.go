@@ -425,8 +425,20 @@ func (h *Handler) CreateGoodsReceipt(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "penerimaan barang berhasil dibuat", map[string]any{"id": id})
 }
 
-func (h *Handler) PostGoodsReceipt(c echo.Context) error {
+func (h *Handler) CancelGoodsReceipt(c echo.Context) error {
 	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.PurchaseRequestActionInput
+	_ = c.Bind(&input)
+	if err := h.service.CancelGoodsReceipt(c.Request().Context(), c.Param("id"), actorID, input.Reason); err != nil {
+		return h.writeServiceError(c, err, "gagal membatalkan penerimaan barang")
+	}
+	return response.JSON(c, http.StatusOK, "penerimaan barang berhasil dibatalkan", nil)
+}
+
+func (h *Handler) PostGoodsReceipt(c echo.Context) error {	actorID, _, err := h.actorUUID(c)
 	if err != nil {
 		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
 	}

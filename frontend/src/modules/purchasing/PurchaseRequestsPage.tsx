@@ -14,7 +14,6 @@ import {
   PageHeader,
   SelectInput,
   StatCard,
-  TextArea,
   TextInput,
 } from '../catalog/ui'
 import { formatDateTime } from '../catalog/format'
@@ -22,31 +21,106 @@ import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import type { SearchItem } from '../inventory/types'
 import { purchasingApi } from './api'
-import { Modal, Pagination } from './components'
+import { MetaItem, MetaList, Modal, Pagination } from './components'
+import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
+import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
 import {
-  formatDateTimeID,
+  formatDateID,
   formatQty,
   PRIORITY_LABELS,
   PURPOSE_LABELS,
   requestStatusLabel,
   requestStatusTone,
+  todayISO,
+  toNumber,
   URGENCY_LABELS,
 } from './format'
 import type { PurchaseRequestFilter, PurchaseRequestItemPayload, PurchaseRequestPayload, PurchaseRequestRow } from './types'
 
 const PAGE_SIZE = 20
 
+type RequestAction = 'submit' | 'approve1' | 'approve2' | 'reject' | 'cancel'
+
+interface ConfirmCopy {
+  title: string
+  description: string
+  confirmLabel: string
+  tone: ConfirmActionTone
+  withReason: boolean
+  reasonRequired: boolean
+  reasonLabel?: string
+}
+
+function confirmCopy(action: RequestAction, row: PurchaseRequestRow): ConfirmCopy {
+  const number = row.purchase_request_number
+  switch (action) {
+    case 'submit':
+      return {
+        title: `Ajukan ${number}?`,
+        description:
+          'Permintaan akan dikirim ke penyetuju tingkat pertama. Selama menunggu persetujuan, rincian item tidak dapat diubah dan cabang tujuan tidak dapat dipindahkan.',
+        confirmLabel: 'Ajukan Sekarang',
+        tone: 'primary',
+        withReason: false,
+        reasonRequired: false,
+      }
+    case 'approve1':
+      return {
+        title: `Setujui ${number} (Level 1)?`,
+        description:
+          'Persetujuan tingkat pertama akan dicatat atas nama Anda. Dokumen diteruskan ke penyetuju final sebelum dapat dikonversi menjadi pesanan pembelian.',
+        confirmLabel: 'Setujui Level 1',
+        tone: 'primary',
+        withReason: false,
+        reasonRequired: false,
+      }
+    case 'approve2':
+      return {
+        title: `Setujui Final ${number}?`,
+        description:
+          'Persetujuan final membuat permintaan berstatus disetujui penuh dan siap dikonversi menjadi pesanan pembelian oleh tim pengadaan.',
+        confirmLabel: 'Setujui Final',
+        tone: 'primary',
+        withReason: false,
+        reasonRequired: false,
+      }
+    case 'reject':
+      return {
+        title: `Tolak ${number}?`,
+        description:
+          'Permintaan akan ditolak dan tidak dapat dilanjutkan ke pesanan pembelian. Alasan penolakan wajib diisi agar pemohon memahami perbaikan yang diperlukan.',
+        confirmLabel: 'Tolak Permintaan',
+        tone: 'danger',
+        withReason: true,
+        reasonRequired: true,
+        reasonLabel: 'Alasan Penolakan',
+      }
+    default:
+      return {
+        title: `Batalkan ${number}?`,
+        description:
+          'Dokumen akan dibatalkan dan keluar dari alur persetujuan. Tindakan ini tidak menghapus riwayat, namun permintaan tidak dapat diproses kembali.',
+        confirmLabel: 'Batalkan Permintaan',
+        tone: 'danger',
+        withReason: true,
+        reasonRequired: true,
+        reasonLabel: 'Alasan Pembatalan',
+      }
+  }
+}
+
 interface DraftLine {
   key: number
   item: SearchItem | null
   unitId: string
+  unitName: string
   quantity: string
   notes: string
 }
 
 let lineSeq = 1
 function emptyLine(): DraftLine {
-  return { key: lineSeq++, item: null, unitId: '', quantity: '', notes: '' }
+  return { key: lineSeq++, item: null, unitId: '', unitName: '', quantity: '', notes: '' }
 }
 
 const emptyHeader = {
@@ -60,8 +134,17 @@ const emptyHeader = {
 }
 
 export function PurchaseRequestsPage() {
+  return (
+    <PurchasingToastProvider>
+      <PurchaseRequestsContent />
+    </PurchasingToastProvider>
+  )
+}
+
+function PurchaseRequestsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
 
   const [departmentId, setDepartmentId] = useState<number | ''>('')
   const [urgency, setUrgency] = useState('')
@@ -74,10 +157,9 @@ export function PurchaseRequestsPage() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<PurchaseRequestRow | null>(null)
+  const [editLoadingId, setEditLoadingId] = useState<string | null>(null)
   const [detail, setDetail] = useState<PurchaseRequestRow | null>(null)
-  const [rejectTarget, setRejectTarget] = useState<PurchaseRequestRow | null>(null)
-  const [reason, setReason] = useState('')
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [confirm, setConfirm] = useState<{ action: RequestAction; row: PurchaseRequestRow } | null>(null)
 
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
@@ -108,39 +190,57 @@ export function PurchaseRequestsPage() {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
   }
 
-  const notify = (tone: 'success' | 'error', text: string) => setBanner({ tone, text })
-
   const actionMutation = useMutation({
-    mutationFn: async (action: { type: 'submit' | 'approve1' | 'approve2' | 'cancel'; row: PurchaseRequestRow }) => {
-      switch (action.type) {
+    mutationFn: async ({
+      action,
+      row,
+      reason,
+    }: {
+      action: RequestAction
+      row: PurchaseRequestRow
+      reason: string
+    }) => {
+      switch (action) {
         case 'submit':
-          return purchasingApi.submitRequest(action.row.id)
+          return purchasingApi.submitRequest(row.id)
         case 'approve1':
-          return purchasingApi.approveRequestLevel1(action.row.id)
+          return purchasingApi.approveRequestLevel1(row.id)
         case 'approve2':
-          return purchasingApi.approveRequestLevel2(action.row.id)
+          return purchasingApi.approveRequestLevel2(row.id)
+        case 'reject':
+          return purchasingApi.rejectRequest(row.id, reason)
         default:
-          return purchasingApi.cancelRequest(action.row.id)
+          return purchasingApi.cancelRequest(row.id, reason)
       }
     },
-    onSuccess: (_res, action) => {
-      const labels = { submit: 'diajukan', approve1: 'disetujui tingkat pertama', approve2: 'disetujui penuh', cancel: 'dibatalkan' }
-      notify('success', `Permintaan ${action.row.purchase_request_number} berhasil ${labels[action.type]}.`)
+    onSuccess: (_res, variables) => {
+      const labels: Record<RequestAction, string> = {
+        submit: 'diajukan untuk persetujuan',
+        approve1: 'disetujui pada tingkat pertama',
+        approve2: 'disetujui penuh',
+        reject: 'ditolak dengan alasan tercatat',
+        cancel: 'dibatalkan dengan alasan tercatat',
+      }
+      toast.success(`Permintaan ${variables.row.purchase_request_number} berhasil ${labels[variables.action]}.`)
+      setConfirm(null)
       invalidate()
     },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Aksi permintaan pembelian gagal')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Aksi permintaan pembelian gagal')),
   })
 
-  const rejectMutation = useMutation({
-    mutationFn: () => purchasingApi.rejectRequest(rejectTarget!.id, reason.trim()),
-    onSuccess: () => {
-      notify('success', 'Permintaan pembelian ditolak dengan alasan tercatat.')
-      setRejectTarget(null)
-      setReason('')
-      invalidate()
-    },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Gagal menolak permintaan pembelian')),
-  })
+  /** Ambil detail lengkap (beserta items[]) sebelum membuka form ubah. */
+  const openEdit = async (row: PurchaseRequestRow) => {
+    setEditLoadingId(row.id)
+    try {
+      const full = await purchasingApi.getRequest(row.id)
+      setEditing(full)
+      setFormOpen(true)
+    } catch (err) {
+      toast.error(extractErrorMessage(err, 'Gagal memuat rincian permintaan untuk diubah'))
+    } finally {
+      setEditLoadingId(null)
+    }
+  }
 
   const changeSort = (column: string) => {
     const next = nextSortState(sortBy, sortDir, column)
@@ -160,6 +260,8 @@ export function PurchaseRequestsPage() {
     setSortDir('')
     setPage(1)
   }
+
+  const resolvedCopy = confirm ? confirmCopy(confirm.action, confirm.row) : null
 
   return (
     <div className="space-y-6">
@@ -189,12 +291,6 @@ export function PurchaseRequestsPage() {
         <StatCard label="Urgensi Tinggi" value={formatQty(summary?.urgent_requests ?? 0)} subtext="Mendesak / darurat" tone="danger" />
         <StatCard label="Siap Dipesan" value={formatQty(summary?.ready_for_order ?? 0)} subtext="Disetujui / sebagian" tone="success" />
       </div>
-
-      {banner && (
-        <Alert tone={banner.tone} onClose={() => setBanner(null)}>
-          {banner.text}
-        </Alert>
-      )}
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
@@ -356,7 +452,7 @@ export function PurchaseRequestsPage() {
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.department_name}</td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.outlet_name}</td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateTime(row.created_at)}</td>
-                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateTimeID(row.expected_delivery_date)}</td>
+                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateID(row.expected_delivery_date)}</td>
                     <td className="px-3 py-3">
                       <Badge tone={row.urgency === 'NORMAL' ? 'neutral' : row.urgency === 'URGENT' ? 'warning' : 'danger'}>
                         {URGENCY_LABELS[row.urgency] ?? row.urgency}
@@ -372,11 +468,19 @@ export function PurchaseRequestsPage() {
                         </Button>
                         {row.status === 'DRAFT' && (
                           <PermissionGuard permission="purchasing:request:create">
-                            <Button variant="ghost" onClick={() => { setEditing(row); setFormOpen(true) }}>
+                            <Button
+                              variant="ghost"
+                              disabled={editLoadingId === row.id}
+                              onClick={() => void openEdit(row)}
+                            >
                               <Pencil className="h-3.5 w-3.5" />
-                              Ubah
+                              {editLoadingId === row.id ? 'Memuat...' : 'Ubah'}
                             </Button>
-                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'submit', row })}>
+                            <Button
+                              variant="primary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'submit', row })}
+                            >
                               <Send className="h-3.5 w-3.5" />
                               Ajukan
                             </Button>
@@ -384,15 +488,23 @@ export function PurchaseRequestsPage() {
                         )}
                         {row.status === 'SUBMITTED' && !row.approval_level_1_at && (
                           <PermissionGuard permission="purchasing:request:approve_l1">
-                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'approve1', row })}>
+                            <Button
+                              variant="primary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'approve1', row })}
+                            >
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Setujui L1
+                              Setujui Level 1
                             </Button>
                           </PermissionGuard>
                         )}
                         {row.status === 'SUBMITTED' && row.approval_level_1_at && !row.approval_level_2_at && (
                           <PermissionGuard permission="purchasing:request:approve_l2">
-                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'approve2', row })}>
+                            <Button
+                              variant="primary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'approve2', row })}
+                            >
                               <FileCheck2 className="h-3.5 w-3.5" />
                               Setujui Final
                             </Button>
@@ -400,7 +512,7 @@ export function PurchaseRequestsPage() {
                         )}
                         {row.status === 'SUBMITTED' && (
                           <PermissionGuard permission="purchasing:request:approve_l1">
-                            <Button variant="danger" onClick={() => { setRejectTarget(row); setReason('') }}>
+                            <Button variant="danger" onClick={() => setConfirm({ action: 'reject', row })}>
                               <XCircle className="h-3.5 w-3.5" />
                               Tolak
                             </Button>
@@ -408,8 +520,9 @@ export function PurchaseRequestsPage() {
                         )}
                         {(row.status === 'DRAFT' || row.status === 'SUBMITTED') && (
                           <PermissionGuard permission="purchasing:request:create">
-                            <Button variant="ghost" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'cancel', row })}>
+                            <Button variant="ghost" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
                               <Trash2 className="h-3.5 w-3.5" />
+                              Batalkan
                             </Button>
                           </PermissionGuard>
                         )}
@@ -431,7 +544,7 @@ export function PurchaseRequestsPage() {
           onClose={() => setFormOpen(false)}
           onSaved={(text) => {
             setFormOpen(false)
-            notify('success', text)
+            toast.success(text)
             invalidate()
           }}
           options={options}
@@ -440,30 +553,19 @@ export function PurchaseRequestsPage() {
 
       {detail && <RequestDetailModal row={detail} onClose={() => setDetail(null)} />}
 
-      {rejectTarget && (
-        <Modal
-          title={`Tolak ${rejectTarget.purchase_request_number}`}
-          description="Alasan penolakan wajib diisi dan akan tercatat pada jejak audit."
-          onClose={() => setRejectTarget(null)}
-          footer={
-            <>
-              <Button variant="secondary" onClick={() => setRejectTarget(null)}>
-                Batal
-              </Button>
-              <Button
-                variant="danger"
-                disabled={!reason.trim() || rejectMutation.isPending}
-                onClick={() => rejectMutation.mutate()}
-              >
-                Tolak Permintaan
-              </Button>
-            </>
-          }
-        >
-          <Field label="Alasan Penolakan" required>
-            <TextArea rows={4} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Contoh: anggaran bulan ini belum tersedia." />
-          </Field>
-        </Modal>
+      {confirm && resolvedCopy && (
+        <ConfirmActionModal
+          title={resolvedCopy.title}
+          description={resolvedCopy.description}
+          confirmLabel={resolvedCopy.confirmLabel}
+          tone={resolvedCopy.tone}
+          withReason={resolvedCopy.withReason}
+          reasonRequired={resolvedCopy.reasonRequired}
+          reasonLabel={resolvedCopy.reasonLabel}
+          loading={actionMutation.isPending}
+          onCancel={() => setConfirm(null)}
+          onConfirm={(reason) => actionMutation.mutate({ action: confirm.action, row: confirm.row, reason })}
+        />
       )}
     </div>
   )
@@ -472,27 +574,47 @@ export function PurchaseRequestsPage() {
 function RequestDetailModal({ row, onClose }: { row: PurchaseRequestRow; onClose: () => void }) {
   const detailQuery = useQuery({ queryKey: ['purchasing-request', row.id], queryFn: () => purchasingApi.getRequest(row.id) })
   const request = detailQuery.data ?? row
+  const items = request.items ?? []
+  const totalRequested = items.reduce((sum, item) => sum + toNumber(item.quantity_requested), 0)
+  const totalOrdered = items.reduce((sum, item) => sum + toNumber(item.quantity_ordered), 0)
+  const totalRemaining = items.reduce((sum, item) => sum + toNumber(item.remaining_quantity), 0)
+
   return (
     <Modal
       title={request.purchase_request_number}
+      badge={<Badge tone={requestStatusTone(request.status)}>{requestStatusLabel(request.status)}</Badge>}
       description={`${request.department_name} → ${request.outlet_name} · ${request.company_name}`}
       onClose={onClose}
-      width="max-w-4xl"
-      footer={<Button variant="secondary" onClick={onClose}>Tutup</Button>}
+      width="max-w-5xl"
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Tutup
+        </Button>
+      }
     >
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Info label="Status" value={requestStatusLabel(request.status)} />
-          <Info label="Tujuan" value={PURPOSE_LABELS[request.purpose] ?? request.purpose} />
-          <Info label="Urgensi" value={URGENCY_LABELS[request.urgency] ?? request.urgency} />
-          <Info label="Prioritas" value={PRIORITY_LABELS[request.priority] ?? request.priority} />
-          <Info label="Pemohon" value={request.requester_name} />
-          <Info label="Perlu Tiba" value={formatDateTimeID(request.expected_delivery_date)} />
-          <Info label="Persetujuan 1" value={request.approval_level_1_by_name ?? 'Belum disetujui'} />
-          <Info label="Persetujuan 2" value={request.approval_level_2_by_name ?? 'Belum disetujui'} />
-        </div>
-        {request.rejection_reason && <Alert tone="error">Alasan penolakan: {request.rejection_reason}</Alert>}
-        {request.notes && <p className="text-xs text-[var(--text-secondary)]">Catatan: {request.notes}</p>}
+        <MetaList>
+          <MetaItem label="Pemohon" value={request.requester_name} />
+          <MetaItem label="Tujuan" value={PURPOSE_LABELS[request.purpose] ?? request.purpose} />
+          <MetaItem label="Urgensi" value={URGENCY_LABELS[request.urgency] ?? request.urgency} />
+          <MetaItem label="Prioritas" value={PRIORITY_LABELS[request.priority] ?? request.priority} />
+          <MetaItem label="Perlu Tiba" value={formatDateID(request.expected_delivery_date)} />
+          <MetaItem label="Disetujui Level 1" value={request.approval_level_1_by_name ?? 'Belum disetujui'} />
+          <MetaItem label="Disetujui Final" value={request.approval_level_2_by_name ?? 'Belum disetujui'} />
+          <MetaItem label="Jumlah Baris" value={`${items.length || request.item_count} item`} />
+        </MetaList>
+
+        {request.rejection_reason && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs leading-relaxed text-rose-700 dark:text-rose-300">
+            <span className="font-bold">Alasan penolakan:</span> {request.rejection_reason}
+          </p>
+        )}
+        {request.notes && (
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {request.notes}
+          </p>
+        )}
+
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat rincian item..." />
         ) : (
@@ -508,7 +630,7 @@ function RequestDetailModal({ row, onClose }: { row: PurchaseRequestRow; onClose
                 </tr>
               </thead>
               <tbody>
-                {(request.items ?? []).map((item) => (
+                {items.map((item) => (
                   <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
@@ -520,21 +642,31 @@ function RequestDetailModal({ row, onClose }: { row: PurchaseRequestRow; onClose
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.remaining_quantity)}</td>
                   </tr>
                 ))}
+                {items.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                      Belum ada item pada permintaan ini.
+                    </td>
+                  </tr>
+                )}
               </tbody>
+              {items.length > 0 && (
+                <tfoot>
+                  <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40 text-xs font-bold text-[var(--text-primary)]">
+                    <td className="px-3 py-2.5" colSpan={2}>
+                      Total Kuantitas
+                    </td>
+                    <td className="px-3 py-2.5 text-right">{formatQty(totalRequested)}</td>
+                    <td className="px-3 py-2.5 text-right">{formatQty(totalOrdered)}</td>
+                    <td className="px-3 py-2.5 text-right">{formatQty(totalRemaining)}</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
       </div>
     </Modal>
-  )
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">{label}</p>
-      <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{value}</p>
-    </div>
   )
 }
 
@@ -576,6 +708,7 @@ function RequestFormModal({
       companyId: defaultCompanyId ? String(defaultCompanyId) : current.companyId,
     }))
   }, [editing, defaultDepartmentId, defaultCompanyId])
+
   const [lines, setLines] = useState<DraftLine[]>(() =>
     editing?.items?.length
       ? editing.items.map((item) => ({
@@ -594,7 +727,8 @@ function RequestFormModal({
             conversions: [],
           },
           unitId: String(item.unit_id),
-          quantity: String(item.quantity_requested),
+          unitName: item.unit_name,
+          quantity: String(toNumber(item.quantity_requested)),
           notes: item.notes ?? '',
         }))
       : [emptyLine()],
@@ -606,6 +740,9 @@ function RequestFormModal({
       if (!header.departmentId) throw new Error('Departemen wajib dipilih.')
       if (!header.companyId) throw new Error('PT pembeli wajib dipilih.')
       if (!outletId) throw new Error('Cabang tujuan belum dipilih pada sesi aktif.')
+      if (header.expectedDate && header.expectedDate < todayISO()) {
+        throw new Error('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
+      }
       const payload: PurchaseRequestPayload = {
         requesting_department_id: Number(header.departmentId),
         destination_outlet_id: outletId,
@@ -667,7 +804,11 @@ function RequestFormModal({
       }
     >
       <div className="space-y-4">
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Departemen" required>
             <SelectInput value={header.departmentId} onChange={(event) => setHeader({ ...header, departmentId: event.target.value })}>
@@ -719,8 +860,14 @@ function RequestFormModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="Perlu Tiba">
-            <TextInput type="date" value={header.expectedDate} onChange={(event) => setHeader({ ...header, expectedDate: event.target.value })} />
+          <Field label="Perlu Tiba" hint="Tidak boleh lebih awal dari hari ini.">
+            <TextInput
+              type="date"
+              min={todayISO()}
+              aria-label="Tanggal perlu tiba"
+              value={header.expectedDate}
+              onChange={(event) => setHeader({ ...header, expectedDate: event.target.value })}
+            />
           </Field>
           <div className="md:col-span-2 lg:col-span-2">
             <Field label="Catatan">
@@ -738,43 +885,66 @@ function RequestFormModal({
             </Button>
           </div>
           {lines.map((line, index) => (
-            <div key={line.key} className="grid gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3 md:grid-cols-12">
-              <div className="md:col-span-6">
+            <div
+              key={line.key}
+              className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12"
+            >
+              <div className="md:col-span-5">
                 <Field label={`Item ${index + 1}`} required>
                   <DebouncedItemSelect
                     outletId={outletId ?? ''}
                     value={line.item}
-                    onChange={(item) => updateLine(line.key, { item, unitId: item ? String(item.unit_id) : '' })}
+                    onChange={(item) =>
+                      updateLine(line.key, {
+                        item,
+                        unitId: item ? String(item.unit_id) : '',
+                        unitName: item ? item.unit_name : '',
+                      })
+                    }
                     ariaLabel={`Pilih item baris ${index + 1}`}
                   />
                 </Field>
               </div>
               <div className="md:col-span-2">
                 <Field label="Satuan" required>
-                  <SelectInput value={line.unitId} onChange={(event) => updateLine(line.key, { unitId: event.target.value })}>
+                  <SelectInput
+                    value={line.unitId}
+                    onChange={(event) => {
+                      const unitId = event.target.value
+                      const chosen = unitChoices(line).find((choice) => String(choice.id) === unitId)
+                      updateLine(line.key, { unitId, unitName: chosen?.name ?? line.unitName })
+                    }}
+                  >
                     <option value="">Satuan</option>
-                    {line.item && (
-                      <>
-                        <option value={line.item.unit_id}>{line.item.unit_name}</option>
-                        {(line.item.conversions ?? []).map((conversion) => (
-                          <option key={conversion.unit_id} value={conversion.unit_id}>
-                            {conversion.unit_name}
-                          </option>
-                        ))}
-                      </>
-                    )}
+                    {unitChoices(line).map((choice) => (
+                      <option key={choice.id} value={choice.id}>
+                        {choice.name}
+                      </option>
+                    ))}
                   </SelectInput>
                 </Field>
               </div>
               <div className="md:col-span-2">
                 <Field label="Kuantitas" required>
-                  <TextInput type="number" min="0" step="any" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: event.target.value })} />
+                  <TextInput
+                    type="number"
+                    min="0"
+                    step="any"
+                    aria-label={`Kuantitas item ${index + 1}`}
+                    value={line.quantity}
+                    onChange={(event) => updateLine(line.key, { quantity: event.target.value })}
+                  />
                 </Field>
               </div>
-              <div className="flex items-end md:col-span-2">
+              <div className="md:col-span-3">
+                <Field label="Catatan Baris">
+                  <TextInput value={line.notes} onChange={(event) => updateLine(line.key, { notes: event.target.value })} placeholder="Opsional" />
+                </Field>
+              </div>
+              <div className="flex items-end md:col-span-12">
                 <Button variant="ghost" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((row) => row.key !== line.key))}>
                   <Trash2 className="h-3.5 w-3.5" />
-                  Hapus
+                  Hapus Baris
                 </Button>
               </div>
             </div>
@@ -783,4 +953,22 @@ function RequestFormModal({
       </div>
     </Modal>
   )
+}
+
+/**
+ * Satuan yang tersedia untuk satu baris. Satuan tersimpan pada dokumen lama tetap
+ * ditampilkan walaupun daftar konversi belum termuat, agar dropdown tidak kosong.
+ */
+function unitChoices(line: DraftLine): Array<{ id: number; name: string }> {
+  const choices: Array<{ id: number; name: string }> = []
+  if (line.item) {
+    choices.push({ id: line.item.unit_id, name: line.item.unit_name })
+    for (const conversion of line.item.conversions ?? []) {
+      choices.push({ id: conversion.unit_id, name: conversion.unit_name })
+    }
+  }
+  if (line.unitId && line.unitName && !choices.some((choice) => String(choice.id) === line.unitId)) {
+    choices.push({ id: Number(line.unitId), name: line.unitName })
+  }
+  return choices
 }

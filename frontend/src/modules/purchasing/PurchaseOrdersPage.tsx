@@ -32,18 +32,78 @@ import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import type { SearchItem } from '../inventory/types'
 import { purchasingApi } from './api'
-import { Modal, Pagination } from './components'
-import { formatDateID, formatQty, orderStatusLabel, orderStatusTone, toNumber } from './format'
+import { MetaItem, MetaList, Modal, Pagination } from './components'
+import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
+import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
+import { formatDateID, formatQty, orderStatusLabel, orderStatusTone, todayISO, toNumber } from './format'
 import type {
   PurchaseOrderFilter,
   PurchaseOrderItemPayload,
   PurchaseOrderPayload,
   PurchaseOrderRow,
   PurchaseRequestItem,
-  PurchaseRequestRow,
 } from './types'
 
 const PAGE_SIZE = 20
+
+type OrderAction = 'submit' | 'approve' | 'cancel' | 'close'
+
+interface OrderConfirmCopy {
+  title: string
+  description: string
+  confirmLabel: string
+  tone: ConfirmActionTone
+  withReason: boolean
+  reasonRequired: boolean
+  reasonLabel?: string
+}
+
+function confirmCopy(action: OrderAction, row: PurchaseOrderRow): OrderConfirmCopy {
+  const number = row.purchase_order_number
+  switch (action) {
+    case 'submit':
+      return {
+        title: `Ajukan ${number}?`,
+        description:
+          'Pesanan akan dikirim ke penyetuju. Setelah diajukan, rincian item dan harga tidak dapat diubah sampai dokumen dikembalikan menjadi draf.',
+        confirmLabel: 'Ajukan Pesanan',
+        tone: 'primary',
+        withReason: false,
+        reasonRequired: false,
+      }
+    case 'approve':
+      return {
+        title: `Setujui ${number}?`,
+        description:
+          'Pesanan berstatus disetujui dan siap dikirimkan ke pemasok. Penerimaan barang dapat dicatat di gudang cabang tujuan saat barang tiba.',
+        confirmLabel: 'Setujui Pesanan',
+        tone: 'primary',
+        withReason: false,
+        reasonRequired: false,
+      }
+    case 'cancel':
+      return {
+        title: `Batalkan ${number}?`,
+        description:
+          'Pesanan akan dibatalkan dan tidak dapat menerima barang. Alasan pembatalan wajib diisi agar riwayat pengadaan tetap jelas bagi tim gudang dan keuangan.',
+        confirmLabel: 'Batalkan Pesanan',
+        tone: 'danger',
+        withReason: true,
+        reasonRequired: true,
+        reasonLabel: 'Alasan Pembatalan',
+      }
+    default:
+      return {
+        title: `Tutup ${number}?`,
+        description:
+          'Pesanan akan ditutup dan tidak menerima penerimaan barang tambahan. Gunakan tindakan ini bila sisa kuantitas tidak akan dikirim oleh pemasok.',
+        confirmLabel: 'Tutup Pesanan',
+        tone: 'warning',
+        withReason: false,
+        reasonRequired: false,
+      }
+  }
+}
 
 interface OrderLine {
   key: string
@@ -103,8 +163,17 @@ function lineFromRequestItem(item: PurchaseRequestItem): OrderLine {
 }
 
 export function PurchaseOrdersPage() {
+  return (
+    <PurchasingToastProvider>
+      <PurchaseOrdersContent />
+    </PurchasingToastProvider>
+  )
+}
+
+function PurchaseOrdersContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>('')
@@ -117,7 +186,7 @@ export function PurchaseOrdersPage() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [formOpen, setFormOpen] = useState(false)
   const [detail, setDetail] = useState<PurchaseOrderRow | null>(null)
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [confirm, setConfirm] = useState<{ action: OrderAction; row: PurchaseOrderRow } | null>(null)
 
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
@@ -148,27 +217,31 @@ export function PurchaseOrdersPage() {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-requests'] })
   }
 
-  const notify = (tone: 'success' | 'error', text: string) => setBanner({ tone, text })
-
   const actionMutation = useMutation({
-    mutationFn: async (action: { type: 'submit' | 'approve' | 'cancel' | 'close'; row: PurchaseOrderRow }) => {
-      switch (action.type) {
+    mutationFn: async ({ action, row, reason }: { action: OrderAction; row: PurchaseOrderRow; reason: string }) => {
+      switch (action) {
         case 'submit':
-          return purchasingApi.submitOrder(action.row.id)
+          return purchasingApi.submitOrder(row.id)
         case 'approve':
-          return purchasingApi.approveOrder(action.row.id)
+          return purchasingApi.approveOrder(row.id)
         case 'close':
-          return purchasingApi.closeOrder(action.row.id)
+          return purchasingApi.closeOrder(row.id)
         default:
-          return purchasingApi.cancelOrder(action.row.id)
+          return purchasingApi.cancelOrder(row.id, reason)
       }
     },
-    onSuccess: (_res, action) => {
-      const labels = { submit: 'diajukan', approve: 'disetujui', cancel: 'dibatalkan', close: 'ditutup' }
-      notify('success', `Pesanan ${action.row.purchase_order_number} berhasil ${labels[action.type]}.`)
+    onSuccess: (_res, variables) => {
+      const labels: Record<OrderAction, string> = {
+        submit: 'diajukan untuk persetujuan',
+        approve: 'disetujui dan siap dikirim ke pemasok',
+        cancel: 'dibatalkan dengan alasan tercatat',
+        close: 'ditutup',
+      }
+      toast.success(`Pesanan ${variables.row.purchase_order_number} berhasil ${labels[variables.action]}.`)
+      setConfirm(null)
       invalidate()
     },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Aksi pesanan pembelian gagal')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Aksi pesanan pembelian gagal')),
   })
 
   const changeSort = (column: string) => {
@@ -189,6 +262,8 @@ export function PurchaseOrdersPage() {
     setSortDir('')
     setPage(1)
   }
+
+  const resolvedCopy = confirm ? confirmCopy(confirm.action, confirm.row) : null
 
   return (
     <div className="space-y-6">
@@ -217,12 +292,6 @@ export function PurchaseOrdersPage() {
           tone="success"
         />
       </div>
-
-      {banner && (
-        <Alert tone={banner.tone} onClose={() => setBanner(null)}>
-          {banner.text}
-        </Alert>
-      )}
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
@@ -395,7 +464,11 @@ export function PurchaseOrdersPage() {
                         </Button>
                         {row.status === 'DRAFT' && (
                           <PermissionGuard permission="purchasing:order:create">
-                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'submit', row })}>
+                            <Button
+                              variant="primary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'submit', row })}
+                            >
                               <Send className="h-3.5 w-3.5" />
                               Ajukan
                             </Button>
@@ -403,7 +476,11 @@ export function PurchaseOrdersPage() {
                         )}
                         {row.status === 'SUBMITTED' && (
                           <PermissionGuard permission="purchasing:order:approve">
-                            <Button variant="primary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'approve', row })}>
+                            <Button
+                              variant="primary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'approve', row })}
+                            >
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               Setujui
                             </Button>
@@ -411,14 +488,19 @@ export function PurchaseOrdersPage() {
                         )}
                         {(row.status === 'DRAFT' || row.status === 'SUBMITTED') && (
                           <PermissionGuard permission="purchasing:order:approve">
-                            <Button variant="danger" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'cancel', row })}>
+                            <Button variant="danger" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
                               <XCircle className="h-3.5 w-3.5" />
+                              Batalkan
                             </Button>
                           </PermissionGuard>
                         )}
                         {row.status === 'RECEIVED' && (
                           <PermissionGuard permission="purchasing:order:approve">
-                            <Button variant="secondary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ type: 'close', row })}>
+                            <Button
+                              variant="secondary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'close', row })}
+                            >
                               <ClipboardCheck className="h-3.5 w-3.5" />
                               Tutup
                             </Button>
@@ -442,13 +524,28 @@ export function PurchaseOrdersPage() {
           onClose={() => setFormOpen(false)}
           onSaved={(text) => {
             setFormOpen(false)
-            notify('success', text)
+            toast.success(text)
             invalidate()
           }}
         />
       )}
 
       {detail && <OrderDetailModal row={detail} onClose={() => setDetail(null)} />}
+
+      {confirm && resolvedCopy && (
+        <ConfirmActionModal
+          title={resolvedCopy.title}
+          description={resolvedCopy.description}
+          confirmLabel={resolvedCopy.confirmLabel}
+          tone={resolvedCopy.tone}
+          withReason={resolvedCopy.withReason}
+          reasonRequired={resolvedCopy.reasonRequired}
+          reasonLabel={resolvedCopy.reasonLabel}
+          loading={actionMutation.isPending}
+          onCancel={() => setConfirm(null)}
+          onConfirm={(reason) => actionMutation.mutate({ action: confirm.action, row: confirm.row, reason })}
+        />
+      )}
     </div>
   )
 }
@@ -456,26 +553,40 @@ export function PurchaseOrdersPage() {
 function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: () => void }) {
   const detailQuery = useQuery({ queryKey: ['purchasing-order', row.id], queryFn: () => purchasingApi.getOrder(row.id) })
   const order = detailQuery.data ?? row
+  const items = order.items ?? []
+  const currency = order.currency_code
+
   return (
     <Modal
       title={order.purchase_order_number}
+      badge={<Badge tone={orderStatusTone(order.status)}>{orderStatusLabel(order.status)}</Badge>}
       description={`${order.vendor_name} · ${order.outlet_name} · ${order.company_name}`}
       onClose={onClose}
       width="max-w-5xl"
-      footer={<Button variant="secondary" onClick={onClose}>Tutup</Button>}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Tutup
+        </Button>
+      }
     >
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Info label="Status" value={orderStatusLabel(order.status)} />
-          <Info label="Mata Uang" value={order.currency_code} />
-          <Info label="Kurs" value={formatQty(order.exchange_rate)} />
-          <Info label="Perlu Tiba" value={formatDateID(order.expected_delivery_date)} />
-          <Info label="Disetujui Oleh" value={order.approved_by_name ?? 'Belum disetujui'} />
-          <Info label="Disetujui Pada" value={order.approved_at ? formatDateTime(order.approved_at) : '-'} />
-          <Info label="PR Terkait" value={(order.purchase_request_numbers ?? []).join(', ') || 'Pesanan langsung'} />
-          <Info label="Total" value={formatRupiah(toNumber(order.total_amount), order.currency_code)} />
-        </div>
-        {order.notes && <p className="text-xs text-[var(--text-secondary)]">Catatan: {order.notes}</p>}
+        <MetaList>
+          <MetaItem label="Pemasok" value={order.vendor_name} />
+          <MetaItem label="Cabang Tujuan" value={order.outlet_name} />
+          <MetaItem label="Perlu Tiba" value={formatDateID(order.expected_delivery_date)} />
+          <MetaItem label="Mata Uang" value={order.currency_code} />
+          <MetaItem label="Disetujui Oleh" value={order.approved_by_name ?? 'Belum disetujui'} />
+          <MetaItem label="Disetujui Pada" value={order.approved_at ? formatDateTime(order.approved_at) : '-'} />
+          <MetaItem label="PR Terkait" value={(order.purchase_request_numbers ?? []).join(', ') || 'Pesanan langsung'} />
+          <MetaItem label="Jumlah Item" value={`${items.length || order.item_count} baris`} />
+        </MetaList>
+
+        {order.notes && (
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {order.notes}
+          </p>
+        )}
+
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat rincian pesanan..." />
         ) : (
@@ -492,7 +603,7 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                 </tr>
               </thead>
               <tbody>
-                {(order.items ?? []).map((item) => (
+                {items.map((item) => (
                   <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
@@ -501,14 +612,60 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                     <td className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">{item.unit_name}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_ordered)}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_received)}</td>
-                    <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.unit_price), order.currency_code)}</td>
-                    <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatRupiah(toNumber(item.subtotal_amount), order.currency_code)}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.unit_price), currency)}</td>
+                    <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatRupiah(toNumber(item.subtotal_amount), currency)}</td>
                   </tr>
                 ))}
+                {items.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                      Belum ada item pada pesanan ini.
+                    </td>
+                  </tr>
+                )}
               </tbody>
+              {items.length > 0 && (
+                <tfoot className="text-xs">
+                  <tr className="border-t border-[var(--border-card)]">
+                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(order.subtotal_amount), currency)}
+                    </td>
+                  </tr>
+                  {toNumber(order.discount_amount) > 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                        Diskon
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                        {formatRupiah(toNumber(order.discount_amount), currency)}
+                      </td>
+                    </tr>
+                  )}
+                  <tr>
+                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Pajak
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(order.tax_amount), currency)}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
+                    <td colSpan={5} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Total Pesanan
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(order.total_amount), currency)}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
+
         {(order.receipts ?? []).length > 0 && (
           <div>
             <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Penerimaan Terkait</h3>
@@ -525,15 +682,6 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
         )}
       </div>
     </Modal>
-  )
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">{label}</p>
-      <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{value}</p>
-    </div>
   )
 }
 
@@ -586,8 +734,8 @@ function OrderFormModal({
     return { subtotal, discount, tax, total: subtotal + tax }
   }, [lines])
 
-  const toggleRequest = (request: PurchaseRequestRow, checked: boolean) => {
-    const nextIds = checked ? [...selectedRequestIds, request.id] : selectedRequestIds.filter((id) => id !== request.id)
+  const toggleRequest = (requestId: string, checked: boolean) => {
+    const nextIds = checked ? [...selectedRequestIds, requestId] : selectedRequestIds.filter((id) => id !== requestId)
     setSelectedRequestIds(nextIds)
     const rebuilt: OrderLine[] = []
     for (const id of nextIds) {
@@ -610,6 +758,9 @@ function OrderFormModal({
       if (!companyId) throw new Error('PT pembeli wajib dipilih.')
       if (!outletId) throw new Error('Cabang tujuan belum dipilih pada sesi aktif.')
       if (lines.length === 0) throw new Error('Pesanan minimal memiliki satu item.')
+      if (expectedDate && expectedDate < todayISO()) {
+        throw new Error('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
+      }
       const payload: PurchaseOrderPayload = {
         vendor_id: Number(vendorId),
         buyer_company_id: Number(companyId),
@@ -672,14 +823,32 @@ function OrderFormModal({
       }
     >
       <div className="space-y-4">
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
 
         <div className="flex flex-wrap gap-2">
-          <Button variant={mode === 'conversion' ? 'primary' : 'secondary'} onClick={() => { setMode('conversion'); setLines([]); setSelectedRequestIds([]) }}>
+          <Button
+            variant={mode === 'conversion' ? 'primary' : 'secondary'}
+            onClick={() => {
+              setMode('conversion')
+              setLines([])
+              setSelectedRequestIds([])
+            }}
+          >
             <FileText className="h-3.5 w-3.5" />
             Konversi dari PR
           </Button>
-          <Button variant={mode === 'direct' ? 'primary' : 'secondary'} onClick={() => { setMode('direct'); setLines([]); setSelectedRequestIds([]) }}>
+          <Button
+            variant={mode === 'direct' ? 'primary' : 'secondary'}
+            onClick={() => {
+              setMode('direct')
+              setLines([])
+              setSelectedRequestIds([])
+            }}
+          >
             <PackageSearch className="h-3.5 w-3.5" />
             Pesanan Langsung
           </Button>
@@ -709,8 +878,14 @@ function OrderFormModal({
           <Field label="Cabang Tujuan" hint="Mengikuti cabang aktif pada sesi Anda.">
             <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
           </Field>
-          <Field label="Perlu Tiba">
-            <TextInput type="date" value={expectedDate} onChange={(event) => setExpectedDate(event.target.value)} />
+          <Field label="Perlu Tiba" hint="Tidak boleh lebih awal dari hari ini.">
+            <TextInput
+              type="date"
+              min={todayISO()}
+              aria-label="Tanggal perlu tiba"
+              value={expectedDate}
+              onChange={(event) => setExpectedDate(event.target.value)}
+            />
           </Field>
           <Field label="Termin Pembayaran">
             <TextInput value={paymentTerms} onChange={(event) => setPaymentTerms(event.target.value)} placeholder="Contoh: Net 30 hari" />
@@ -721,7 +896,7 @@ function OrderFormModal({
         </div>
 
         {mode === 'conversion' && (
-          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3">
+          <div className="rounded-xl border border-[var(--border-card)] p-3">
             <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Pilih PR yang Disetujui</h3>
             {approvedQuery.isLoading ? (
               <LoadingBlock label="Memuat PR siap pesan..." />
@@ -730,16 +905,18 @@ function OrderFormModal({
             ) : (
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {approvedRequests.map((request) => (
-                  <label key={request.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                  <label key={request.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-[var(--border-card)] px-3 py-2 text-xs">
                     <input
                       type="checkbox"
                       className="mt-0.5"
                       checked={selectedRequestIds.includes(request.id)}
-                      onChange={(event) => toggleRequest(request, event.target.checked)}
+                      onChange={(event) => toggleRequest(request.id, event.target.checked)}
                     />
                     <span>
                       <span className="block font-mono font-semibold text-[var(--text-primary)]">{request.purchase_request_number}</span>
-                      <span className="text-[var(--text-secondary)]">{request.department_name} · {request.item_count} item</span>
+                      <span className="text-[var(--text-secondary)]">
+                        {request.department_name} · {request.item_count} item
+                      </span>
                     </span>
                   </label>
                 ))}
@@ -784,7 +961,7 @@ function OrderFormModal({
           ) : (
             <div className="space-y-2">
               {lines.map((line, index) => (
-                <div key={line.key} className="grid gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3 md:grid-cols-12">
+                <div key={line.key} className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12">
                   <div className="md:col-span-4">
                     {mode === 'direct' ? (
                       <DebouncedItemSelect
@@ -810,6 +987,7 @@ function OrderFormModal({
                       />
                     ) : (
                       <div className="flex h-full flex-col justify-center">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item {index + 1}</p>
                         <p className="text-xs font-semibold text-[var(--text-primary)]">{line.itemName}</p>
                         <p className="font-mono text-[10px] text-[var(--text-secondary)]">{line.itemCode}</p>
                       </div>
@@ -832,6 +1010,12 @@ function OrderFormModal({
                                 {conversion.unit_name}
                               </option>
                             ))}
+                            {line.unitId &&
+                              line.unitName &&
+                              String(line.item.unit_id) !== line.unitId &&
+                              !(line.item.conversions ?? []).some((conversion) => String(conversion.unit_id) === line.unitId) && (
+                                <option value={line.unitId}>{line.unitName}</option>
+                              )}
                           </>
                         ) : (
                           <option value={line.unitId}>{line.unitName}</option>
@@ -873,11 +1057,11 @@ function OrderFormModal({
           )}
         </div>
 
-        <div className="ml-auto w-full max-w-sm space-y-1 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3 text-xs">
+        <div className="ml-auto w-full max-w-sm space-y-1 border-t border-[var(--border-card)] pt-3 text-xs">
           <Row label="Subtotal" value={formatRupiah(totals.subtotal)} />
           <Row label="Diskon" value={formatRupiah(totals.discount)} />
           <Row label="Pajak" value={formatRupiah(totals.tax)} />
-          <div className="mt-1 flex justify-between border-t border-[var(--border-card)] pt-1 text-sm font-bold text-[var(--text-primary)]">
+          <div className="mt-1 flex justify-between border-t border-[var(--border-card)] pt-1.5 text-sm font-bold text-[var(--text-primary)]">
             <span>Total</span>
             <span>{formatRupiah(totals.total)}</span>
           </div>

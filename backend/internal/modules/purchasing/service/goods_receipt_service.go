@@ -289,8 +289,42 @@ func baseUnitCost(ref domain.PurchaseOrderItemRow, exchangeRate, factor decimal.
 	return round4(netUnit.Mul(exchangeRate).Div(factor))
 }
 
-// PostGoodsReceipt performs the atomic GRN posting: batch FEFO creation, branch
-// balances, stock card, valuation layers, serial numbers, landed cost
+// CancelGoodsReceipt membatalkan draf penerimaan yang belum diposting sehingga
+// tidak ada pergerakan stok, batch, maupun lapisan valuasi yang terbentuk.
+func (s *Service) CancelGoodsReceipt(ctx context.Context, id, actorID string, reason *string) error {
+	trimmedReason := ""
+	if reason != nil {
+		trimmedReason = strings.TrimSpace(*reason)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	receipt, err := s.repo.LockGoodsReceipt(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if receipt.Status != "DRAFT" {
+		return fmt.Errorf("%w: hanya draf penerimaan yang dapat dibatalkan", ErrInvalidState)
+	}
+	if err := s.repo.SetGoodsReceiptCancelled(ctx, tx, id); err != nil {
+		return err
+	}
+	var reasonPtr *string
+	if trimmedReason != "" {
+		reasonPtr = &trimmedReason
+	}
+	oldValues := auditIdentity(map[string]any{"status": receipt.Status}, receipt.GoodsReceiptNumber, "", "", "")
+	newValues := auditIdentity(map[string]any{"status": "CANCELLED"}, receipt.GoodsReceiptNumber, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "GOODS_RECEIPT", id, "CANCELLED", actorID, &receipt.DestinationOutletID, reasonPtr, oldValues, newValues); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// PostGoodsReceipt performs the atomic GRN posting: batch FEFO creation, branch// balances, stock card, valuation layers, serial numbers, landed cost
 // allocation, PO receipt status, and audit — all in one DBTX transaction.
 func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) error {
 	tx, err := s.repo.Begin(ctx)

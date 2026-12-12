@@ -50,6 +50,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/receipts/preview-allocation", h.PreviewGoodsReceiptAllocation, mw.RequirePermission("purchasing:receipt:create"))
 	g.POST("/receipts", h.CreateGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))
 	g.POST("/receipts/:id/post", h.PostGoodsReceipt, mw.RequirePermission("purchasing:receipt:post"))
+	g.POST("/receipts/:id/cancel", h.CancelGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))
 
 	// --- Vendor Bills & Three-Way Matching -----------------------------------
 	g.GET("/bills", h.ListVendorBills, mw.RequirePermission("purchasing:bill:read"))

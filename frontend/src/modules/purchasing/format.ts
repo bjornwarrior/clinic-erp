@@ -14,6 +14,13 @@ export function formatPct(value: DecimalValue | null | undefined): string {
   return `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(toNumber(value))}%`
 }
 
+/** Tanggal hari ini pada zona waktu lokal dalam format YYYY-MM-DD (untuk atribut `min`). */
+export function todayISO(): string {
+  const now = new Date()
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, 10)
+}
+
 export function formatDateID(value: string | null | undefined): string {
   if (!value) return '-'
   const date = new Date(value)

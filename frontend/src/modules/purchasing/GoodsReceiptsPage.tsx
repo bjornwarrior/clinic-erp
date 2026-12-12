@@ -1,11 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  ClipboardCheck,
-  PackageCheck,
-  Plus,
-  Search,
-} from 'lucide-react'
+import { AlertTriangle, Ban, ClipboardCheck, PackageCheck, Plus, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
@@ -26,7 +20,9 @@ import {
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { purchasingApi } from './api'
-import { Modal, Pagination } from './components'
+import { MetaItem, MetaList, Modal, Pagination } from './components'
+import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
+import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
 import {
   ALLOCATION_LABELS,
   formatDateID,
@@ -49,9 +45,47 @@ import type {
 
 const PAGE_SIZE = 20
 
+type ReceiptAction = 'post' | 'cancel'
+
+interface ReceiptConfirmCopy {
+  title: string
+  description: string
+  confirmLabel: string
+  tone: ConfirmActionTone
+}
+
+function confirmCopy(action: ReceiptAction, row: GoodsReceiptRow): ReceiptConfirmCopy {
+  const number = row.goods_receipt_number
+  if (action === 'post') {
+    return {
+      title: `Posting ${number}?`,
+      description:
+        'Posting akan menambah stok cabang tujuan, membuat batch item beserta tanggal kedaluwarsa, dan membentuk lapisan HPP dari harga beli serta alokasi ongkos kirim. Setelah diposting, draf tidak dapat diubah maupun dibatalkan.',
+      confirmLabel: 'Posting Penerimaan',
+      tone: 'primary',
+    }
+  }
+  return {
+    title: `Batalkan draf ${number}?`,
+    description:
+      'Draf penerimaan akan dibatalkan tanpa mengubah stok, batch, maupun HPP karena belum diposting. Dokumen tetap tersimpan pada riwayat audit sebagai penerimaan yang dibatalkan.',
+    confirmLabel: 'Batalkan Draf',
+    tone: 'danger',
+  }
+}
+
 export function GoodsReceiptsPage() {
+  return (
+    <PurchasingToastProvider>
+      <GoodsReceiptsContent />
+    </PurchasingToastProvider>
+  )
+}
+
+function GoodsReceiptsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [method, setMethod] = useState('')
@@ -64,7 +98,7 @@ export function GoodsReceiptsPage() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [formOpen, setFormOpen] = useState(false)
   const [detail, setDetail] = useState<GoodsReceiptRow | null>(null)
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [confirm, setConfirm] = useState<{ action: ReceiptAction; row: GoodsReceiptRow } | null>(null)
 
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
@@ -93,17 +127,22 @@ export function GoodsReceiptsPage() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-receipts'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-orders'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
   }
 
-  const notify = (tone: 'success' | 'error', text: string) => setBanner({ tone, text })
-
-  const postMutation = useMutation({
-    mutationFn: (row: GoodsReceiptRow) => purchasingApi.postReceipt(row.id),
-    onSuccess: (_res, row) => {
-      notify('success', `Penerimaan ${row.goods_receipt_number} berhasil diposting ke stok, batch, dan valuasi.`)
+  const actionMutation = useMutation({
+    mutationFn: ({ action, row }: { action: ReceiptAction; row: GoodsReceiptRow }) =>
+      action === 'post' ? purchasingApi.postReceipt(row.id) : purchasingApi.cancelReceipt(row.id),
+    onSuccess: (_res, variables) => {
+      toast.success(
+        variables.action === 'post'
+          ? `Penerimaan ${variables.row.goods_receipt_number} berhasil diposting ke stok, batch, dan valuasi.`
+          : `Draf penerimaan ${variables.row.goods_receipt_number} berhasil dibatalkan tanpa mengubah stok.`,
+      )
+      setConfirm(null)
       invalidate()
     },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Gagal memposting penerimaan barang')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Aksi penerimaan barang gagal')),
   })
 
   const changeSort = (column: string) => {
@@ -124,6 +163,8 @@ export function GoodsReceiptsPage() {
     setSortDir('')
     setPage(1)
   }
+
+  const resolvedCopy = confirm ? confirmCopy(confirm.action, confirm.row) : null
 
   return (
     <div className="space-y-6">
@@ -152,12 +193,6 @@ export function GoodsReceiptsPage() {
           tone="info"
         />
       </div>
-
-      {banner && (
-        <Alert tone={banner.tone} onClose={() => setBanner(null)}>
-          {banner.text}
-        </Alert>
-      )}
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
@@ -333,9 +368,21 @@ export function GoodsReceiptsPage() {
                         </Button>
                         {row.status === 'DRAFT' && (
                           <PermissionGuard permission="purchasing:receipt:post">
-                            <Button variant="primary" disabled={postMutation.isPending} onClick={() => postMutation.mutate(row)}>
+                            <Button
+                              variant="primary"
+                              disabled={actionMutation.isPending}
+                              onClick={() => setConfirm({ action: 'post', row })}
+                            >
                               <ClipboardCheck className="h-3.5 w-3.5" />
                               Posting
+                            </Button>
+                          </PermissionGuard>
+                        )}
+                        {row.status === 'DRAFT' && (
+                          <PermissionGuard permission="purchasing:receipt:create">
+                            <Button variant="ghost" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
+                              <Ban className="h-3.5 w-3.5" />
+                              Batalkan Draf
                             </Button>
                           </PermissionGuard>
                         )}
@@ -357,13 +404,25 @@ export function GoodsReceiptsPage() {
           onClose={() => setFormOpen(false)}
           onSaved={(text) => {
             setFormOpen(false)
-            notify('success', text)
+            toast.success(text)
             invalidate()
           }}
         />
       )}
 
       {detail && <ReceiptDetailModal row={detail} onClose={() => setDetail(null)} />}
+
+      {confirm && resolvedCopy && (
+        <ConfirmActionModal
+          title={resolvedCopy.title}
+          description={resolvedCopy.description}
+          confirmLabel={resolvedCopy.confirmLabel}
+          tone={resolvedCopy.tone}
+          loading={actionMutation.isPending}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => actionMutation.mutate({ action: confirm.action, row: confirm.row })}
+        />
+      )}
     </div>
   )
 }
@@ -371,26 +430,45 @@ export function GoodsReceiptsPage() {
 function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: () => void }) {
   const detailQuery = useQuery({ queryKey: ['purchasing-receipt', row.id], queryFn: () => purchasingApi.getReceipt(row.id) })
   const receipt = detailQuery.data ?? row
+  const items = receipt.items ?? []
+  const totalReceived = items.reduce((sum, item) => sum + toNumber(item.quantity_received), 0)
+  const totalAccepted = items.reduce((sum, item) => sum + toNumber(item.quantity_accepted), 0)
+  const totalRejected = items.reduce((sum, item) => sum + toNumber(item.quantity_rejected), 0)
+
   return (
     <Modal
       title={receipt.goods_receipt_number}
+      badge={<Badge tone={receiptStatusTone(receipt.status)}>{receiptStatusLabel(receipt.status)}</Badge>}
       description={`PO ${receipt.purchase_order_number} · ${receipt.vendor_name} · ${receipt.outlet_name}`}
       onClose={onClose}
       width="max-w-5xl"
-      footer={<Button variant="secondary" onClick={onClose}>Tutup</Button>}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          Tutup
+        </Button>
+      }
     >
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Info label="Status" value={receiptStatusLabel(receipt.status)} />
-          <Info label="Metode Alokasi" value={ALLOCATION_LABELS[receipt.cost_allocation_method] ?? receipt.cost_allocation_method} />
-          <Info label="Ongkos Kirim" value={formatRupiah(toNumber(receipt.shipping_cost))} />
-          <Info label="Penanggung Ongkir" value={PAID_BY_LABELS[receipt.shipping_cost_paid_by] ?? receipt.shipping_cost_paid_by} />
-          <Info label="Kurir" value={receipt.courier_name ?? receipt.shipping_carrier_name ?? 'Internal'} />
-          <Info label="Nomor Resi" value={receipt.tracking_number ?? '-'} />
-          <Info label="Diterima Oleh" value={receipt.received_by_name ?? '-'} />
-          <Info label="Waktu Terima" value={formatDateTime(receipt.received_at)} />
-        </div>
-        {receipt.notes && <p className="text-xs text-[var(--text-secondary)]">Catatan: {receipt.notes}</p>}
+        <MetaList>
+          <MetaItem label="Pemasok" value={receipt.vendor_name} />
+          <MetaItem label="Cabang Penerima" value={receipt.outlet_name} />
+          <MetaItem label="Metode Alokasi" value={ALLOCATION_LABELS[receipt.cost_allocation_method] ?? receipt.cost_allocation_method} />
+          <MetaItem label="Ongkos Kirim" value={formatRupiah(toNumber(receipt.shipping_cost))} />
+          <MetaItem label="Penanggung Ongkir" value={PAID_BY_LABELS[receipt.shipping_cost_paid_by] ?? receipt.shipping_cost_paid_by} />
+          <MetaItem label="Kurir" value={receipt.courier_name ?? receipt.shipping_carrier_name ?? 'Internal'} />
+          <MetaItem label="Nomor Resi" value={receipt.tracking_number ?? '-'} />
+          <MetaItem label="Diterima Oleh" value={receipt.received_by_name ?? '-'} />
+        </MetaList>
+
+        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+          <span className="font-semibold text-[var(--text-primary)]">Waktu terima:</span> {formatDateTime(receipt.received_at)}
+        </p>
+        {receipt.notes && (
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {receipt.notes}
+          </p>
+        )}
+
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat rincian penerimaan..." />
         ) : (
@@ -407,11 +485,13 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
                 </tr>
               </thead>
               <tbody>
-                {(receipt.items ?? []).map((item) => (
+                {items.map((item) => (
                   <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
-                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code} · {item.unit_name}</p>
+                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">
+                        {item.item_code} · {item.unit_name}
+                      </p>
                       {item.rejection_reason && <p className="mt-0.5 text-[10px] text-rose-500">Alasan tolak: {item.rejection_reason}</p>}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-xs text-[var(--text-secondary)]">{item.batch_number ?? '-'}</td>
@@ -421,21 +501,45 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_rejected)}</td>
                   </tr>
                 ))}
+                {items.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                      Belum ada item pada penerimaan ini.
+                    </td>
+                  </tr>
+                )}
               </tbody>
+              {items.length > 0 && (
+                <tfoot className="text-xs">
+                  <tr className="border-t border-[var(--border-card)]">
+                    <td colSpan={3} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Kuantitas
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatQty(totalReceived)}</td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatQty(totalAccepted)}</td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatQty(totalRejected)}</td>
+                  </tr>
+                  <tr>
+                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Ongkos Kirim ({PAID_BY_LABELS[receipt.shipping_cost_paid_by] ?? receipt.shipping_cost_paid_by})
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(receipt.shipping_cost))}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
+                    <td colSpan={5} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Total Diterima Baik
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">{formatQty(totalAccepted)}</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
       </div>
     </Modal>
-  )
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">{label}</p>
-      <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{value}</p>
-    </div>
   )
 }
 
@@ -604,7 +708,11 @@ function ReceiptFormModal({
       }
     >
       <div className="space-y-4">
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Pesanan Pembelian" required>
@@ -681,53 +789,92 @@ function ReceiptFormModal({
         {lines.length > 0 && (
           <div className="space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item Diterima</h3>
-            {lines.map((line) => (
-              <div key={line.key} className="grid gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3 md:grid-cols-12">
+            {lines.map((line, index) => (
+              <div key={line.key} className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12">
                 <div className="md:col-span-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item {index + 1}</p>
                   <p className="text-xs font-semibold text-[var(--text-primary)]">{line.orderItem.item_name}</p>
-                  <p className="font-mono text-[10px] text-[var(--text-secondary)]">{line.orderItem.item_code} · {line.orderItem.unit_name}</p>
+                  <p className="font-mono text-[10px] text-[var(--text-secondary)]">
+                    {line.orderItem.item_code} · {line.orderItem.unit_name}
+                  </p>
                   <p className="mt-1 text-[10px] text-[var(--text-secondary)]">Sisa pesanan {formatQty(line.orderItem.remaining_quantity)}</p>
                 </div>
                 <div className="md:col-span-1">
                   <Field label="Diterima">
-                    <TextInput type="number" min="0" step="any" value={line.quantityReceived} onChange={(event) => {
-                      const received = event.target.value
-                      const rejectedNumber = Number(received || 0) - Number(line.quantityAccepted || 0)
-                      setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantityReceived: received, quantityRejected: String(Math.max(0, rejectedNumber)) } : row))
-                    }} />
+                    <TextInput
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={line.quantityReceived}
+                      onChange={(event) => {
+                        const received = event.target.value
+                        const rejectedNumber = Number(received || 0) - Number(line.quantityAccepted || 0)
+                        setLines((current) =>
+                          current.map((row) => (row.key === line.key ? { ...row, quantityReceived: received, quantityRejected: String(Math.max(0, rejectedNumber)) } : row)),
+                        )
+                      }}
+                    />
                   </Field>
                 </div>
                 <div className="md:col-span-1">
                   <Field label="Baik">
-                    <TextInput type="number" min="0" step="any" value={line.quantityAccepted} onChange={(event) => {
-                      const accepted = event.target.value
-                      const rejectedNumber = Number(line.quantityReceived || 0) - Number(accepted || 0)
-                      setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantityAccepted: accepted, quantityRejected: String(Math.max(0, rejectedNumber)) } : row))
-                    }} />
+                    <TextInput
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={line.quantityAccepted}
+                      onChange={(event) => {
+                        const accepted = event.target.value
+                        const rejectedNumber = Number(line.quantityReceived || 0) - Number(accepted || 0)
+                        setLines((current) =>
+                          current.map((row) => (row.key === line.key ? { ...row, quantityAccepted: accepted, quantityRejected: String(Math.max(0, rejectedNumber)) } : row)),
+                        )
+                      }}
+                    />
                   </Field>
                 </div>
                 <div className="md:col-span-1">
                   <Field label="Ditolak">
-                    <TextInput type="number" min="0" step="any" value={line.quantityRejected} onChange={(event) => {
-                      const rejected = event.target.value
-                      const acceptedNumber = Number(line.quantityReceived || 0) - Number(rejected || 0)
-                      setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantityRejected: rejected, quantityAccepted: String(Math.max(0, acceptedNumber)) } : row))
-                    }} />
+                    <TextInput
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={line.quantityRejected}
+                      onChange={(event) => {
+                        const rejected = event.target.value
+                        const acceptedNumber = Number(line.quantityReceived || 0) - Number(rejected || 0)
+                        setLines((current) =>
+                          current.map((row) => (row.key === line.key ? { ...row, quantityRejected: rejected, quantityAccepted: String(Math.max(0, acceptedNumber)) } : row)),
+                        )
+                      }}
+                    />
                   </Field>
                 </div>
                 <div className="md:col-span-2">
                   <Field label="Nomor Batch">
-                    <TextInput value={line.batchNumber} onChange={(event) => setLines((current) => current.map((row) => row.key === line.key ? { ...row, batchNumber: event.target.value } : row))} placeholder="Otomatis bila kosong" />
+                    <TextInput
+                      value={line.batchNumber}
+                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, batchNumber: event.target.value } : row)))}
+                      placeholder="Otomatis bila kosong"
+                    />
                   </Field>
                 </div>
                 <div className="md:col-span-2">
                   <Field label="Kedaluwarsa">
-                    <TextInput type="date" value={line.expiryDate} onChange={(event) => setLines((current) => current.map((row) => row.key === line.key ? { ...row, expiryDate: event.target.value } : row))} />
+                    <TextInput
+                      type="date"
+                      value={line.expiryDate}
+                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, expiryDate: event.target.value } : row)))}
+                    />
                   </Field>
                 </div>
                 <div className="md:col-span-2">
                   <Field label="Alasan Tolak">
-                    <TextInput value={line.rejectionReason} onChange={(event) => setLines((current) => current.map((row) => row.key === line.key ? { ...row, rejectionReason: event.target.value } : row))} placeholder="Wajib bila ada barang ditolak" />
+                    <TextInput
+                      value={line.rejectionReason}
+                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, rejectionReason: event.target.value } : row)))}
+                      placeholder="Wajib bila ada barang ditolak"
+                    />
                   </Field>
                 </div>
               </div>
@@ -768,6 +915,15 @@ function ReceiptFormModal({
                       </tr>
                     ))}
                   </tbody>
+                  <tfoot>
+                    <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40 text-xs font-bold text-[var(--text-primary)]">
+                      <td className="px-3 py-2.5" colSpan={2}>
+                        Total Alokasi Ongkos Kirim
+                      </td>
+                      <td className="px-3 py-2.5 text-right">{formatRupiah(toNumber(preview.shipping_cost))}</td>
+                      <td className="px-3 py-2.5" colSpan={2} />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             ) : (

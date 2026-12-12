@@ -51,6 +51,22 @@ async function signIn(page: Page) {
   )
 }
 
+/**
+ * Menyelesaikan modal konfirmasi aksi krusial. Dialog konfirmasi dapat dirender
+ * di dalam modal detail, sehingga locator memilih dialog paling dalam (`.last()`).
+ */
+async function confirmAction(page: Page, confirmLabel: string, reason?: string) {
+  const dialog = page
+    .getByRole('dialog')
+    .filter({ has: page.getByRole('button', { name: confirmLabel, exact: true }) })
+    .last()
+  await expect(dialog).toBeVisible()
+  if (reason) {
+    await dialog.getByRole('textbox').fill(reason)
+  }
+  await dialog.getByRole('button', { name: confirmLabel, exact: true }).click()
+}
+
 function today(offsetDays = 0): string {
   const date = new Date()
   date.setDate(date.getDate() + offsetDays)
@@ -460,6 +476,7 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     await expect(returnRow).toBeVisible()
     await expect(returnRow.getByText('Draf Retur')).toBeVisible()
     await returnRow.getByRole('button', { name: 'Terbitkan ke Vendor' }).click()
+    await confirmAction(page, 'Terbitkan Sekarang')
     await expect(page.getByText(new RegExp(`Nota debit ${debitNoteNumber} berhasil diterbitkan`))).toBeVisible()
 
     const issued = await api<AnyRecord>(page.request, 'GET', `/purchasing/returns/${debitNoteId}`)
@@ -482,6 +499,7 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     const issuedRow = page.getByRole('row', { name: new RegExp(debitNoteNumber) })
     await expect(issuedRow.getByText('Menunggu Konfirmasi Vendor')).toBeVisible()
     await issuedRow.getByRole('button', { name: 'Konfirmasi Persetujuan Vendor' }).click()
+    await confirmAction(page, 'Konfirmasi Persetujuan')
     await expect(
       page.getByText(new RegExp(`Persetujuan vendor untuk nota debit ${debitNoteNumber} berhasil dicatat`)),
     ).toBeVisible()
@@ -520,6 +538,105 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     expect(auditText).not.toContain('new_values')
     expect(auditText).not.toContain('"document_number"')
     expect(auditText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+    expect(errors).toEqual([])
+  })
+
+  test('Skenario 5 — ubah item PR, larangan tanggal mundur, konfirmasi aksi, dan toast 2,5 detik', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    const lineItem = {
+      item_type: 'PRODUCT',
+      product_id: PRODUCT_ID,
+      ingredient_id: null,
+      unit_id: BOX_UNIT_ID,
+      quantity_requested: 1,
+      buyer_company_id: COMPANY_ID,
+      notes: null,
+    }
+
+    // Backend wajib menolak tanggal perlu tiba yang sudah lewat dengan pesan Bahasa Indonesia.
+    const backdated = await page.request.post(`${API_BASE_URL}/purchasing/requests`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: {
+        requesting_department_id: DEPARTMENT_ID,
+        destination_outlet_id: OUTLET_ID,
+        buyer_company_id: COMPANY_ID,
+        purpose: 'STOCK_REPLENISHMENT',
+        urgency: 'NORMAL',
+        priority: 'MEDIUM',
+        expected_delivery_date: today(-3),
+        notes: 'Permintaan E2E tanggal mundur.',
+        items: [lineItem],
+      },
+    })
+    expect(backdated.status()).toBe(400)
+    expect(await backdated.text()).toContain('tanggal perlu tiba tidak boleh lebih awal dari hari ini')
+
+    const created = await api<IdResponse>(page.request, 'POST', '/purchasing/requests', {
+      requesting_department_id: DEPARTMENT_ID,
+      destination_outlet_id: OUTLET_ID,
+      buyer_company_id: COMPANY_ID,
+      purpose: 'STOCK_REPLENISHMENT',
+      urgency: 'NORMAL',
+      priority: 'MEDIUM',
+      notes: 'Permintaan E2E untuk pengujian ubah item dan konfirmasi aksi.',
+      items: [lineItem],
+    })
+    const detail = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${created.id}`)
+    const requestNumber = detail.purchase_request_number
+
+    await page.goto('/purchasing/requests')
+    await expect(page.getByRole('heading', { name: 'Permintaan Pembelian' })).toBeVisible()
+    await page.getByLabel('Cari permintaan pembelian').fill(requestNumber)
+    const row = page.getByRole('row', { name: new RegExp(requestNumber) })
+    await expect(row).toBeVisible()
+
+    // Tombol Ubah wajib mengambil detail lengkap sehingga items[] langsung terisi.
+    await row.getByRole('button', { name: 'Ubah' }).click()
+    const editDialog = page.getByRole('dialog').filter({ hasText: `Ubah ${requestNumber}` }).last()
+    await expect(editDialog).toBeVisible()
+    await expect(editDialog.getByLabel('Pilih item baris 1')).toHaveValue(/Eudora Brightening Night Cream 15gr/)
+    const quantity = editDialog.getByLabel('Kuantitas item 1')
+    await expect(quantity).toHaveValue('1')
+    await quantity.fill('2')
+    await editDialog.getByRole('button', { name: 'Simpan Perubahan' }).click()
+
+    const successToast = page.getByTestId('purchasing-toast').filter({ hasText: 'berhasil diubah' })
+    await expect(successToast).toBeVisible()
+    // Toast wajib hilang otomatis setelah 2,5 detik tanpa interaksi pengguna.
+    await expect(page.getByTestId('purchasing-toast')).toHaveCount(0, { timeout: 4500 })
+
+    const updated = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${created.id}`)
+    expect(Number(updated.items[0].quantity_requested)).toBe(2)
+
+    // Tanggal perlu tiba di masa lalu ditolak lebih dulu di sisi klien.
+    await row.getByRole('button', { name: 'Ubah' }).click()
+    const backdateDialog = page.getByRole('dialog').filter({ hasText: `Ubah ${requestNumber}` }).last()
+    await expect(backdateDialog).toBeVisible()
+    await backdateDialog.getByLabel('Tanggal perlu tiba').fill(today(-1))
+    await backdateDialog.getByRole('button', { name: 'Simpan Perubahan' }).click()
+    await expect(
+      backdateDialog.getByText('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.'),
+    ).toBeVisible()
+    await backdateDialog.getByRole('button', { name: 'Batal' }).click()
+
+    // Aksi krusial selalu melewati modal konfirmasi sebelum mutation dijalankan.
+    await row.getByRole('button', { name: 'Ajukan' }).click()
+    const confirmDialog = page
+      .getByRole('dialog')
+      .filter({ has: page.getByRole('button', { name: 'Ajukan Sekarang', exact: true }) })
+      .last()
+    await expect(confirmDialog).toBeVisible()
+    await expect(confirmDialog).toContainText('penyetuju tingkat pertama')
+    await confirmDialog.getByRole('button', { name: 'Ajukan Sekarang', exact: true }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'diajukan untuk persetujuan' }),
+    ).toBeVisible()
+
+    const submitted = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${created.id}`)
+    expect(submitted.status).toBe('SUBMITTED')
     expect(errors).toEqual([])
   })
 })

@@ -1,14 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  CheckCircle2,
-  FileWarning,
-  Plus,
-  ReceiptText,
-  RotateCcw,
-  Search,
-  ShieldCheck,
-} from 'lucide-react'
+import { CheckCircle2, FileWarning, Plus, ReceiptText, RotateCcw, Search, ShieldCheck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
@@ -24,12 +15,13 @@ import {
   PageHeader,
   SelectInput,
   StatCard,
-  TextArea,
   TextInput,
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { purchasingApi } from './api'
-import { Modal, Pagination } from './components'
+import { MetaItem, MetaList, Modal, Pagination } from './components'
+import { ConfirmActionModal } from './components/ConfirmActionModal'
+import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
 import {
   billPaymentStatusLabel,
   billPaymentStatusTone,
@@ -39,18 +31,22 @@ import {
   matchStatusTone,
   toNumber,
 } from './format'
-import type {
-  BillingOrderOption,
-  VendorBillFilter,
-  VendorBillRow,
-  VendorBillSummary,
-} from './types'
+import type { BillingOrderOption, VendorBillFilter, VendorBillRow, VendorBillSummary } from './types'
 
 const PAGE_SIZE = 20
 
 export function VendorBillsPage() {
+  return (
+    <PurchasingToastProvider>
+      <VendorBillsContent />
+    </PurchasingToastProvider>
+  )
+}
+
+function VendorBillsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>('')
@@ -65,7 +61,7 @@ export function VendorBillsPage() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
   const [formOpen, setFormOpen] = useState(false)
   const [detail, setDetail] = useState<VendorBillRow | null>(null)
-  const [banner, setBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const [rematchTarget, setRematchTarget] = useState<VendorBillRow | null>(null)
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -100,19 +96,20 @@ export function VendorBillsPage() {
   const totalPages = meta?.total_pages ?? 1
   const currentPage = Math.min(page, Math.max(1, totalPages))
 
-  const notify = (tone: 'success' | 'error', text: string) => setBanner({ tone, text })
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-bills'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-bill'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
   }
 
   const rematchMutation = useMutation({
     mutationFn: (row: VendorBillRow) => purchasingApi.rematchBill(row.id),
     onSuccess: (_res, row) => {
-      notify('success', `Faktur ${row.vendor_bill_number} berhasil dicocokkan ulang.`)
+      toast.success(`Faktur ${row.vendor_bill_number} berhasil dicocokkan ulang.`)
+      setRematchTarget(null)
       invalidate()
     },
-    onError: (err) => notify('error', extractErrorMessage(err, 'Gagal mencocokkan ulang faktur')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal mencocokkan ulang faktur')),
   })
 
   const changeSort = (column: string) => {
@@ -178,12 +175,6 @@ export function VendorBillsPage() {
           tone="neutral"
         />
       </div>
-
-      {banner && (
-        <Alert tone={banner.tone} onClose={() => setBanner(null)}>
-          {banner.text}
-        </Alert>
-      )}
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
@@ -385,7 +376,7 @@ export function VendorBillsPage() {
                         </Button>
                         {row.match_status === 'DISCREPANCY' && (
                           <PermissionGuard permission="purchasing:bill:create">
-                            <Button variant="primary" disabled={rematchMutation.isPending} onClick={() => rematchMutation.mutate(row)}>
+                            <Button variant="primary" disabled={rematchMutation.isPending} onClick={() => setRematchTarget(row)}>
                               <RotateCcw className="h-3.5 w-3.5" />
                               Cocokkan Ulang
                             </Button>
@@ -408,22 +399,25 @@ export function VendorBillsPage() {
           onClose={() => setFormOpen(false)}
           onSaved={(text) => {
             setFormOpen(false)
-            notify('success', text)
+            toast.success(text)
             invalidate()
           }}
         />
       )}
 
-      {detail && <BillDetailModal bill={detail} onClose={() => setDetail(null)} onChanged={notify} />}
-    </div>
-  )
-}
+      {detail && <BillDetailModal bill={detail} onClose={() => setDetail(null)} />}
 
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">{label}</p>
-      <p className="mt-0.5 text-xs font-semibold text-[var(--text-primary)]">{value}</p>
+      {rematchTarget && (
+        <ConfirmActionModal
+          title={`Cocokkan ulang ${rematchTarget.vendor_bill_number}?`}
+          description="Sistem akan membandingkan ulang kuantitas dan harga faktur vendor dengan pesanan pembelian serta penerimaan barang yang telah diposting. Status pencocokan dan catatan selisih akan diperbarui."
+          confirmLabel="Cocokkan Ulang"
+          tone="warning"
+          loading={rematchMutation.isPending}
+          onCancel={() => setRematchTarget(null)}
+          onConfirm={() => rematchMutation.mutate(rematchTarget)}
+        />
+      )}
     </div>
   )
 }
@@ -431,63 +425,68 @@ function Info({ label, value }: { label: string; value: string }) {
 function MatchFlag({ label, matched }: { label: string; matched: boolean }) {
   return (
     <div
-      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
-        matched
-          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-          : 'border-rose-200 bg-rose-50 text-rose-700'
+      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+        matched ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
       }`}
     >
-      {matched ? <CheckCircle2 className="h-4 w-4" /> : <FileWarning className="h-4 w-4" />}
+      {matched ? <CheckCircle2 className="h-3.5 w-3.5" /> : <FileWarning className="h-3.5 w-3.5" />}
       {label}
     </div>
   )
 }
 
-function BillDetailModal({
-  bill,
-  onClose,
-  onChanged,
-}: {
-  bill: VendorBillRow
-  onClose: () => void
-  onChanged: (tone: 'success' | 'error', text: string) => void
-}) {
+function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () => void }) {
   const queryClient = useQueryClient()
+  const toast = usePurchasingToast()
   const detailQuery = useQuery({ queryKey: ['purchasing-bill', bill.id], queryFn: () => purchasingApi.getBill(bill.id) })
   const data = detailQuery.data ?? bill
-  const [notes, setNotes] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [confirmAction, setConfirmAction] = useState<'rematch' | 'force' | null>(null)
+  const items = data.items ?? []
 
   const refreshDetail = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-bills'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-bill', bill.id] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
   }
 
   const rematchMutation = useMutation({
     mutationFn: () => purchasingApi.rematchBill(bill.id),
     onSuccess: () => {
-      onChanged('success', `Faktur ${data.vendor_bill_number} berhasil dicocokkan ulang.`)
+      toast.success(`Faktur ${data.vendor_bill_number} berhasil dicocokkan ulang.`)
+      setConfirmAction(null)
       refreshDetail()
     },
-    onError: (err) => setError(extractErrorMessage(err, 'Gagal mencocokkan ulang faktur')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal mencocokkan ulang faktur')),
   })
 
   const forceMutation = useMutation({
-    mutationFn: () => purchasingApi.forceApproveBill(bill.id, notes.trim()),
+    mutationFn: (notes: string) => purchasingApi.forceApproveBill(bill.id, notes),
     onSuccess: () => {
-      onChanged('success', `Selisih faktur ${data.vendor_bill_number} disetujui dengan catatan.`)
+      toast.success(`Selisih faktur ${data.vendor_bill_number} disetujui dengan catatan.`)
+      setConfirmAction(null)
       refreshDetail()
       onClose()
     },
-    onError: (err) => setError(extractErrorMessage(err, 'Gagal menyetujui selisih faktur')),
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal menyetujui selisih faktur')),
   })
+
+  const totalPO = items.reduce((sum, item) => sum + toNumber(item.purchase_order_value), 0)
+  const totalGRN = items.reduce((sum, item) => sum + toNumber(item.received_value), 0)
+  const totalBill = items.reduce((sum, item) => sum + toNumber(item.billed_value), 0)
+  const totalVariance = items.reduce((sum, item) => sum + toNumber(item.value_variance), 0)
 
   return (
     <Modal
       title={data.vendor_bill_number}
+      badge={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone={matchStatusTone(data.match_status)}>{matchStatusLabel(data.match_status)}</Badge>
+          <Badge tone={billPaymentStatusTone(data.payment_status)}>{billPaymentStatusLabel(data.payment_status)}</Badge>
+        </div>
+      }
       description={`Faktur vendor ${data.vendor_invoice_number} · PO ${data.purchase_order_number} · ${data.vendor_name}`}
       onClose={onClose}
-      width="max-w-6xl"
+      width="max-w-5xl"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -495,9 +494,17 @@ function BillDetailModal({
           </Button>
           {data.match_status === 'DISCREPANCY' && (
             <PermissionGuard permission="purchasing:bill:create">
-              <Button variant="secondary" disabled={rematchMutation.isPending} onClick={() => rematchMutation.mutate()}>
+              <Button variant="secondary" disabled={rematchMutation.isPending} onClick={() => setConfirmAction('rematch')}>
                 <RotateCcw className="h-4 w-4" />
                 Cocokkan Ulang
+              </Button>
+            </PermissionGuard>
+          )}
+          {data.match_status === 'DISCREPANCY' && (
+            <PermissionGuard permission="purchasing:bill:force_approve">
+              <Button variant="primary" onClick={() => setConfirmAction('force')}>
+                <ShieldCheck className="h-4 w-4" />
+                Setujui Selisih
               </Button>
             </PermissionGuard>
           )}
@@ -505,22 +512,16 @@ function BillDetailModal({
       }
     >
       <div className="space-y-4">
-        {error && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Info label="Status Bayar" value={billPaymentStatusLabel(data.payment_status)} />
-          <Info label="Status Pencocokan" value={matchStatusLabel(data.match_status)} />
-          <Info label="PT Pembayar" value={data.company_name} />
-          <Info label="Cabang Tujuan" value={data.outlet_name} />
-          <Info label="Tanggal Faktur" value={formatDateID(data.bill_date)} />
-          <Info label="Jatuh Tempo" value={formatDateID(data.due_date)} />
-          <Info label="Penerimaan Acuan" value={data.goods_receipt_number ?? 'Belum ada GRN terposting'} />
-          <Info label="Dibuat Oleh" value={data.created_by_name ?? '-'} />
-          <Info label="Subtotal" value={formatRupiah(toNumber(data.subtotal_amount))} />
-          <Info label="Pajak" value={formatRupiah(toNumber(data.tax_amount))} />
-          <Info label="Ongkos Kirim" value={formatRupiah(toNumber(data.shipping_fee_amount))} />
-          <Info label="Total Faktur" value={formatRupiah(toNumber(data.total_amount))} />
-        </div>
+        <MetaList>
+          <MetaItem label="Pemasok" value={data.vendor_name} />
+          <MetaItem label="PT Pembayar" value={data.company_name} />
+          <MetaItem label="Cabang Tujuan" value={data.outlet_name} />
+          <MetaItem label="Tanggal Faktur" value={formatDateID(data.bill_date)} />
+          <MetaItem label="Jatuh Tempo" value={formatDateID(data.due_date)} />
+          <MetaItem label="Penerimaan Acuan" value={data.goods_receipt_number ?? 'Belum ada GRN terposting'} />
+          <MetaItem label="Dibuat Oleh" value={data.created_by_name ?? '-'} />
+          <MetaItem label="Diverifikasi Oleh" value={data.verified_by_name ?? 'Belum diverifikasi'} />
+        </MetaList>
 
         <div className="grid gap-2 sm:grid-cols-3">
           <MatchFlag label={data.is_quantity_matched ? 'Kuantitas Sesuai' : 'Kuantitas Selisih'} matched={data.is_quantity_matched} />
@@ -528,31 +529,22 @@ function BillDetailModal({
           <MatchFlag label={data.is_tax_matched ? 'Pajak Sesuai' : 'Pajak Selisih'} matched={data.is_tax_matched} />
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Info
-            label="Selisih Harga"
-            value={`${toNumber(data.price_variance_amount) > 0 ? '+' : ''}${formatRupiah(toNumber(data.price_variance_amount))}`}
-          />
-          <Info label="Selisih Kuantitas" value={formatQty(data.quantity_variance)} />
-        </div>
-
         {data.discrepancy_notes && (
-          <Alert tone={data.match_status === 'FORCE_APPROVED' ? 'warning' : 'info'}>
-            <span className="font-semibold">Catatan selisih: </span>
-            {data.discrepancy_notes}
+          <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+            <span className="font-bold">Catatan selisih:</span> {data.discrepancy_notes}
             {data.verified_by_name && (
               <span className="mt-1 block text-[11px]">
                 Disetujui oleh {data.verified_by_name} pada {formatDateTime(data.verified_at)}
               </span>
             )}
-          </Alert>
+          </p>
         )}
 
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat perbandingan PO, GRN, dan faktur..." />
         ) : (
           <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
-            <table className="w-full min-w-[980px] text-left text-sm">
+            <table className="w-full min-w-[720px] text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <th className="px-3 py-2.5">Item</th>
@@ -563,11 +555,13 @@ function BillDetailModal({
                 </tr>
               </thead>
               <tbody>
-                {(data.items ?? []).map((item) => (
+                {items.map((item) => (
                   <tr key={`${item.item_type}-${item.item_code}`} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
-                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code} · {item.unit_name}</p>
+                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">
+                        {item.item_code} · {item.unit_name}
+                      </p>
                     </td>
                     <td className="px-3 py-2.5 text-right text-xs">
                       <p>{formatQty(item.quantity_ordered)} × {formatRupiah(toNumber(item.unit_price))}</p>
@@ -581,53 +575,113 @@ function BillDetailModal({
                       <p>{formatQty(item.quantity_billed)} {item.unit_name}</p>
                       <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.billed_value))}</p>
                     </td>
-                    <td className={`px-3 py-2.5 text-right text-xs font-semibold ${toNumber(item.value_variance) === 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    <td
+                      className={`px-3 py-2.5 text-right text-xs font-semibold ${
+                        toNumber(item.value_variance) === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
                       {toNumber(item.value_variance) > 0 ? '+' : ''}
                       {formatRupiah(toNumber(item.value_variance))}
                     </td>
                   </tr>
                 ))}
+                {items.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                      Belum ada item yang dapat dibandingkan.
+                    </td>
+                  </tr>
+                )}
               </tbody>
+              {items.length > 0 && (
+                <tfoot className="text-xs">
+                  <tr className="border-t border-[var(--border-card)]">
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-secondary)]">Total Nilai Item</td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(totalPO)}</td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(totalGRN)}</td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(totalBill)}</td>
+                    <td
+                      className={`px-3 py-1.5 text-right font-semibold ${
+                        totalVariance === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {totalVariance > 0 ? '+' : ''}
+                      {formatRupiah(totalVariance)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal Faktur
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.subtotal_amount))}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Pajak
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.tax_amount))}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Ongkos Kirim
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.shipping_fee_amount))}
+                    </td>
+                  </tr>
+                  <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
+                    <td colSpan={4} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Total Faktur
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.total_amount))}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         )}
 
-        {data.match_status === 'DISCREPANCY' && (
-          <PermissionGuard permission="purchasing:bill:force_approve">
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-600" />
-                <div className="flex-1 space-y-2">
-                  <p className="text-xs font-bold text-amber-800">Setujui Selisih (Force Approve)</p>
-                  <p className="text-[11px] text-amber-700">
-                    Persetujuan paksa hanya untuk selisih yang telah diverifikasi Finance. Catatan alasan wajib diisi dan akan tersimpan pada jejak audit.
-                  </p>
-                  <TextArea
-                    rows={3}
-                    value={notes}
-                    onChange={(event) => setNotes(event.target.value)}
-                    placeholder="Contoh: selisih harga disetujui karena kenaikan kurs vendor dan telah dikonfirmasi manajer keuangan."
-                    aria-label="Catatan selisih persetujuan paksa"
-                  />
-                  <div className="flex justify-end">
-                    <Button
-                      variant="primary"
-                      disabled={forceMutation.isPending || !notes.trim()}
-                      onClick={() => {
-                        setError(null)
-                        forceMutation.mutate()
-                      }}
-                    >
-                      <ShieldCheck className="h-4 w-4" />
-                      Setujui Selisih
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </PermissionGuard>
+        {toNumber(data.credited_amount) > 0 && (
+          <p className="text-xs text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-primary)]">Nilai dikreditkan oleh nota debit:</span>{' '}
+            {formatRupiah(toNumber(data.credited_amount))}
+          </p>
         )}
       </div>
+
+      {confirmAction === 'rematch' && (
+        <ConfirmActionModal
+          title={`Cocokkan ulang ${data.vendor_bill_number}?`}
+          description="Sistem akan membandingkan ulang kuantitas dan harga faktur vendor dengan pesanan pembelian serta penerimaan barang yang telah diposting. Status pencocokan dan catatan selisih akan diperbarui."
+          confirmLabel="Cocokkan Ulang"
+          tone="warning"
+          loading={rematchMutation.isPending}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={() => rematchMutation.mutate()}
+        />
+      )}
+
+      {confirmAction === 'force' && (
+        <ConfirmActionModal
+          title={`Setujui selisih ${data.vendor_bill_number}?`}
+          description="Persetujuan paksa membuat faktur dapat dibayar meskipun kuantitas, harga, atau pajak tidak sepenuhnya cocok. Catatan alasan wajib diisi dan tersimpan pada jejak audit."
+          confirmLabel="Setujui Selisih"
+          tone="warning"
+          withReason
+          reasonRequired
+          reasonLabel="Catatan Selisih"
+          reasonPlaceholder="Contoh: selisih harga disetujui karena penyesuaian kurs vendor dan telah dikonfirmasi manajer keuangan."
+          loading={forceMutation.isPending}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={(reason) => forceMutation.mutate(reason)}
+        />
+      )}
     </Modal>
   )
 }
@@ -720,7 +774,11 @@ function BillFormModal({
       }
     >
       <div className="space-y-4">
-        {error && <Alert tone="error">{error}</Alert>}
+        {error && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
 
         <div className="grid gap-3 md:grid-cols-2">
           <Field label="Pesanan Pembelian" required>
@@ -750,16 +808,16 @@ function BillFormModal({
         </div>
 
         {selected && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Info label="Pemasok" value={selected.vendor_name} />
-            <Info label="PT Pembayar" value={selected.company_name} />
-            <Info label="Cabang" value={selected.outlet_name} />
-            <Info label="GRN Terposting" value={`${selected.goods_receipt_count} dokumen`} />
-            <Info label="Kuantitas Diterima" value={formatQty(selected.quantity_accepted)} />
-            <Info label="Nilai Barang Diterima" value={formatRupiah(toNumber(selected.received_value))} />
-            <Info label="Estimasi Pajak" value={formatRupiah(toNumber(selected.expected_tax))} />
-            <Info label="Total PO" value={formatRupiah(toNumber(selected.total_amount))} />
-          </div>
+          <MetaList>
+            <MetaItem label="Pemasok" value={selected.vendor_name} />
+            <MetaItem label="PT Pembayar" value={selected.company_name} />
+            <MetaItem label="Cabang" value={selected.outlet_name} />
+            <MetaItem label="GRN Terposting" value={`${selected.goods_receipt_count} dokumen`} />
+            <MetaItem label="Kuantitas Diterima" value={formatQty(selected.quantity_accepted)} />
+            <MetaItem label="Nilai Barang Diterima" value={formatRupiah(toNumber(selected.received_value))} />
+            <MetaItem label="Estimasi Pajak" value={formatRupiah(toNumber(selected.expected_tax))} />
+            <MetaItem label="Total PO" value={formatRupiah(toNumber(selected.total_amount))} />
+          </MetaList>
         )}
 
         <div className="grid gap-3 md:grid-cols-3">
@@ -774,14 +832,15 @@ function BillFormModal({
           </Field>
         </div>
 
-        <div className="flex items-center justify-between rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3">
+        <div className="flex items-center justify-between border-t border-[var(--border-card)] pt-3">
           <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Total Faktur</span>
           <span className="text-lg font-bold text-[var(--text-primary)]">{formatRupiah(Number(total))}</span>
         </div>
 
-        <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3 text-[11px] text-[var(--text-secondary)]">
-          Varian harga dihitung dari subtotal faktur dikurangi nilai barang yang lolos QC. Kuantitas dibandingkan dengan seluruh kuantitas pesanan dan penerimaan yang telah diposting.
-        </div>
+        <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+          Varian harga dihitung dari subtotal faktur dikurangi nilai barang yang lolos QC. Kuantitas dibandingkan dengan seluruh kuantitas pesanan dan
+          penerimaan yang telah diposting.
+        </p>
       </div>
     </Modal>
   )

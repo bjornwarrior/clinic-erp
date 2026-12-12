@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
 )
+
+// currentDate is overridable in tests so anti-backdate validation stays deterministic.
+var currentDate = time.Now
 
 var validPurposes = map[string]bool{
 	"STOCK_REPLENISHMENT": true, "OUTLET_REQUISITION": true, "PROJECT": true, "MAINTENANCE": true, "OTHER": true,
@@ -64,6 +68,20 @@ func (s *Service) validatePurchaseRequest(input *domain.PurchaseRequestInput) er
 	}
 	if input.ExpectedDeliveryDate != nil && strings.TrimSpace(*input.ExpectedDeliveryDate) == "" {
 		input.ExpectedDeliveryDate = nil
+	}
+	if input.ExpectedDeliveryDate != nil {
+		raw := strings.TrimSpace(*input.ExpectedDeliveryDate)
+		expected, err := time.Parse("2006-01-02", raw)
+		if err != nil {
+			return fmt.Errorf("%w: format tanggal perlu tiba harus YYYY-MM-DD", ErrInvalidInput)
+		}
+		now := currentDate()
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		if expected.Before(today) {
+			return fmt.Errorf("%w: tanggal perlu tiba tidak boleh lebih awal dari hari ini", ErrInvalidInput)
+		}
+		normalized := expected.Format("2006-01-02")
+		input.ExpectedDeliveryDate = &normalized
 	}
 	return nil
 }

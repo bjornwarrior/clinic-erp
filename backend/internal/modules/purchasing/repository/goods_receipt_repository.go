@@ -318,12 +318,22 @@ func (r *Repository) SetGoodsReceiptPosted(ctx context.Context, exec DBTX, id st
 	return nil
 }
 
+func (r *Repository) SetGoodsReceiptCancelled(ctx context.Context, exec DBTX, id string) error {
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.goods_receipts
+		SET status = 'CANCELLED', updated_at = NOW() WHERE id = $1 AND status = 'DRAFT'`, id)
+	if err != nil {
+		return fmt.Errorf("pembatalan penerimaan: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
+	}
+	return nil
+}
+
 func (r *Repository) SetGoodsReceiptItemBatch(ctx context.Context, exec DBTX, id, batchID string) error {
 	_, err := exec.Exec(ctx, `UPDATE purchasing.goods_receipt_items SET batch_id = $2::uuid WHERE id = $1`, id, batchID)
 	return err
 }
-
-// --- Inventory integration ---------------------------------------------------
 
 func (r *Repository) UpsertInventoryBatch(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int,
 	batchNumber string, supplierID *int, expiryDate *string, initialQuantity decimal.Decimal) (string, error) {
