@@ -41,6 +41,12 @@ export function formatDateTimeID(value: string | null | undefined): string {
   }).format(date)
 }
 
+/** Waktu audit operasional dengan penanda zona waktu WIB. */
+export function formatDateTimeWIB(value: string | null | undefined): string {
+  const formatted = formatDateTimeID(value)
+  return formatted === '-' ? '-' : `${formatted} WIB`
+}
+
 // --- Kamus status & aksi ----------------------------------------------------
 
 const REQUEST_STATUS: Record<string, { label: string; tone: BadgeTone }> = {

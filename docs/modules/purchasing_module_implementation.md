@@ -641,3 +641,61 @@ sequenceDiagram
 - `TestBulkTriageCombinedPurchaseRequestRollback` — dua IR → satu PR, lalu penolakan dan pembatalan mengembalikan status IR ke `APPROVED`.
 - `TestBulkTriageTransfersGroupedPerOutletAndRollback` — dua cabang → dua transfer, penolakan/pembatalan hanya memengaruhi IR terkait.
 - Gate: `go build ./...`, `go vet ./...`, `go test ./internal/modules/...`, dan `npm run -s build` lulus.
+
+## 11. Pemulihan Daftar PR Disetujui & Audit Trail PO (Desember 2026)
+
+### 11.1 Akar Masalah HTTP 500 `GET /purchasing/requests/approved`
+Query pemilih konversi PR→PO memilih kolom nomor Item Request sumber
+(`ARRAY(...)`) tetapi `rows.Scan` tidak menyediakan tujuan untuk kolom tersebut.
+pgx menolak hasil dengan *number of field descriptions must equal number of
+destinations*, sehingga endpoint mengembalikan **500** untuk semua PR — baik
+manual maupun hasil triage. Perbaikan:
+
+1. `purchaseRequestItems` tetap memakai `LEFT JOIN master.products` /
+   `master.ingredients` sehingga baris `PRODUCT` maupun `INGREDIENT` aman
+   dipindai (`*int` untuk FK opsional).
+2. `ApprovedPurchaseRequests` memindai `row.SourceItemRequestNumbers` dan hanya
+   mengembalikan PR `APPROVED`/`PARTIALLY_ORDERED` yang masih memiliki baris
+   dengan `quantity_ordered < quantity_requested`.
+3. Nomor IR sumber diambil dari dua jalur: tautan M:N
+   `inventory.item_request_purchase_request_links` (status `ACTIVE`/`FULFILLED`)
+   dan kolom langsung `purchase_requests.item_request_id`.
+
+```mermaid
+sequenceDiagram
+    participant UI as Modal Konversi PR
+    participant API as GET /purchasing/requests/approved
+    participant DB as PostgreSQL
+    UI->>API: outlet scope
+    API->>DB: SELECT header + items + ARRAY(nomor IR)
+    DB-->>API: rows (kolom nullable aman)
+    API-->>UI: 200 items[] + source_item_request_numbers
+```
+
+### 11.2 Audit Trail & Metadata Daftar PO
+`GET /purchasing/orders` (daftar, detail, dan opsi penerimaan) kini mengembalikan:
+
+| Kelompok | Field |
+| --- | --- |
+| Pembuatan | `created_at`, `created_by_name`, `item_count`, `purchase_request_numbers`, `item_request_numbers` |
+| Pengajuan | `submitted_at`, `submitted_by_name` (fallback audit `SUBMITTED`/`SUBMIT` bila header belum menyimpan) |
+| Persetujuan | `approved_at`, `approved_by_name` |
+| Pembatalan | `cancelled_at`, `rejected_reason` |
+| Finansial | `payment_terms`, `order_discount_amount`, `order_discount_percentage`, `early_payment_discount_percentage` |
+
+Whitelist `sort_by` ditambah `submitted_at`, `approved_at`, `cancelled_at`,
+`created_by_name`, dan `approved_by_name`. Kolom tanggal memakai `NULLS LAST`
+melalui `sortedClause`. Tabel `/purchasing/orders` menampilkan kolom **Nomor PO
+& Sumber**, **Pemasok & PT Pembeli**, **Cabang Tujuan**, **Ringkasan Nilai**,
+**Dibuat**, **Diajukan**, **Disetujui**, serta aksi kontekstual — seluruh label
+Bahasa Indonesia tanpa underscore, UUID, atau JSON mentah.
+
+### 11.3 Hasil Pengujian
+- `TestApprovedPurchaseRequestsReadsManualAndTriageRows` — PR manual + tautan IR
+  triage mengembalikan 200, `items[]` lengkap, dan nomor IR sumber.
+- `TestPurchaseOrderListExposesAuditTrail` — `created_by_name`, `submitted_at`,
+  `submitted_by_name`, `approved_at`, `approved_by_name`, `item_count`, dan
+  `purchase_request_numbers` terisi; sorting `created_at`/`submitted_at`/`approved_at` lulus.
+- `TestPurchaseOrderSortChronologyIsDescending` — memastikan `NULLS LAST` + urutan menurun.
+- Playwright `purchasing-module.spec.ts` **7/7 PASS**, termasuk modal konversi PR
+  tanpa 500, kolom **Dibuat**/**Diajukan**/**Disetujui**, dan siklus sorting.

@@ -489,7 +489,11 @@ func (r *Repository) RefreshPurchaseRequestOrderStatus(ctx context.Context, exec
 // ApprovedPurchaseRequests exposes approved/partially ordered PRs for the PO
 // conversion picker.
 func (r *Repository) ApprovedPurchaseRequests(ctx context.Context, outletScope *int) ([]domain.PurchaseRequestRow, error) {
-	where := "WHERE pr.status IN ('APPROVED', 'PARTIALLY_ORDERED')"
+	where := `WHERE pr.status IN ('APPROVED', 'PARTIALLY_ORDERED')
+		AND EXISTS (
+			SELECT 1 FROM purchasing.purchase_request_items pri
+			WHERE pri.purchase_request_id = pr.id AND pri.quantity_ordered < pri.quantity_requested
+		)`
 	args := []any{}
 	if outletScope != nil {
 		where += " AND pr.destination_outlet_id = $1"
@@ -527,7 +531,7 @@ func (r *Repository) ApprovedPurchaseRequests(ctx context.Context, outletScope *
 			&row.BuyerCompanyID, &row.CompanyName, &row.Purpose, &row.Urgency, &row.Priority,
 			&expected, &row.Notes, &row.Status, &l1ID, &l1Name, &row.ApprovalLevel1At,
 			&l2ID, &l2Name, &row.ApprovalLevel2At, &row.RejectionReason, &row.ItemCount,
-			&totalReq, &totalOrd, &row.CreatedAt, &row.UpdatedAt); err != nil {
+			&totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if expected != "" {

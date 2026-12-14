@@ -35,7 +35,7 @@ import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
 import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
 import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
-import { formatDateID, formatQty, orderStatusLabel, orderStatusTone, todayISO, toNumber } from './format'
+import { formatDateID, formatDateTimeWIB, formatQty, orderStatusLabel, orderStatusTone, todayISO, toNumber } from './format'
 import type {
   PurchaseOrderFilter,
   PurchaseOrderItemPayload,
@@ -162,6 +162,7 @@ function lineFromRequestItem(item: PurchaseRequestItem): OrderLine {
     taxRate: '0',
   }
 }
+
 
 export function PurchaseOrdersPage() {
   return (
@@ -425,92 +426,148 @@ function PurchaseOrdersContent() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1280px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <SortableHeader column="purchase_order_number" label="Nomor PO" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
-                  <SortableHeader column="vendor_name" label="Pemasok" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="vendor_name" label="Pemasok & PT Pembeli" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="outlet_name" label="Cabang Tujuan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
-                  <SortableHeader column="expected_delivery_date" label="Perlu Tiba" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
-                  <SortableHeader column="total_amount" label="Nilai" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="total_amount" label="Ringkasan Nilai" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="created_at" label="Dibuat" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="submitted_at" label="Diajukan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="approved_at" label="Disetujui" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="status" label="Status" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
-                  <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
-                    <td className="px-3 py-3">
-                      <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.purchase_order_number}</p>
-                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                        {(row.purchase_request_numbers ?? []).join(', ') || 'Pesanan langsung'}
-                      </p>
-                    </td>
-                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.vendor_name}</td>
-                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.outlet_name}</td>
-                    <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateID(row.expected_delivery_date)}</td>
-                    <td className="px-3 py-3 text-right text-xs font-semibold text-[var(--text-primary)]">
-                      {formatRupiah(toNumber(row.total_amount), row.currency_code)}
-                      <span className="mt-0.5 block text-[10px] font-normal text-[var(--text-secondary)]">
-                        Diterima {formatQty(row.total_quantity_received)} / {formatQty(row.total_quantity_ordered)}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3">
-                      <Badge tone={orderStatusTone(row.status)}>{orderStatusLabel(row.status)}</Badge>
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        <Button variant="secondary" onClick={() => setDetail(row)}>
-                          Detail
-                        </Button>
-                        {row.status === 'DRAFT' && (
-                          <PermissionGuard permission="purchasing:order:create">
-                            <Button
-                              variant="primary"
-                              disabled={actionMutation.isPending}
-                              onClick={() => setConfirm({ action: 'submit', row })}
-                            >
-                              <Send className="h-3.5 w-3.5" />
-                              Ajukan
-                            </Button>
-                          </PermissionGuard>
+                {rows.map((row) => {
+                  const prNumbers = row.purchase_request_numbers ?? []
+                  const irNumbers = row.item_request_numbers ?? []
+                  const totalDiscount = toNumber(row.order_discount_amount) + toNumber(row.discount_amount)
+                  const sourceLabel =
+                    prNumbers.length === 0
+                      ? 'PO Langsung'
+                      : `Dari ${prNumbers[0]}${prNumbers.length > 1 ? ` +${prNumbers.length - 1} PR` : ''}`
+                  return (
+                    <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
+                      <td className="px-3 py-3 align-top">
+                        <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.purchase_order_number}</p>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{sourceLabel}</p>
+                        {irNumbers.length > 0 && (
+                          <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                            Barang: {irNumbers[0]}
+                            {irNumbers.length > 1 ? ` +${irNumbers.length - 1}` : ''}
+                          </p>
                         )}
-                        {row.status === 'SUBMITTED' && (
-                          <PermissionGuard permission="purchasing:order:approve">
-                            <Button
-                              variant="primary"
-                              disabled={actionMutation.isPending}
-                              onClick={() => setConfirm({ action: 'approve', row })}
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Setujui
-                            </Button>
-                          </PermissionGuard>
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{row.vendor_name}</p>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{row.company_name}</p>
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <p className="text-xs text-[var(--text-secondary)]">{row.outlet_name}</p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                          Perlu tiba {formatDateID(row.expected_delivery_date)}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3 text-right align-top">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">
+                          {formatRupiah(toNumber(row.total_amount), row.currency_code)}
+                        </p>
+                        <p className="mt-0.5 text-[10px] font-normal text-[var(--text-secondary)]">{row.item_count} item</p>
+                        {totalDiscount > 0 && (
+                          <p className="mt-0.5 text-[10px] font-normal text-[var(--text-secondary)]">
+                            Diskon {formatRupiah(totalDiscount, row.currency_code)}
+                          </p>
                         )}
-                        {(row.status === 'DRAFT' || row.status === 'SUBMITTED') && (
-                          <PermissionGuard permission="purchasing:order:approve">
-                            <Button variant="danger" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
-                              <XCircle className="h-3.5 w-3.5" />
-                              Batalkan
-                            </Button>
-                          </PermissionGuard>
+                        {row.payment_terms && (
+                          <p className="mt-0.5 max-w-[190px] truncate text-[10px] font-normal text-[var(--text-secondary)]" title={row.payment_terms}>
+                            {row.payment_terms}
+                          </p>
                         )}
-                        {row.status === 'RECEIVED' && (
-                          <PermissionGuard permission="purchasing:order:approve">
-                            <Button
-                              variant="secondary"
-                              disabled={actionMutation.isPending}
-                              onClick={() => setConfirm({ action: 'close', row })}
-                            >
-                              <ClipboardCheck className="h-3.5 w-3.5" />
-                              Tutup
-                            </Button>
-                          </PermissionGuard>
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <p className="text-[11px] text-[var(--text-primary)]">{formatDateTimeWIB(row.created_at)}</p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">{row.created_by_name ?? '-'}</p>
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <p className={`text-[11px] ${row.submitted_at ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+                          {row.submitted_at ? formatDateTimeWIB(row.submitted_at) : 'Belum diajukan'}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">{row.submitted_by_name ?? '-'}</p>
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <p className={`text-[11px] ${row.approved_at ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+                          {row.approved_at ? formatDateTimeWIB(row.approved_at) : 'Belum disetujui'}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">{row.approved_by_name ?? '-'}</p>
+                        {row.cancelled_at && (
+                          <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
+                            Dibatalkan {formatDateTimeWIB(row.cancelled_at)}
+                          </p>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        {row.rejected_reason && (
+                          <p className="mt-1 text-[10px] text-[var(--text-secondary)]">Alasan: {row.rejected_reason}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <Badge tone={orderStatusTone(row.status)}>{orderStatusLabel(row.status)}</Badge>
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <Button variant="secondary" onClick={() => setDetail(row)}>
+                            Detail
+                          </Button>
+                          {row.status === 'DRAFT' && (
+                            <PermissionGuard permission="purchasing:order:create">
+                              <Button
+                                variant="primary"
+                                disabled={actionMutation.isPending}
+                                onClick={() => setConfirm({ action: 'submit', row })}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                Ajukan
+                              </Button>
+                            </PermissionGuard>
+                          )}
+                          {row.status === 'SUBMITTED' && (
+                            <PermissionGuard permission="purchasing:order:approve">
+                              <Button
+                                variant="primary"
+                                disabled={actionMutation.isPending}
+                                onClick={() => setConfirm({ action: 'approve', row })}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Setujui
+                              </Button>
+                            </PermissionGuard>
+                          )}
+                          {(row.status === 'DRAFT' || row.status === 'SUBMITTED') && (
+                            <PermissionGuard permission="purchasing:order:approve">
+                              <Button variant="danger" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
+                                <XCircle className="h-3.5 w-3.5" />
+                                Batalkan
+                              </Button>
+                            </PermissionGuard>
+                          )}
+                          {row.status === 'RECEIVED' && (
+                            <PermissionGuard permission="purchasing:order:approve">
+                              <Button
+                                variant="secondary"
+                                disabled={actionMutation.isPending}
+                                onClick={() => setConfirm({ action: 'close', row })}
+                              >
+                                <ClipboardCheck className="h-3.5 w-3.5" />
+                                Tutup
+                              </Button>
+                            </PermissionGuard>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

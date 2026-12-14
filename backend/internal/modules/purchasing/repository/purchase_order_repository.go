@@ -19,6 +19,11 @@ var purchaseOrderSortColumns = map[string]string{
 	"outlet_name":            "o.name",
 	"total_amount":           "po.total_amount",
 	"status":                 "po.status",
+	"approved_at":            "po.approved_at",
+	"submitted_at":           "(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT'))",
+	"cancelled_at":           "(SELECT MAX(al.created_at) FROM purchasing.purchasing_audit_logs al WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action = 'CANCELLED')",
+	"created_by_name":        "cu.full_name",
+	"approved_by_name":       "au.full_name",
 }
 
 const purchaseOrderBase = `
@@ -103,6 +108,35 @@ func (r *Repository) ListPurchaseOrders(ctx context.Context, f domain.PurchaseOr
 		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
 		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
 		po.approved_by_user_id::text, au.full_name, po.approved_at,
+		(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT')),
+		(SELECT COALESCE(al.actor_name, su.full_name) FROM purchasing.purchasing_audit_logs al
+			LEFT JOIN iam.users su ON su.id = al.actor_user_id
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT')
+			ORDER BY al.created_at ASC LIMIT 1),
+		(SELECT MAX(al.created_at) FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action = 'CANCELLED'),
+		(SELECT al.reason FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('REJECTED', 'CANCELLED')
+			ORDER BY al.created_at DESC LIMIT 1),
+		COALESCE((
+			SELECT ARRAY_AGG(DISTINCT irs.number) FROM (
+				SELECT ir.item_request_number AS number
+				FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+				JOIN inventory.item_request_purchase_request_links l ON l.purchase_request_id = pri.purchase_request_id
+				JOIN inventory.item_requests ir ON ir.id = l.item_request_id
+				WHERE poi.purchase_order_id = po.id
+				UNION
+				SELECT ir2.item_request_number
+				FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri2 ON pri2.id = poi.purchase_request_item_id
+				JOIN purchasing.purchase_requests pr2 ON pr2.id = pri2.purchase_request_id
+				JOIN inventory.item_requests ir2 ON ir2.id = pr2.item_request_id
+				WHERE poi.purchase_order_id = po.id
+			) irs
+		), ARRAY[]::varchar[]),
+		po.order_discount_amount::text, po.order_discount_percentage::text, po.early_payment_discount_percentage::text,
 		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
@@ -131,12 +165,15 @@ func scanPurchaseOrderHeader(rows rowScanner) (*domain.PurchaseOrderRow, error) 
 	var row domain.PurchaseOrderRow
 	var expected string
 	var rate, subtotal, discount, tax, total, qtyOrdered, qtyReceived string
-	var createdName, approvedID, approvedName *string
+	var createdName, approvedID, approvedName, submittedName *string
+	var orderDiscount, orderDiscountPct, earlyDiscountPct string
 	if err := rows.Scan(&row.ID, &row.PurchaseOrderNumber, &row.VendorID, &row.VendorName,
 		&row.BuyerCompanyID, &row.CompanyName, &row.DestinationOutletID, &row.OutletName,
 		&row.PurchaseRequestID, &row.PurchaseRequestNumbers, &row.CurrencyCode, &rate, &subtotal, &discount,
 		&tax, &total, &row.Status, &expected, &row.PaymentTerms, &row.Notes,
 		&row.CreatedByUserID, &createdName, &approvedID, &approvedName, &row.ApprovedAt,
+		&row.SubmittedAt, &submittedName, &row.CancelledAt, &row.RejectedReason, &row.ItemRequestNumbers,
+		&orderDiscount, &orderDiscountPct, &earlyDiscountPct,
 		&row.ItemCount, &qtyOrdered, &qtyReceived, &row.CreatedAt, &row.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -146,6 +183,10 @@ func scanPurchaseOrderHeader(rows rowScanner) (*domain.PurchaseOrderRow, error) 
 	row.CreatedByName = createdName
 	row.ApprovedByUserID = approvedID
 	row.ApprovedByName = approvedName
+	row.SubmittedByName = submittedName
+	row.OrderDiscountAmount = dec(orderDiscount)
+	row.OrderDiscountPercentage = dec(orderDiscountPct)
+	row.EarlyPaymentDiscountPercentage = dec(earlyDiscountPct)
 	row.ExchangeRate = dec(rate)
 	row.SubtotalAmount = dec(subtotal)
 	row.DiscountAmount = dec(discount)
@@ -168,6 +209,35 @@ func (r *Repository) GetPurchaseOrder(ctx context.Context, exec DBTX, id string)
 		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
 		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
 		po.approved_by_user_id::text, au.full_name, po.approved_at,
+		(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT')),
+		(SELECT COALESCE(al.actor_name, su.full_name) FROM purchasing.purchasing_audit_logs al
+			LEFT JOIN iam.users su ON su.id = al.actor_user_id
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT')
+			ORDER BY al.created_at ASC LIMIT 1),
+		(SELECT MAX(al.created_at) FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action = 'CANCELLED'),
+		(SELECT al.reason FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('REJECTED', 'CANCELLED')
+			ORDER BY al.created_at DESC LIMIT 1),
+		COALESCE((
+			SELECT ARRAY_AGG(DISTINCT irs.number) FROM (
+				SELECT ir.item_request_number AS number
+				FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+				JOIN inventory.item_request_purchase_request_links l ON l.purchase_request_id = pri.purchase_request_id
+				JOIN inventory.item_requests ir ON ir.id = l.item_request_id
+				WHERE poi.purchase_order_id = po.id
+				UNION
+				SELECT ir2.item_request_number
+				FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri2 ON pri2.id = poi.purchase_request_item_id
+				JOIN purchasing.purchase_requests pr2 ON pr2.id = pri2.purchase_request_id
+				JOIN inventory.item_requests ir2 ON ir2.id = pr2.item_request_id
+				WHERE poi.purchase_order_id = po.id
+			) irs
+		), ARRAY[]::varchar[]),
+		po.order_discount_amount::text, po.order_discount_percentage::text, po.early_payment_discount_percentage::text,
 		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
@@ -483,6 +553,35 @@ func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int)
 		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
 		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
 		po.approved_by_user_id::text, au.full_name, po.approved_at,
+		(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT')),
+		(SELECT COALESCE(al.actor_name, su.full_name) FROM purchasing.purchasing_audit_logs al
+			LEFT JOIN iam.users su ON su.id = al.actor_user_id
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('SUBMITTED', 'SUBMIT')
+			ORDER BY al.created_at ASC LIMIT 1),
+		(SELECT MAX(al.created_at) FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action = 'CANCELLED'),
+		(SELECT al.reason FROM purchasing.purchasing_audit_logs al
+			WHERE al.entity_type = 'PURCHASE_ORDER' AND al.entity_id = po.id AND al.action IN ('REJECTED', 'CANCELLED')
+			ORDER BY al.created_at DESC LIMIT 1),
+		COALESCE((
+			SELECT ARRAY_AGG(DISTINCT irs.number) FROM (
+				SELECT ir.item_request_number AS number
+				FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+				JOIN inventory.item_request_purchase_request_links l ON l.purchase_request_id = pri.purchase_request_id
+				JOIN inventory.item_requests ir ON ir.id = l.item_request_id
+				WHERE poi.purchase_order_id = po.id
+				UNION
+				SELECT ir2.item_request_number
+				FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri2 ON pri2.id = poi.purchase_request_item_id
+				JOIN purchasing.purchase_requests pr2 ON pr2.id = pri2.purchase_request_id
+				JOIN inventory.item_requests ir2 ON ir2.id = pr2.item_request_id
+				WHERE poi.purchase_order_id = po.id
+			) irs
+		), ARRAY[]::varchar[]),
+		po.order_discount_amount::text, po.order_discount_percentage::text, po.early_payment_discount_percentage::text,
 		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),

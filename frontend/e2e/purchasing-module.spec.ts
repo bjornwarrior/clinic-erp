@@ -263,6 +263,16 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     purchaseRequestNumber = request.purchase_request_number
     purchaseRequestItemId = request.items[0].id
 
+    // Modal konversi wajib memuat daftar PR disetujui tanpa error 500.
+    await page.goto('/purchasing/orders')
+    await expect(page.getByRole('heading', { name: 'Pesanan Pembelian' })).toBeVisible()
+    await page.getByRole('button', { name: 'Buat Pesanan' }).first().click()
+    const conversionDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
+    await expect(conversionDialog).toBeVisible()
+    await expect(conversionDialog.getByText(purchaseRequestNumber, { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(conversionDialog.getByText(/Gagal memuat|Internal Server Error/)).toHaveCount(0)
+    await conversionDialog.getByRole('button', { name: 'Batal', exact: true }).click()
+
     const order = await api<IdResponse>(page.request, 'POST', '/purchasing/orders', {
       vendor_id: VENDOR_ID,
       buyer_company_id: COMPANY_ID,
@@ -305,6 +315,30 @@ test.describe.serial('Modul Pengadaan MVP-3 — Nota Debit & Jejak Audit', () =>
     const row = page.getByRole('row', { name: new RegExp(purchaseOrderNumber) })
     await expect(row).toBeVisible()
     await expect(row.getByText('Disetujui')).toBeVisible()
+    await expect(row.getByText(`Dari ${purchaseRequestNumber}`)).toBeVisible()
+    await expect(row).toContainText('item')
+
+    // Kolom audit trail wajib terbaca: pembuat, waktu diajukan, dan penyetuju.
+    const createdHeader = page.getByRole('columnheader', { name: 'Dibuat' })
+    const submittedHeader = page.getByRole('columnheader', { name: 'Diajukan' })
+    const approvedHeader = page.getByRole('columnheader', { name: 'Disetujui' })
+    await expect(createdHeader).toBeVisible()
+    await expect(submittedHeader).toBeVisible()
+    await expect(approvedHeader).toBeVisible()
+    await expect(row).toContainText('Super Administrator')
+
+    // Sorting kronologi diajukan/disetujui berjalan server-side (ASC -> DESC).
+    await submittedHeader.getByRole('button', { name: 'Diajukan', exact: true }).click()
+    await expect(submittedHeader).toHaveAttribute('aria-sort', 'ascending')
+    await submittedHeader.getByRole('button', { name: 'Diajukan', exact: true }).click()
+    await expect(submittedHeader).toHaveAttribute('aria-sort', 'descending')
+    await approvedHeader.getByRole('button', { name: 'Disetujui', exact: true }).click()
+    await expect(approvedHeader).toHaveAttribute('aria-sort', 'ascending')
+    await expect(page.getByRole('row', { name: new RegExp(purchaseOrderNumber) })).toBeVisible()
+
+    // Tidak boleh ada label mentah ber-underscore pada tabel.
+    const tableText = await page.locator('table').first().innerText()
+    expect(tableText).not.toContain('_')
     expect(errors).toEqual([])
   })
 

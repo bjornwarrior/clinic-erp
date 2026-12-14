@@ -184,6 +184,14 @@ export interface PurchaseOrderRow {
   approved_by_user_id: string | null
   approved_by_name: string | null
   approved_at: string | null
+  submitted_at: string | null
+  submitted_by_name: string | null
+  cancelled_at: string | null
+  rejected_reason: string | null
+  item_request_numbers: string[] | null
+  order_discount_amount: DecimalValue
+  order_discount_percentage: DecimalValue
+  early_payment_discount_percentage: DecimalValue
   item_count: number
   total_quantity_ordered: DecimalValue
   total_quantity_received: DecimalValue
