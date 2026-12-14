@@ -268,7 +268,7 @@ test('Audit Log: badge aksi berwarna, komparasi Sebelum → Sesudah, tanpa under
     const card = page.locator(`[data-testid="attendance-audit-card"][data-action="${item.action}"]`).first()
     await expect(card, `kartu audit ${item.action} tidak tampil`).toBeVisible({ timeout: 20_000 })
     await expect(card).toHaveClass(item.accent)
-    await expect(card.getByText(item.label).first()).toHaveClass(item.badge)
+    await expect(card.getByText(item.label, { exact: true }).first().locator('..')).toHaveClass(item.badge)
 
     if (item.action === 'SHIFT_CHANGED') {
       // Contrasting Sebelum → Sesudah panel, highlighted reason, human entity pill.
