@@ -147,6 +147,13 @@ test('Log Presensi: modal Lihat Bukti Foto menampilkan gambar yang valid', async
   await page.goto('/attendance/logs')
   await expect(page.getByRole('heading', { name: 'Log Presensi', level: 1 })).toBeVisible()
 
+  // Rentang tanggal mengikuti hari operasional Asia/Jakarta tempat fixture dibuat.
+  const logDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date())
+  const dateInputs = page.locator('input[type="date"]')
+  await dateInputs.first().fill(logDate)
+  await dateInputs.nth(1).fill(logDate)
+  await page.getByTestId('attendance-apply-filter').click()
+
   const photoButton = page.locator('table').getByRole('button', { name: /Lihat Foto/ }).first()
   await expect(photoButton).toBeVisible()
   await photoButton.click()

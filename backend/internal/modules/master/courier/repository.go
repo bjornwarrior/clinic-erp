@@ -19,8 +19,11 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t."code", t."name", t."courier_type", t."is_active", t."created_at", t."updated_at"`
-	fromClauseSQL    = `"master"."couriers" t`
+	selectColumnsSQL = `t."id", t."code", t."name", t."courier_type",
+		t."contact_person_name", t."phone_number", t."email_address",
+		t."driver_name", t."driver_phone", t."vehicle_plate_number", t."vehicle_type",
+		t."outlet_id", o."name", t."is_active", t."created_at", t."updated_at"`
+	fromClauseSQL = `"master"."couriers" t LEFT JOIN "master"."outlets" o ON o."id" = t."outlet_id"`
 )
 
 type Repository struct {
@@ -33,8 +36,11 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateCourierRequest) (*Courier, error) {
 	query := `
-		INSERT INTO master.couriers ("code", "name", "courier_type", "is_active")
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO master.couriers ("code", "name", "courier_type",
+			"contact_person_name", "phone_number", "email_address",
+			"driver_name", "driver_phone", "vehicle_plate_number", "vehicle_type",
+			"outlet_id", "is_active")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id`
 
 	var id int
@@ -42,6 +48,14 @@ func (r *Repository) Create(ctx context.Context, req CreateCourierRequest) (*Cou
 		req.Code,
 		req.Name,
 		req.CourierType,
+		req.ContactPersonName,
+		req.PhoneNumber,
+		req.EmailAddress,
+		req.DriverName,
+		req.DriverPhone,
+		req.VehiclePlateNumber,
+		req.VehicleType,
+		req.OutletID,
 		req.IsActive,
 	).Scan(&id)
 	if err != nil {
@@ -62,6 +76,15 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*Courier, error) {
 		&item.Code,
 		&item.Name,
 		&item.CourierType,
+		&item.ContactPersonName,
+		&item.PhoneNumber,
+		&item.EmailAddress,
+		&item.DriverName,
+		&item.DriverPhone,
+		&item.VehiclePlateNumber,
+		&item.VehicleType,
+		&item.OutletID,
+		&item.OutletName,
 		&item.IsActive,
 		&item.CreatedAt,
 		&item.UpdatedAt,
@@ -86,6 +109,8 @@ func (r *Repository) List(ctx context.Context, filter ListCourierFilter) ([]Cour
 			`t."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`t."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`t."courier_type" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`COALESCE(t."driver_name", '') ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`COALESCE(t."vehicle_plate_number", '') ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 		}
 		conditions = append(conditions, "("+strings.Join(searchParts, " OR ")+")")
 		args = append(args, escaped)
@@ -94,6 +119,16 @@ func (r *Repository) List(ctx context.Context, filter ListCourierFilter) ([]Cour
 	if filter.IsActive != nil {
 		conditions = append(conditions, `t.is_active = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.IsActive)
+		argIdx++
+	}
+	if strings.TrimSpace(filter.CourierType) != "" {
+		conditions = append(conditions, `t.courier_type = $`+strconv.Itoa(argIdx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.CourierType)))
+		argIdx++
+	}
+	if filter.OutletID != nil {
+		conditions = append(conditions, `t.outlet_id = $`+strconv.Itoa(argIdx))
+		args = append(args, *filter.OutletID)
 		argIdx++
 	}
 
@@ -106,13 +141,16 @@ func (r *Repository) List(ctx context.Context, filter ListCourierFilter) ([]Cour
 	}
 
 	allowedSort := map[string]string{
-		"id":           `t."id"`,
-		"code":         `t."code"`,
-		"name":         `t."name"`,
-		"courier_type": `t."courier_type"`,
-		"is_active":    `t."is_active"`,
-		"created_at":   `t."created_at"`,
-		"updated_at":   `t."updated_at"`,
+		"id":                   `t."id"`,
+		"code":                 `t."code"`,
+		"name":                 `t."name"`,
+		"courier_type":         `t."courier_type"`,
+		"driver_name":          `t."driver_name"`,
+		"vehicle_plate_number": `t."vehicle_plate_number"`,
+		"outlet_name":          `o."name"`,
+		"is_active":            `t."is_active"`,
+		"created_at":           `t."created_at"`,
+		"updated_at":           `t."updated_at"`,
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
 
@@ -137,6 +175,15 @@ func (r *Repository) List(ctx context.Context, filter ListCourierFilter) ([]Cour
 			&item.Code,
 			&item.Name,
 			&item.CourierType,
+			&item.ContactPersonName,
+			&item.PhoneNumber,
+			&item.EmailAddress,
+			&item.DriverName,
+			&item.DriverPhone,
+			&item.VehiclePlateNumber,
+			&item.VehicleType,
+			&item.OutletID,
+			&item.OutletName,
 			&item.IsActive,
 			&item.CreatedAt,
 			&item.UpdatedAt,
@@ -152,13 +199,24 @@ func (r *Repository) List(ctx context.Context, filter ListCourierFilter) ([]Cour
 func (r *Repository) Update(ctx context.Context, id int, req UpdateCourierRequest) (*Courier, error) {
 	query := `
 		UPDATE master.couriers
-		SET "code" = $1, "name" = $2, "courier_type" = $3, "is_active" = $4, updated_at = NOW()
-		WHERE id = $5`
+		SET "code" = $1, "name" = $2, "courier_type" = $3,
+			"contact_person_name" = $4, "phone_number" = $5, "email_address" = $6,
+			"driver_name" = $7, "driver_phone" = $8, "vehicle_plate_number" = $9, "vehicle_type" = $10,
+			"outlet_id" = $11, "is_active" = $12, updated_at = NOW()
+		WHERE id = $13`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.Code,
 		req.Name,
 		req.CourierType,
+		req.ContactPersonName,
+		req.PhoneNumber,
+		req.EmailAddress,
+		req.DriverName,
+		req.DriverPhone,
+		req.VehiclePlateNumber,
+		req.VehicleType,
+		req.OutletID,
 		req.IsActive,
 		id,
 	)

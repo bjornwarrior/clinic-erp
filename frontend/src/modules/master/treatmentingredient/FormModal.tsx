@@ -74,8 +74,28 @@ function useIngredientOptions() {
   })
 }
 
+function useProductOptions() {
+  return useQuery({
+    queryKey: ['reference-options', '/master/products'],
+    queryFn: async () => {
+      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/products', { params: { limit: 100 } })
+      const payload = res.data.data
+      if (Array.isArray(payload)) return payload
+      return payload?.items ?? []
+    },
+    staleTime: 60_000,
+  })
+}
+
 function formatIngredientOption(option: ReferenceOption): string {
   const code = option.code
+  const label = option.name
+  const parts = [code ? '[' + String(code) + ']' : '', label ? String(label) : ''].filter(Boolean)
+  return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
+}
+
+function formatProductOption(option: ReferenceOption): string {
+  const code = option.code ?? option.sku
   const label = option.name
   const parts = [code ? '[' + String(code) + ']' : '', label ? String(label) : ''].filter(Boolean)
   return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
@@ -105,7 +125,9 @@ function formatUnitOption(option: ReferenceOption): string {
 function emptyForm(): CreateTreatmentIngredientPayload {
   return {
     treatment_id: 0,
+    item_type: 'INGREDIENT',
     ingredient_id: 0,
+    product_id: null,
     unit_id: 0,
     standard_quantity: 0,
     is_mandatory: true,
@@ -119,7 +141,9 @@ function emptyForm(): CreateTreatmentIngredientPayload {
 function toForm(item: TreatmentIngredient): CreateTreatmentIngredientPayload {
   return {
     treatment_id: item.treatment_id ?? 0,
+    item_type: item.item_type ?? 'INGREDIENT',
     ingredient_id: item.ingredient_id ?? 0,
+    product_id: item.product_id ?? null,
     unit_id: item.unit_id ?? 0,
     standard_quantity: item.standard_quantity,
     is_mandatory: item.is_mandatory,
@@ -148,6 +172,7 @@ export function TreatmentIngredientFormModal({ item, onClose, onSaved }: Treatme
   const [error, setError] = useState<string | null>(null)
   const TreatmentOptions = useTreatmentOptions()
   const IngredientOptions = useIngredientOptions()
+  const ProductOptions = useProductOptions()
   const UnitOptions = useUnitOptions()
 
   const saveMutation = useMutation({
@@ -211,28 +236,79 @@ export function TreatmentIngredientFormModal({ item, onClose, onSaved }: Treatme
             </select>
           </div>
           <div>
-            <label htmlFor="field-ingredient_id" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Ingredient <span className="text-rose-500">*</span>
+            <label htmlFor="field-item_type" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              Jenis Item <span className="text-rose-500">*</span>
             </label>
             <select
-              id="field-ingredient_id"
-              value={form.ingredient_id === null || form.ingredient_id === undefined || form.ingredient_id === 0 ? '' : String(form.ingredient_id) }
+              id="field-item_type"
+              value={form.item_type}
               required={true}
               onChange={(e) => {
-                const raw = e.target.value
+                const value = e.target.value as 'INGREDIENT' | 'PRODUCT'
                 setForm((prev) => ({
                   ...prev,
-                  ingredient_id: raw === '' ? 0 : Number(raw),
+                  item_type: value,
+                  ingredient_id: value === 'INGREDIENT' ? prev.ingredient_id : 0,
+                  product_id: value === 'PRODUCT' ? prev.product_id : null,
                 }))
               }}
               className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
             >
-              <option value="">Pilih Ingredient...</option>
-              {IngredientOptions.data?.map((option) => (
-                <option key={option.id} value={option.id}>{formatIngredientOption(option)}</option>
-              ))}
+              <option value="INGREDIENT">Bahan Baku (Ingredient)</option>
+              <option value="PRODUCT">Produk (Product)</option>
             </select>
           </div>
+          {form.item_type === 'PRODUCT' ? (
+            <div>
+              <label htmlFor="field-product_id" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Product <span className="text-rose-500">*</span>
+              </label>
+              <select
+                id="field-product_id"
+                value={form.product_id ?? ''}
+                required={true}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setForm((prev) => ({
+                    ...prev,
+                    product_id: raw === '' ? null : Number(raw),
+                    ingredient_id: 0,
+                  }))
+                }}
+                className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+              >
+                <option value="">Pilih Product...</option>
+                {ProductOptions.data?.map((option) => (
+                  <option key={option.id} value={option.id}>{formatProductOption(option)}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="field-ingredient_id" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Ingredient <span className="text-rose-500">*</span>
+              </label>
+              <select
+                id="field-ingredient_id"
+                value={form.ingredient_id === null || form.ingredient_id === undefined || form.ingredient_id === 0 ? '' : String(form.ingredient_id) }
+                required={true}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setForm((prev) => ({
+                    ...prev,
+                    ingredient_id: raw === '' ? 0 : Number(raw),
+                    product_id: null,
+                  }))
+                }}
+                className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+              >
+                <option value="">Pilih Ingredient...</option>
+                {IngredientOptions.data?.map((option) => (
+                  <option key={option.id} value={option.id}>{formatIngredientOption(option)}</option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label htmlFor="field-unit_id" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               Unit <span className="text-rose-500">*</span>

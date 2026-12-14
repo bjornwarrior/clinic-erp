@@ -6,36 +6,63 @@ import (
 )
 
 type Courier struct {
-	ID          int       `json:"id"`
-	Code        string    `json:"code"`
-	Name        string    `json:"name"`
-	CourierType string    `json:"courier_type"`
-	IsActive    bool      `json:"is_active"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                 int       `json:"id"`
+	Code               string    `json:"code"`
+	Name               string    `json:"name"`
+	CourierType        string    `json:"courier_type"`
+	ContactPersonName  *string   `json:"contact_person_name"`
+	PhoneNumber        *string   `json:"phone_number"`
+	EmailAddress       *string   `json:"email_address"`
+	DriverName         *string   `json:"driver_name"`
+	DriverPhone        *string   `json:"driver_phone"`
+	VehiclePlateNumber *string   `json:"vehicle_plate_number"`
+	VehicleType        *string   `json:"vehicle_type"`
+	OutletID           *int      `json:"outlet_id"`
+	OutletName         *string   `json:"outlet_name"`
+	IsActive           bool      `json:"is_active"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type CreateCourierRequest struct {
-	Code        string `json:"code" validate:"required,max=30"`
-	Name        string `json:"name" validate:"required,max=150"`
-	CourierType string `json:"courier_type" validate:"omitempty,max=20"`
-	IsActive    bool   `json:"is_active" validate:"omitempty"`
+	Code               string  `json:"code" validate:"required,max=30"`
+	Name               string  `json:"name" validate:"required,max=150"`
+	CourierType        string  `json:"courier_type" validate:"required,oneof=INTERNAL EXTERNAL"`
+	ContactPersonName  *string `json:"contact_person_name" validate:"omitempty,max=100"`
+	PhoneNumber        *string `json:"phone_number" validate:"omitempty,max=30"`
+	EmailAddress       *string `json:"email_address" validate:"omitempty,email,max=150"`
+	DriverName         *string `json:"driver_name" validate:"omitempty,max=100"`
+	DriverPhone        *string `json:"driver_phone" validate:"omitempty,max=30"`
+	VehiclePlateNumber *string `json:"vehicle_plate_number" validate:"omitempty,max=20"`
+	VehicleType        *string `json:"vehicle_type" validate:"omitempty,max=50"`
+	OutletID           *int    `json:"outlet_id"`
+	IsActive           bool    `json:"is_active" validate:"omitempty"`
 }
 
 type UpdateCourierRequest struct {
-	Code        string `json:"code" validate:"required,max=30"`
-	Name        string `json:"name" validate:"required,max=150"`
-	CourierType string `json:"courier_type" validate:"omitempty,max=20"`
-	IsActive    bool   `json:"is_active" validate:"omitempty"`
+	Code               string  `json:"code" validate:"required,max=30"`
+	Name               string  `json:"name" validate:"required,max=150"`
+	CourierType        string  `json:"courier_type" validate:"required,oneof=INTERNAL EXTERNAL"`
+	ContactPersonName  *string `json:"contact_person_name" validate:"omitempty,max=100"`
+	PhoneNumber        *string `json:"phone_number" validate:"omitempty,max=30"`
+	EmailAddress       *string `json:"email_address" validate:"omitempty,email,max=150"`
+	DriverName         *string `json:"driver_name" validate:"omitempty,max=100"`
+	DriverPhone        *string `json:"driver_phone" validate:"omitempty,max=30"`
+	VehiclePlateNumber *string `json:"vehicle_plate_number" validate:"omitempty,max=20"`
+	VehicleType        *string `json:"vehicle_type" validate:"omitempty,max=50"`
+	OutletID           *int    `json:"outlet_id"`
+	IsActive           bool    `json:"is_active" validate:"omitempty"`
 }
 
 type ListCourierFilter struct {
-	Search    string `query:"search"`
-	Page      int    `query:"page"`
-	Limit     int    `query:"limit"`
-	SortBy    string `query:"sort_by"`
-	SortOrder string `query:"sort_order"`
-	IsActive  *bool  `query:"is_active"`
+	Search      string `query:"search"`
+	Page        int    `query:"page"`
+	Limit       int    `query:"limit"`
+	SortBy      string `query:"sort_by"`
+	SortOrder   string `query:"sort_order"`
+	IsActive    *bool  `query:"is_active"`
+	CourierType string `query:"courier_type"`
+	OutletID    *int   `query:"outlet_id"`
 }
 
 type ListCourierResponse struct {

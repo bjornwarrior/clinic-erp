@@ -20,7 +20,7 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t."sku", t."barcode", t."name", t."description", t."product_type", t."category_id", t."brand_id", t."unit_id", t."is_tracked_serial", t."is_tracked_batch", t."is_recipe", t."requires_prescription", t."is_preorder", t."preorder_lead_time_days", t."min_stock_alert", t."is_active", t."created_at", t."updated_at", fk_category_id."code" AS "category_code", fk_category_id."name" AS "category_name", fk_brand_id."code" AS "brand_code", fk_brand_id."name" AS "brand_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name"`
+	selectColumnsSQL = `t."id", t.sku, t."barcode", t."name", t."description", t."product_type", t."category_id", t."brand_id", t."unit_id", t."is_tracked_serial", t."is_tracked_batch", t."is_recipe", t."is_sellable", t."recipe_version", t."requires_prescription", t."is_preorder", t."preorder_lead_time_days", t."min_stock_alert", t."is_active", t."created_at", t."updated_at", fk_category_id."code" AS "category_code", fk_category_id."name" AS "category_name", fk_brand_id."code" AS "brand_code", fk_brand_id."name" AS "brand_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name"`
 	fromClauseSQL    = `"master"."products" t
 LEFT JOIN "master"."catalog_categories" fk_category_id ON t."category_id" = fk_category_id.id
 LEFT JOIN "master"."brands" fk_brand_id ON t."brand_id" = fk_brand_id.id
@@ -37,8 +37,8 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateProductRequest) (*Product, error) {
 	query := `
-		INSERT INTO master.products ("sku", "barcode", "name", "description", "product_type", "category_id", "brand_id", "unit_id", "is_tracked_serial", "is_tracked_batch", "is_recipe", "requires_prescription", "is_preorder", "preorder_lead_time_days", "min_stock_alert", "is_active")
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		INSERT INTO master.products ("sku", "barcode", "name", "description", "product_type", "category_id", "brand_id", "unit_id", "is_tracked_serial", "is_tracked_batch", "is_recipe", "is_sellable", "requires_prescription", "is_preorder", "preorder_lead_time_days", "min_stock_alert", "is_active")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, true), $13, $14, $15, $16, $17)
 		RETURNING id`
 
 	var id int
@@ -54,6 +54,7 @@ func (r *Repository) Create(ctx context.Context, req CreateProductRequest) (*Pro
 		req.IsTrackedSerial,
 		req.IsTrackedBatch,
 		req.IsRecipe,
+		req.IsSellable,
 		req.RequiresPrescription,
 		req.IsPreorder,
 		req.PreorderLeadTimeDays,
@@ -86,6 +87,8 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*Product, error) {
 		&item.IsTrackedSerial,
 		&item.IsTrackedBatch,
 		&item.IsRecipe,
+		&item.IsSellable,
+		&item.RecipeVersion,
 		&item.RequiresPrescription,
 		&item.IsPreorder,
 		&item.PreorderLeadTimeDays,
@@ -163,6 +166,16 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 		args = append(args, *filter.IsRecipe)
 		argIdx++
 	}
+	if filter.IsSellable != nil {
+		conditions = append(conditions, `t.is_sellable = $`+strconv.Itoa(argIdx))
+		args = append(args, *filter.IsSellable)
+		argIdx++
+	}
+	if strings.TrimSpace(filter.ProductType) != "" {
+		conditions = append(conditions, `t.product_type = $`+strconv.Itoa(argIdx))
+		args = append(args, strings.TrimSpace(filter.ProductType))
+		argIdx++
+	}
 	if filter.RequiresPrescription != nil {
 		conditions = append(conditions, `t.requires_prescription = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.RequiresPrescription)
@@ -200,6 +213,8 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 		"is_tracked_serial":       `t."is_tracked_serial"`,
 		"is_tracked_batch":        `t."is_tracked_batch"`,
 		"is_recipe":               `t."is_recipe"`,
+		"is_sellable":             `t."is_sellable"`,
+		"recipe_version":          `t."recipe_version"`,
 		"requires_prescription":   `t."requires_prescription"`,
 		"is_preorder":             `t."is_preorder"`,
 		"preorder_lead_time_days": `t."preorder_lead_time_days"`,
@@ -245,6 +260,8 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 			&item.IsTrackedSerial,
 			&item.IsTrackedBatch,
 			&item.IsRecipe,
+			&item.IsSellable,
+			&item.RecipeVersion,
 			&item.RequiresPrescription,
 			&item.IsPreorder,
 			&item.PreorderLeadTimeDays,
@@ -270,8 +287,8 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 func (r *Repository) Update(ctx context.Context, id int, req UpdateProductRequest) (*Product, error) {
 	query := `
 		UPDATE master.products
-		SET "sku" = $1, "barcode" = $2, "name" = $3, "description" = $4, "product_type" = $5, "category_id" = $6, "brand_id" = $7, "unit_id" = $8, "is_tracked_serial" = $9, "is_tracked_batch" = $10, "is_recipe" = $11, "requires_prescription" = $12, "is_preorder" = $13, "preorder_lead_time_days" = $14, "min_stock_alert" = $15, "is_active" = $16, updated_at = NOW()
-		WHERE id = $17`
+		SET "sku" = $1, "barcode" = $2, "name" = $3, "description" = $4, "product_type" = $5, "category_id" = $6, "brand_id" = $7, "unit_id" = $8, "is_tracked_serial" = $9, "is_tracked_batch" = $10, "is_recipe" = $11, "is_sellable" = COALESCE($12, "is_sellable"), "requires_prescription" = $13, "is_preorder" = $14, "preorder_lead_time_days" = $15, "min_stock_alert" = $16, "is_active" = $17, updated_at = NOW()
+		WHERE id = $18`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.SKU,
@@ -285,6 +302,7 @@ func (r *Repository) Update(ctx context.Context, id int, req UpdateProductReques
 		req.IsTrackedSerial,
 		req.IsTrackedBatch,
 		req.IsRecipe,
+		req.IsSellable,
 		req.RequiresPrescription,
 		req.IsPreorder,
 		req.PreorderLeadTimeDays,

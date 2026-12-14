@@ -1,0 +1,122 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
+)
+
+var (
+	ErrNotFound     = repository.ErrNotFound
+	ErrDuplicate    = repository.ErrDuplicate
+	ErrInvalidState = repository.ErrInvalidState
+	ErrInvalidInput = repository.ErrInvalidInput
+)
+
+type Service struct {
+	repo *repository.Repository
+}
+
+func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+
+type PageResult[T any] struct {
+	Items   []T   `json:"items"`
+	Total   int64 `json:"total"`
+	Page    int   `json:"page"`
+	Limit   int   `json:"limit"`
+	Summary any   `json:"summary,omitempty"`
+}
+
+func normalizePage(page, limit int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 || limit > 200 {
+		limit = 20
+	}
+	return page, limit
+}
+
+func validateItemReference(itemType string, productID, ingredientID *int) error {
+	switch strings.ToUpper(strings.TrimSpace(itemType)) {
+	case "PRODUCT":
+		if productID == nil || *productID <= 0 || ingredientID != nil {
+			return fmt.Errorf("%w: referensi produk tidak valid", ErrInvalidInput)
+		}
+	case "INGREDIENT":
+		if ingredientID == nil || *ingredientID <= 0 || productID != nil {
+			return fmt.Errorf("%w: referensi bahan baku tidak valid", ErrInvalidInput)
+		}
+	default:
+		return fmt.Errorf("%w: jenis item harus Produk atau Bahan Baku", ErrInvalidInput)
+	}
+	return nil
+}
+
+func positive(value decimal.Decimal) bool { return value.GreaterThan(decimal.Zero) }
+
+func nonNegative(value decimal.Decimal) bool { return !value.LessThan(decimal.Zero) }
+
+func round4(value decimal.Decimal) decimal.Decimal { return value.Round(4) }
+
+func sameItemRef(aType string, aProduct, aIngredient *int, bType string, bProduct, bIngredient *int) bool {
+	if aType != bType {
+		return false
+	}
+	if aType == "PRODUCT" {
+		return aProduct != nil && bProduct != nil && *aProduct == *bProduct
+	}
+	return aIngredient != nil && bIngredient != nil && *aIngredient == *bIngredient
+}
+
+func auditIdentity(values map[string]any, documentNumber, batchNumber, itemName, itemCode string) map[string]any {
+	if values == nil {
+		values = make(map[string]any, 4)
+	}
+	if v := strings.TrimSpace(documentNumber); v != "" {
+		values["document_number"] = v
+	}
+	if v := strings.TrimSpace(batchNumber); v != "" {
+		values["batch_number"] = v
+	}
+	if v := strings.TrimSpace(itemName); v != "" {
+		values["item_name"] = v
+	}
+	if v := strings.TrimSpace(itemCode); v != "" {
+		values["item_code"] = v
+	}
+	return values
+}
+
+func (s *Service) Options(ctx context.Context, userID string) (*domain.Options, error) {
+	return s.repo.Options(ctx, userID)
+}
+
+func (s *Service) ListAuditLogs(ctx context.Context, f domain.AuditFilter, outletScope *int) (*PageResult[domain.AuditLogRow], error) {
+	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
+	items, total, summary, err := s.repo.ListAuditLogs(ctx, f, outletScope)
+	if err != nil {
+		return nil, err
+	}
+	return &PageResult[domain.AuditLogRow]{Items: items, Total: total, Page: f.Page, Limit: f.Limit, Summary: summary}, nil
+}
+
+func intersectScope(requested int, outletScope *int) int {
+	if outletScope != nil {
+		return *outletScope
+	}
+	return requested
+}
+
+func validateReason(reason *string, label string) (string, error) {
+	if reason == nil || strings.TrimSpace(*reason) == "" {
+		return "", fmt.Errorf("%w: %s wajib diisi", ErrInvalidInput, label)
+	}
+	return strings.TrimSpace(*reason), nil
+}
+
+func strPtr(value string) *string { return &value }

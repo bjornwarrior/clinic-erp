@@ -13,7 +13,9 @@ function cleanParams(params: ListTreatmentIngredientFilter): Record<string, stri
   if (params.sort_by) clean.sort_by = params.sort_by
   if (params.sort_order) clean.sort_order = params.sort_order
   if (params.treatment_id !== undefined && params.treatment_id !== '') clean.treatment_id = params.treatment_id
+  if (params.item_type?.trim()) clean.item_type = params.item_type.trim()
   if (params.ingredient_id !== undefined && params.ingredient_id !== '') clean.ingredient_id = params.ingredient_id
+  if (params.product_id !== undefined && params.product_id !== '') clean.product_id = params.product_id
   if (params.unit_id !== undefined && params.unit_id !== '') clean.unit_id = params.unit_id
   if (params.is_mandatory === true || params.is_mandatory === false) clean.is_mandatory = params.is_mandatory
   if (params.is_billable_extra === true || params.is_billable_extra === false) clean.is_billable_extra = params.is_billable_extra

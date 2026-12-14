@@ -3,7 +3,14 @@ package courier
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 )
+
+// ErrInvalidInput menandai payload master kurir yang tidak lolos validasi
+// bisnis (mis. armada internal tanpa pengemudi/nomor polisi).
+var ErrInvalidInput = errors.New("data courier tidak valid")
 
 type CourierService struct {
 	repo *Repository
@@ -13,7 +20,86 @@ func NewService(repo *Repository) *CourierService {
 	return &CourierService{repo: repo}
 }
 
+func cleanString(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
+type courierFields struct {
+	Code               string
+	Name               string
+	CourierType        string
+	ContactPersonName  *string
+	PhoneNumber        *string
+	EmailAddress       *string
+	DriverName         *string
+	DriverPhone        *string
+	VehiclePlateNumber *string
+	VehicleType        *string
+	OutletID           *int
+}
+
+// normalizeCourierFields menerapkan aturan bisnis armada:
+//   - INTERNAL wajib memiliki nama pengemudi + nomor polisi.
+//   - EXTERNAL tidak menyimpan atribut armada/pengemudi.
+func normalizeCourierFields(f courierFields) (courierFields, error) {
+	f.Code = strings.TrimSpace(f.Code)
+	f.Name = strings.TrimSpace(f.Name)
+	f.CourierType = strings.ToUpper(strings.TrimSpace(f.CourierType))
+	if f.Code == "" || f.Name == "" {
+		return f, fmt.Errorf("%w: kode dan nama kurir wajib diisi", ErrInvalidInput)
+	}
+	if f.CourierType != "INTERNAL" && f.CourierType != "EXTERNAL" {
+		return f, fmt.Errorf("%w: tipe kurir harus INTERNAL atau EXTERNAL", ErrInvalidInput)
+	}
+	f.ContactPersonName = cleanString(f.ContactPersonName)
+	f.PhoneNumber = cleanString(f.PhoneNumber)
+	f.EmailAddress = cleanString(f.EmailAddress)
+	f.DriverName = cleanString(f.DriverName)
+	f.DriverPhone = cleanString(f.DriverPhone)
+	f.VehiclePlateNumber = cleanString(f.VehiclePlateNumber)
+	f.VehicleType = cleanString(f.VehicleType)
+	if f.CourierType == "INTERNAL" {
+		if f.DriverName == nil || f.VehiclePlateNumber == nil {
+			return f, fmt.Errorf("%w: armada internal wajib memiliki nama pengemudi dan nomor polisi", ErrInvalidInput)
+		}
+	} else {
+		f.DriverName = nil
+		f.DriverPhone = nil
+		f.VehiclePlateNumber = nil
+		f.VehicleType = nil
+	}
+	return f, nil
+}
+
 func (s *CourierService) Create(ctx context.Context, req CreateCourierRequest) (*Courier, error) {
+	fields, err := normalizeCourierFields(courierFields{
+		Code:               req.Code,
+		Name:               req.Name,
+		CourierType:        req.CourierType,
+		ContactPersonName:  req.ContactPersonName,
+		PhoneNumber:        req.PhoneNumber,
+		EmailAddress:       req.EmailAddress,
+		DriverName:         req.DriverName,
+		DriverPhone:        req.DriverPhone,
+		VehiclePlateNumber: req.VehiclePlateNumber,
+		VehicleType:        req.VehicleType,
+		OutletID:           req.OutletID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req.Code, req.Name, req.CourierType = fields.Code, fields.Name, fields.CourierType
+	req.ContactPersonName, req.PhoneNumber, req.EmailAddress = fields.ContactPersonName, fields.PhoneNumber, fields.EmailAddress
+	req.DriverName, req.DriverPhone = fields.DriverName, fields.DriverPhone
+	req.VehiclePlateNumber, req.VehicleType = fields.VehiclePlateNumber, fields.VehicleType
+	req.OutletID = fields.OutletID
 	return s.repo.Create(ctx, req)
 }
 
@@ -43,6 +129,27 @@ func (s *CourierService) List(ctx context.Context, filter ListCourierFilter) (*L
 }
 
 func (s *CourierService) Update(ctx context.Context, id int, req UpdateCourierRequest) (*Courier, error) {
+	fields, err := normalizeCourierFields(courierFields{
+		Code:               req.Code,
+		Name:               req.Name,
+		CourierType:        req.CourierType,
+		ContactPersonName:  req.ContactPersonName,
+		PhoneNumber:        req.PhoneNumber,
+		EmailAddress:       req.EmailAddress,
+		DriverName:         req.DriverName,
+		DriverPhone:        req.DriverPhone,
+		VehiclePlateNumber: req.VehiclePlateNumber,
+		VehicleType:        req.VehicleType,
+		OutletID:           req.OutletID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req.Code, req.Name, req.CourierType = fields.Code, fields.Name, fields.CourierType
+	req.ContactPersonName, req.PhoneNumber, req.EmailAddress = fields.ContactPersonName, fields.PhoneNumber, fields.EmailAddress
+	req.DriverName, req.DriverPhone = fields.DriverName, fields.DriverPhone
+	req.VehiclePlateNumber, req.VehicleType = fields.VehiclePlateNumber, fields.VehicleType
+	req.OutletID = fields.OutletID
 	return s.repo.Update(ctx, id, req)
 }
 

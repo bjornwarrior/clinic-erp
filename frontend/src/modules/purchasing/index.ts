@@ -1,0 +1,7 @@
+export { PurchaseRequestsPage } from './PurchaseRequestsPage'
+export { PurchaseOrdersPage } from './PurchaseOrdersPage'
+export { GoodsReceiptsPage } from './GoodsReceiptsPage'
+export { VendorBillsPage } from './VendorBillsPage'
+export { DebitNotesPage } from './DebitNotesPage'
+export { PurchasingAuditLogsPage } from './PurchasingAuditLogsPage'
+export { VendorDiscountsPage } from './VendorDiscountsPage'

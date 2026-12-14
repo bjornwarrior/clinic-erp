@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Boxes, History, Info, Save, Wallet } from 'lucide-react'
+import { ArrowLeft, Boxes, FlaskConical, History, Info, Ruler, Save, Wallet } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
@@ -7,7 +7,9 @@ import { PermissionGuard } from '../../components/PermissionGuard'
 import { productApi } from '../master/product/api'
 import type { CreateProductPayload, Product } from '../master/product/types'
 import { AuditTimeline } from './AuditTimeline'
+import { ItemUnitConversionTab } from './ItemUnitConversionTab'
 import { PriceMatrixTab } from './PriceMatrixTab'
+import { ProductRecipeTab } from './ProductRecipeTab'
 import { formatOptionLabel, useBrands, useCatalogCategories, useUnits } from './hooks'
 import {
   Alert,
@@ -34,6 +36,7 @@ interface ProductFormState {
   isTrackedSerial: boolean
   isTrackedBatch: boolean
   isRecipe: boolean
+  isSellable: boolean
   requiresPrescription: boolean
   isPreorder: boolean
   preorderLeadTimeDays: string
@@ -54,6 +57,7 @@ function emptyProductForm(): ProductFormState {
     isTrackedSerial: false,
     isTrackedBatch: false,
     isRecipe: false,
+    isSellable: true,
     requiresPrescription: false,
     isPreorder: false,
     preorderLeadTimeDays: '',
@@ -75,6 +79,7 @@ function fromProduct(product: Product): ProductFormState {
     isTrackedSerial: product.is_tracked_serial,
     isTrackedBatch: product.is_tracked_batch,
     isRecipe: product.is_recipe,
+    isSellable: product.is_sellable,
     requiresPrescription: product.requires_prescription,
     isPreorder: product.is_preorder,
     preorderLeadTimeDays: product.preorder_lead_time_days === null ? '' : String(product.preorder_lead_time_days),
@@ -96,6 +101,7 @@ function toProductPayload(form: ProductFormState): CreateProductPayload {
     is_tracked_serial: form.isTrackedSerial,
     is_tracked_batch: form.isTrackedBatch,
     is_recipe: form.isRecipe,
+    is_sellable: form.isSellable,
     requires_prescription: form.requiresPrescription,
     is_preorder: form.isPreorder,
     preorder_lead_time_days: form.isPreorder
@@ -111,6 +117,8 @@ function toProductPayload(form: ProductFormState): CreateProductPayload {
 const TABS = [
   { id: 'general', label: 'General & Rules', icon: Info },
   { id: 'pricing', label: 'Pricing & Floor Price', icon: Wallet },
+  { id: 'recipe', label: 'Prescription / Recipes (BOM)', icon: FlaskConical },
+  { id: 'uom', label: 'Konversi Satuan', icon: Ruler },
   { id: 'attributes', label: 'Atribut & Pelacakan', icon: Boxes },
   { id: 'audit', label: 'Audit History', icon: History },
 ]
@@ -174,9 +182,10 @@ export function ProductWorkspace() {
     return null
   }, [form])
 
-  const availableTabs = TABS.map((item) => ({
+  const recipeVisible = form.isRecipe || form.productType === 'RECIPE' || form.productType === 'COMPOUND_RECIPE'
+  const availableTabs = TABS.filter((item) => item.id !== 'recipe' || recipeVisible).map((item) => ({
     ...item,
-    disabled: isNew && (item.id === 'pricing' || item.id === 'audit'),
+    disabled: isNew && (item.id === 'pricing' || item.id === 'audit' || item.id === 'recipe' || item.id === 'uom'),
   }))
 
   return (
@@ -201,6 +210,7 @@ export function ProductWorkspace() {
           {!isNew && (
             <Badge tone={form.isActive ? 'success' : 'danger'}>{form.isActive ? 'Aktif' : 'Nonaktif'}</Badge>
           )}
+          {form.isRecipe && <Badge tone="primary">Racikan</Badge>}
           {form.isPreorder && <Badge tone="warning">Pre-Order</Badge>}
           <PermissionGuard permission={isNew ? 'master:product:create' : 'master:product:update'}>
             <Button
@@ -281,11 +291,19 @@ export function ProductWorkspace() {
                 <Field label="Tipe Produk" required>
                   <SelectInput
                     value={form.productType}
-                    onChange={(event) => setForm((prev) => ({ ...prev, productType: event.target.value }))}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      setForm((prev) => ({
+                        ...prev,
+                        productType: value,
+                        isRecipe: value === 'RECIPE' ? true : prev.isRecipe,
+                      }))
+                    }}
                   >
                     <option value="RETAIL">Retail</option>
                     <option value="PHARMACY">Farmasi</option>
-                    <option value="COMPOUND_RECIPE">Racikan</option>
+                    <option value="RECIPE">Racikan (RECIPE)</option>
+                    <option value="COMPOUND_RECIPE">Racikan (Legacy)</option>
                     <option value="DEVICE_RETAIL">Alat Kesehatan</option>
                   </SelectInput>
                 </Field>
@@ -383,6 +401,14 @@ export function ProductWorkspace() {
                 checked={form.isActive}
                 onChange={(next) => setForm((prev) => ({ ...prev, isActive: next }))}
               />
+              <div className="mt-3">
+                <Toggle
+                  label="Dapat Dijual (Is Sellable)"
+                  description="Matikan untuk produk internal yang hanya dipakai sebagai bahan racikan atau BOM."
+                  checked={form.isSellable}
+                  onChange={(next) => setForm((prev) => ({ ...prev, isSellable: next }))}
+                />
+              </div>
               <div className="mt-4 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-3 text-[11px] text-[var(--text-secondary)]">
                 <p className="font-semibold text-[var(--text-primary)]">Tips</p>
                 <p className="mt-1">Simpan identitas terlebih dahulu, lalu atur harga nasional di tab Pricing agar produk dapat dijual.</p>
@@ -412,6 +438,22 @@ export function ProductWorkspace() {
 
       {tab === 'pricing' && !isNew && (
         <PriceMatrixTab itemType="PRODUCT" ownerId={productId} ownerLabel={form.name || `Produk #${productId}`} />
+      )}
+
+      {tab === 'recipe' && !isNew && (
+        <ProductRecipeTab
+          productId={productId}
+          isRecipe={form.isRecipe}
+          onEnableRecipe={() => {
+            setForm((prev) => ({ ...prev, isRecipe: true, productType: prev.productType === 'RECIPE' ? prev.productType : 'RECIPE' }))
+            setBanner('Atribut racikan diaktifkan. Simpan produk untuk mulai mengelola formula.')
+            setTab('general')
+          }}
+        />
+      )}
+
+      {tab === 'uom' && !isNew && (
+        <ItemUnitConversionTab itemType="PRODUCT" itemId={productId} itemLabel={form.name} />
       )}
 
       {tab === 'attributes' && (

@@ -3,7 +3,14 @@ package treatmentingredient
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 )
+
+var ErrInvalidItem = errors.New("komposisi BOM tidak valid")
 
 type TreatmentIngredientService struct {
 	repo *Repository
@@ -13,7 +20,40 @@ func NewService(repo *Repository) *TreatmentIngredientService {
 	return &TreatmentIngredientService{repo: repo}
 }
 
+func normalizeItem(itemType *string, ingredientID **int, productID **int) error {
+	t := strings.ToUpper(strings.TrimSpace(*itemType))
+	if t == "" {
+		if *productID != nil {
+			t = "PRODUCT"
+		} else {
+			t = "INGREDIENT"
+		}
+	}
+	switch t {
+	case "PRODUCT":
+		if *productID == nil {
+			return fmt.Errorf("%w: produk wajib dipilih untuk tipe PRODUK", ErrInvalidItem)
+		}
+		*ingredientID = nil
+	case "INGREDIENT":
+		if *ingredientID == nil {
+			return fmt.Errorf("%w: bahan baku wajib dipilih untuk tipe BAHAN", ErrInvalidItem)
+		}
+		*productID = nil
+	default:
+		return fmt.Errorf("%w: tipe item harus BAHAN atau PRODUK", ErrInvalidItem)
+	}
+	*itemType = t
+	return nil
+}
+
 func (s *TreatmentIngredientService) Create(ctx context.Context, req CreateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
+	if err := normalizeItem(&req.ItemType, &req.IngredientID, &req.ProductID); err != nil {
+		return nil, err
+	}
+	if err := s.validateUnit(ctx, req.ItemType, req.IngredientID, req.ProductID, req.UnitID); err != nil {
+		return nil, err
+	}
 	return s.repo.Create(ctx, req)
 }
 
@@ -43,7 +83,37 @@ func (s *TreatmentIngredientService) List(ctx context.Context, filter ListTreatm
 }
 
 func (s *TreatmentIngredientService) Update(ctx context.Context, id int, req UpdateTreatmentIngredientRequest) (*TreatmentIngredient, error) {
+	if err := normalizeItem(&req.ItemType, &req.IngredientID, &req.ProductID); err != nil {
+		return nil, err
+	}
+	if err := s.validateUnit(ctx, req.ItemType, req.IngredientID, req.ProductID, req.UnitID); err != nil {
+		return nil, err
+	}
 	return s.repo.Update(ctx, id, req)
+}
+
+// validateUnit enforces that a BOM row unit is the item base unit or has a
+// registered conversion ratio (item-level or global unit conversion).
+func (s *TreatmentIngredientService) validateUnit(ctx context.Context, itemType string, ingredientID, productID *int, unitID int) error {
+	if unitID <= 0 {
+		return nil
+	}
+	if itemType == "PRODUCT" {
+		if productID == nil {
+			return nil
+		}
+		if err := uomconv.ValidateUnit(ctx, s.repo.db, "PRODUCT", *productID, &unitID); err != nil {
+			return fmt.Errorf("%w: satuan produk belum memiliki rasio konversi", err)
+		}
+		return nil
+	}
+	if ingredientID == nil {
+		return nil
+	}
+	if err := uomconv.ValidateUnit(ctx, s.repo.db, "INGREDIENT", *ingredientID, &unitID); err != nil {
+		return fmt.Errorf("%w: satuan bahan belum memiliki rasio konversi", err)
+	}
+	return nil
 }
 
 func (s *TreatmentIngredientService) Delete(ctx context.Context, id int) error {

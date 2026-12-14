@@ -8,12 +8,13 @@ import type {
 import type { LucideIcon } from 'lucide-react'
 import { Check, Minus, X } from 'lucide-react'
 
-export type BadgeTone = 'primary' | 'success' | 'warning' | 'danger' | 'neutral' | 'info'
+export type BadgeTone = 'primary' | 'success' | 'warning' | 'orange' | 'danger' | 'neutral' | 'info'
 
 const badgeToneClasses: Record<BadgeTone, string> = {
   primary: 'bg-[var(--primary-soft-bg)] text-[var(--primary-soft-text)]',
   success: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
   warning: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+  orange: 'bg-orange-500/15 text-orange-600 dark:text-orange-400',
   danger: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
   neutral: 'bg-slate-500/15 text-slate-600 dark:text-slate-300',
   info: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',

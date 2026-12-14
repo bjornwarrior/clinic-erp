@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, FlaskConical, Save } from 'lucide-react'
+import { ArrowLeft, FlaskConical, Info, Ruler, Save } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
@@ -7,7 +7,8 @@ import { PermissionGuard } from '../../components/PermissionGuard'
 import { ingredientApi } from '../master/ingredient/api'
 import type { CreateIngredientPayload, Ingredient } from '../master/ingredient/types'
 import { formatOptionLabel, useBrands, useCatalogCategories, useUnits } from './hooks'
-import { Alert, Badge, Button, Field, SectionCard, SelectInput, TextArea, TextInput, Toggle } from './ui'
+import { ItemUnitConversionTab } from './ItemUnitConversionTab'
+import { Alert, Badge, Button, Field, SectionCard, SelectInput, TabBar, TextArea, TextInput, Toggle } from './ui'
 
 interface IngredientFormState {
   code: string
@@ -83,12 +84,18 @@ function toIngredientPayload(form: IngredientFormState): CreateIngredientPayload
   }
 }
 
+const TABS = [
+  { id: 'general', label: 'Identitas & Kontrol', icon: Info },
+  { id: 'uom', label: 'Konversi Satuan', icon: Ruler },
+]
+
 export function IngredientWorkspace() {
   const { id } = useParams<{ id: string }>()
   const isNew = !id
   const ingredientId = id ? Number(id) : 0
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const [tab, setTab] = useState('general')
   const [form, setForm] = useState<IngredientFormState>(emptyIngredientForm)
   const [error, setError] = useState<string | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
@@ -175,6 +182,17 @@ export function IngredientWorkspace() {
       {banner && <Alert tone="success" onClose={() => setBanner(null)}>{banner}</Alert>}
       {error && <Alert tone="error" onClose={() => setError(null)}>{error}</Alert>}
 
+      <TabBar
+        tabs={TABS.map((item) => ({ ...item, disabled: isNew && item.id === 'uom' }))}
+        active={tab}
+        onChange={setTab}
+      />
+
+      {tab === 'uom' && !isNew && (
+        <ItemUnitConversionTab itemType="INGREDIENT" itemId={ingredientId} itemLabel={form.name} />
+      )}
+
+      {tab === 'general' && (
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
           <SectionCard title="Identitas Bahan Baku" description="Kode unik, nama, dan tipe bahan untuk formularium treatment.">
@@ -330,6 +348,7 @@ export function IngredientWorkspace() {
           </SectionCard>
         </div>
       </div>
+      )}
     </div>
   )
 }

@@ -1,5 +1,8 @@
 import {
   AlarmClockCheck,
+  ArrowLeftRight,
+  BadgePercent,
+  Boxes,
   Building2,
   CalendarCheck2,
   CalendarClock,
@@ -9,20 +12,33 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardEdit,
+  ClipboardList,
+  Coins,
   Database,
+  GitBranch,
   History,
   KeyRound,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   Moon,
+  PackageCheck,
+  ReceiptText,
   ScrollText,
+  Send,
   Settings2,
   Shield,
+  ShoppingCart,
   Sparkles,
   Stethoscope,
   Sun,
+  Truck,
+  Undo2,
   UserCheck,
+  FlaskConical,
+  Trash2,
+  FileWarning,
   Users,
   Wallet,
   X,
@@ -185,6 +201,86 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         ]
       : []),
     {
+      id: 'inventory',
+      label: 'Inventory',
+      anyOf: [
+        'inventory:stock:read',
+        'inventory:batch:read',
+        'inventory:movement:read',
+        'inventory:audit:read',
+        'inventory:transfer:read',
+        'inventory:opname:manage',
+        'inventory:valuation:read',
+        'inventory:item_request:read',
+        'inventory:item_request:triage',
+      ],
+      items: [
+        { to: '/inventory/stocks', label: 'Saldo Stok', icon: Boxes, permission: 'inventory:stock:read' },
+        { to: '/inventory/item-requests', label: 'Permintaan Barang', icon: ClipboardList, permission: 'inventory:item_request:read' },
+        { to: '/inventory/item-requests/triage', label: 'Triage Permintaan', icon: GitBranch, permission: 'inventory:item_request:triage' },
+        { to: '/inventory/batches', label: 'Batch & Kedaluwarsa', icon: Layers, permission: 'inventory:batch:read' },
+        { to: '/inventory/movements', label: 'Kartu Stok & Mutasi', icon: ArrowLeftRight, permission: 'inventory:movement:read' },
+        { to: '/inventory/transfers', label: 'Transfer Antar-Cabang', icon: Send, permission: 'inventory:transfer:read' },
+        { to: '/inventory/opname', label: 'Stock Opname', icon: ClipboardList, permission: 'inventory:opname:manage' },
+        { to: '/inventory/valuation', label: 'Valuasi & HPP', icon: Coins, permission: 'inventory:valuation:read' },
+        { to: '/inventory/audit-logs', label: 'Audit Inventory', icon: History, permission: 'inventory:audit:read' },
+      ],
+    },
+    {
+      id: 'purchasing',
+      label: 'Pengadaan',
+      anyOf: [
+        'purchasing:request:read',
+        'purchasing:order:read',
+        'purchasing:receipt:read',
+        'purchasing:bill:read',
+        'purchasing:return:read',
+        'purchasing:audit:read',
+        'purchasing:discount:read',
+      ],
+      items: [
+        { to: '/purchasing/requests', label: 'Permintaan Pembelian', icon: ClipboardEdit, permission: 'purchasing:request:read' },
+        { to: '/purchasing/orders', label: 'Pesanan Pembelian', icon: ShoppingCart, permission: 'purchasing:order:read' },
+        { to: '/purchasing/receipts', label: 'Penerimaan Barang', icon: PackageCheck, permission: 'purchasing:receipt:read' },
+        { to: '/purchasing/bills', label: 'Faktur Pemasok', icon: ReceiptText, permission: 'purchasing:bill:read' },
+        { to: '/purchasing/returns', label: 'Nota Debit & Retur', icon: Undo2, permission: 'purchasing:return:read' },
+        { to: '/purchasing/discounts', label: 'Aturan Diskon Vendor', icon: BadgePercent, permission: 'purchasing:discount:read' },
+        { to: '/purchasing/audit-logs', label: 'Jejak Audit Pengadaan', icon: ScrollText, permission: 'purchasing:audit:read' },
+      ],
+    },
+    {
+      id: 'logistics',
+      label: 'Logistik & Rantai Pasok',
+      anyOf: [
+        'delivery:shipment:read',
+        'delivery:audit:read',
+        'supply_chain:lineage:read',
+      ],
+      items: [
+        { to: '/logistics/shipments', label: 'Pengiriman & Surat Jalan', icon: Truck, permission: 'delivery:shipment:read' },
+        { to: '/logistics/audit-logs', label: 'Jejak Audit Pengiriman', icon: ScrollText, permission: 'delivery:audit:read' },
+        { to: '/supply-chain/lineage', label: 'Alur Dokumen', icon: GitBranch, permission: 'supply_chain:lineage:read' },
+      ],
+    },
+    {
+      id: 'waste',
+      label: 'Limbah Medis & Pemusnahan',
+      anyOf: [
+        'waste:write_off:read',
+        'waste:log:read',
+        'waste:manifest:read',
+        'waste:reconciliation:read',
+        'waste:audit:read',
+      ],
+      items: [
+        { to: '/waste/write-offs', label: 'Pemusnahan Stok', icon: Trash2, permission: 'waste:write_off:read' },
+        { to: '/waste/tps-logs', label: 'Buku TPS Limbah', icon: FlaskConical, permission: 'waste:log:read' },
+        { to: '/waste/manifests', label: 'Manifest Pengangkutan B3', icon: Truck, permission: 'waste:manifest:read' },
+        { to: '/waste/reconciliations', label: 'Rekonsiliasi Vial Bekas', icon: FileWarning, permission: 'waste:reconciliation:read' },
+        { to: '/waste/audit-logs', label: 'Jejak Audit Limbah', icon: ScrollText, permission: 'waste:audit:read' },
+      ],
+    },
+    {
       id: 'operations',
       label: 'Operasional Klinik',
       items: [
@@ -280,6 +376,24 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
     }`
 
+  const pathname = location.pathname.replace(/\/+$/, '') || '/'
+  const navTargets = groups.flatMap((group) => [
+    ...(group.items?.map((item) => item.to) ?? []),
+    ...(group.subGroups?.flatMap((subGroup) => subGroup.items.map((item) => item.to)) ?? []),
+  ])
+  const activeTarget = navTargets
+    .filter((target) =>
+      target === '/' ? pathname === '/' : pathname === target || pathname.startsWith(`${target}/`),
+    )
+    .sort((a, b) => b.length - a.length)[0]
+
+  // Only the most specific menu (longest matching prefix) may appear active so
+  // /inventory/item-requests/triage never lights up the parent list menu.
+  const isNavActive = (to: string) => {
+    if (to === '/') return pathname === '/'
+    return activeTarget === to
+  }
+
   const renderNavItem = (item: SidebarItem) => {
     const Icon = item.icon
 
@@ -306,7 +420,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         <NavLink
           to={item.to}
           end={item.to === '/'}
-          className={navItemClass}
+          className={({ isActive }) => navItemClass({ isActive: isNavActive(item.to) && isActive })}
           title={collapsed ? item.label : undefined}
           onClick={() => setMobileOpen(false)}
         >

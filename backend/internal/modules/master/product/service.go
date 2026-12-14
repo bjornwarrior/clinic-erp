@@ -3,14 +3,19 @@ package product
 
 import (
 	"context"
+
+	"github.com/google/uuid"
+	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 )
 
 type ProductService struct {
-	repo *Repository
+	repo    *Repository
+	recipes *recipeRepository
+	uom     *uomconv.Service
 }
 
 func NewService(repo *Repository) *ProductService {
-	return &ProductService{repo: repo}
+	return &ProductService{repo: repo, recipes: newRecipeRepository(repo.db), uom: uomconv.NewService(repo.db)}
 }
 
 func (s *ProductService) Create(ctx context.Context, req CreateProductRequest) (*Product, error) {
@@ -48,4 +53,31 @@ func (s *ProductService) Update(ctx context.Context, id int, req UpdateProductRe
 
 func (s *ProductService) Delete(ctx context.Context, id int) error {
 	return s.repo.Delete(ctx, id)
+}
+
+func (s *ProductService) GetRecipe(ctx context.Context, id int) (*RecipeDetail, error) {
+	return s.recipes.Get(ctx, id)
+}
+
+func (s *ProductService) SaveRecipe(ctx context.Context, id int, req SaveRecipeRequest, actorID *uuid.UUID) (*RecipeDetail, error) {
+	if req.Items == nil {
+		req.Items = []RecipeItemInput{}
+	}
+	return s.recipes.Save(ctx, id, req, actorID)
+}
+
+func (s *ProductService) ListRecipeHistory(ctx context.Context, id int) ([]RecipeHistory, error) {
+	return s.recipes.History(ctx, id)
+}
+
+func (s *ProductService) GetUnitConversions(ctx context.Context, id int) (*uomconv.ItemConversionDetail, error) {
+	return s.uom.Get(ctx, "PRODUCT", id)
+}
+
+func (s *ProductService) CreateUnitConversion(ctx context.Context, id int, req uomconv.CreateConversionRequest, actorID uuid.UUID, outletID *int) (*uomconv.ItemConversionDetail, error) {
+	return s.uom.Create(ctx, "PRODUCT", id, req, actorID, outletID)
+}
+
+func (s *ProductService) DeleteUnitConversion(ctx context.Context, id, convID int, actorID uuid.UUID, outletID *int, reason *string) error {
+	return s.uom.Delete(ctx, "PRODUCT", id, convID, actorID, outletID, reason)
 }

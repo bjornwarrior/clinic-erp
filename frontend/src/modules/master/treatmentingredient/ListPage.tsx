@@ -268,7 +268,7 @@ export function TreatmentIngredientListPage() {
             <thead>
               <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 <th className="px-5 py-3.5">Treatment</th>
-                <th className="px-5 py-3.5">Ingredient</th>
+                <th className="px-5 py-3.5">Item Formularium</th>
                 <th className="px-5 py-3.5">Unit</th>
                 <th className="px-5 py-3.5">Standard Quantity</th>
                 <th className="px-5 py-3.5">Is Mandatory</th>
@@ -309,15 +309,26 @@ export function TreatmentIngredientListPage() {
                     )}
                   </td>
                   <td className="px-5 py-4 align-top">
-                    {item.ingredient_id === null || item.ingredient_id === undefined || item.ingredient_id === 0 ? (
+                    {item.item_type === 'PRODUCT' ? (
+                      item.product_id === null || item.product_id === undefined ? (
+                        <span className="text-xs text-[var(--text-secondary)]">-</span>
+                      ) : (
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[11px] font-bold text-sky-600 dark:text-sky-400">
+                            Produk
+                          </span>
+                          <span className="text-sm font-medium text-[var(--text-primary)]">
+                            {item.product_name || '#' + String(item.product_id)}
+                          </span>
+                        </span>
+                      )
+                    ) : item.ingredient_id === null || item.ingredient_id === undefined || item.ingredient_id === 0 ? (
                       <span className="text-xs text-[var(--text-secondary)]">-</span>
                     ) : (
                       <span className="inline-flex flex-wrap items-center gap-1.5">
-                        {item.ingredient_code && (
-                          <span className="rounded-md bg-[var(--primary-soft-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--primary-soft-text)]">
-                            {item.ingredient_code}
-                          </span>
-                        )}
+                        <span className="rounded-md bg-[var(--primary-soft-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--primary-soft-text)]">
+                          Bahan Baku
+                        </span>
                         <span className="text-sm font-medium text-[var(--text-primary)]">
                           {item.ingredient_name || '#' + String(item.ingredient_id)}
                         </span>

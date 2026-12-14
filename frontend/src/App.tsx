@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { ProtectedRoute } from './components/PermissionGuard'
+import { ToastProvider } from './components/ui/ToastProvider'
 import { AuthProvider } from './contexts/AuthContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { DashboardLayout } from './layouts/DashboardLayout'
@@ -29,7 +30,36 @@ import {
   AttendanceSchedulesPage,
 } from './modules/attendance'
 import { EmployeeDirectoryPage, MasterHRPage, MedicalCompliancePage } from './modules/hr'
+import {
+  InventoryAuditLogsPage,
+  InventoryBatchesPage,
+  InventoryMovementsPage,
+  InventoryOpnamePage,
+  InventoryStocksPage,
+  InventoryTransfersPage,
+  InventoryValuationPage,
+  ItemRequestsPage,
+  ItemRequestTriagePage,
+} from './modules/inventory'
+import { DeliveryShipmentsPage, DeliveryAuditLogsPage } from './modules/delivery'
+import {
+  ClinicalWasteLogsPage,
+  EmptyContainerReconciliationsPage,
+  StockWriteOffsPage,
+  WasteAuditLogsPage,
+  WasteManifestsPage,
+} from './modules/waste'
+import { SupplyChainLineagePage } from './modules/supplychain'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
+import {
+  DebitNotesPage,
+  GoodsReceiptsPage,
+  PurchaseOrdersPage,
+  PurchaseRequestsPage,
+  PurchasingAuditLogsPage,
+  VendorBillsPage,
+  VendorDiscountsPage,
+} from './modules/purchasing'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
 import { UsersListPage } from './modules/iam/UsersListPage'
@@ -48,6 +78,7 @@ export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
+        <ToastProvider>
         <AuthProvider>
           <BrowserRouter>
             <Routes>
@@ -408,10 +439,261 @@ export function App() {
                   </ProtectedRoute>
                 }
               />
+              <Route
+                path="/inventory/stocks"
+                element={
+                  <ProtectedRoute permission="inventory:stock:read">
+                    <DashboardLayout>
+                      <InventoryStocksPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/batches"
+                element={
+                  <ProtectedRoute permission="inventory:batch:read">
+                    <DashboardLayout>
+                      <InventoryBatchesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/movements"
+                element={
+                  <ProtectedRoute permission="inventory:movement:read">
+                    <DashboardLayout>
+                      <InventoryMovementsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/item-requests"
+                element={
+                  <ProtectedRoute permission="inventory:item_request:read">
+                    <DashboardLayout>
+                      <ItemRequestsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/item-requests/triage"
+                element={
+                  <ProtectedRoute permission="inventory:item_request:triage">
+                    <DashboardLayout>
+                      <ItemRequestTriagePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/transfers"
+                element={
+                  <ProtectedRoute permission="inventory:transfer:read">
+                    <DashboardLayout>
+                      <InventoryTransfersPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/opname"
+                element={
+                  <ProtectedRoute permission="inventory:opname:manage">
+                    <DashboardLayout>
+                      <InventoryOpnamePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/valuation"
+                element={
+                  <ProtectedRoute permission="inventory:valuation:read">
+                    <DashboardLayout>
+                      <InventoryValuationPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/inventory/audit-logs"
+                element={
+                  <ProtectedRoute permission="inventory:audit:read">
+                    <DashboardLayout>
+                      <InventoryAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/requests"
+                element={
+                  <ProtectedRoute permission="purchasing:request:read">
+                    <DashboardLayout>
+                      <PurchaseRequestsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/orders"
+                element={
+                  <ProtectedRoute permission="purchasing:order:read">
+                    <DashboardLayout>
+                      <PurchaseOrdersPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/receipts"
+                element={
+                  <ProtectedRoute permission="purchasing:receipt:read">
+                    <DashboardLayout>
+                      <GoodsReceiptsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/bills"
+                element={
+                  <ProtectedRoute permission="purchasing:bill:read">
+                    <DashboardLayout>
+                      <VendorBillsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/returns"
+                element={
+                  <ProtectedRoute permission="purchasing:return:read">
+                    <DashboardLayout>
+                      <DebitNotesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/discounts"
+                element={
+                  <ProtectedRoute permission="purchasing:discount:read">
+                    <DashboardLayout>
+                      <VendorDiscountsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/purchasing/audit-logs"
+                element={
+                  <ProtectedRoute permission="purchasing:audit:read">
+                    <DashboardLayout>
+                      <PurchasingAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/logistics/shipments"
+                element={
+                  <ProtectedRoute permission="delivery:shipment:read">
+                    <DashboardLayout>
+                      <DeliveryShipmentsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/delivery/shipments"
+                element={
+                  <ProtectedRoute permission="delivery:shipment:read">
+                    <DashboardLayout>
+                      <DeliveryShipmentsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/logistics/audit-logs"
+                element={
+                  <ProtectedRoute permission="delivery:audit:read">
+                    <DashboardLayout>
+                      <DeliveryAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/supply-chain/lineage"
+                element={
+                  <ProtectedRoute permission="supply_chain:lineage:read">
+                    <DashboardLayout>
+                      <SupplyChainLineagePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/write-offs"
+                element={
+                  <ProtectedRoute permission="waste:write_off:read">
+                    <DashboardLayout>
+                      <StockWriteOffsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/tps-logs"
+                element={
+                  <ProtectedRoute permission="waste:log:read">
+                    <DashboardLayout>
+                      <ClinicalWasteLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/manifests"
+                element={
+                  <ProtectedRoute permission="waste:manifest:read">
+                    <DashboardLayout>
+                      <WasteManifestsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/reconciliations"
+                element={
+                  <ProtectedRoute permission="waste:reconciliation:read">
+                    <DashboardLayout>
+                      <EmptyContainerReconciliationsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/audit-logs"
+                element={
+                  <ProtectedRoute permission="waste:audit:read">
+                    <DashboardLayout>
+                      <WasteAuditLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>
         </AuthProvider>
+        </ToastProvider>
       </ThemeProvider>
     </QueryClientProvider>
   )
