@@ -834,3 +834,20 @@ export interface AutoDraftDistribution {
   central_outlet_name: string
   transfers: AutoDraftDistributionTransfer[]
 }
+
+export interface ReturnableBillOption {
+  bill_id: string
+  vendor_bill_number: string
+  vendor_invoice_number: string
+  vendor_name: string
+  purchase_order_number: string
+  bill_date: string
+  due_date: string
+  total_amount: DecimalValue
+  credited_amount: DecimalValue
+  remaining_creditable_amount: DecimalValue
+  match_status: string
+  match_status_label: string
+  goods_receipt_id?: string | null
+  goods_receipt_number?: string | null
+}

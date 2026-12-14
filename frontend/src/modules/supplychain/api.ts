@@ -10,6 +10,8 @@ export const LINEAGE_DOCUMENT_LABELS: Record<LineageDocumentType, string> = {
   SHIPMENT: 'Surat Jalan',
   VENDOR_BILL: 'Faktur Pemasok',
   DEBIT_NOTE: 'Nota Debit',
+  STOCK_WRITE_OFF: 'Pemusnahan Stok',
+  WASTE_MANIFEST: 'Manifest Pengangkutan B3',
 }
 
 export const LINEAGE_STAGE_ORDER: LineageDocumentType[] = [
@@ -21,6 +23,8 @@ export const LINEAGE_STAGE_ORDER: LineageDocumentType[] = [
   'SHIPMENT',
   'VENDOR_BILL',
   'DEBIT_NOTE',
+  'STOCK_WRITE_OFF',
+  'WASTE_MANIFEST',
 ]
 
 export interface LineageQuery {

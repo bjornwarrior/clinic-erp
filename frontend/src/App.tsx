@@ -42,6 +42,13 @@ import {
   ItemRequestTriagePage,
 } from './modules/inventory'
 import { DeliveryShipmentsPage, DeliveryAuditLogsPage } from './modules/delivery'
+import {
+  ClinicalWasteLogsPage,
+  EmptyContainerReconciliationsPage,
+  StockWriteOffsPage,
+  WasteAuditLogsPage,
+  WasteManifestsPage,
+} from './modules/waste'
 import { SupplyChainLineagePage } from './modules/supplychain'
 import { DashboardPage } from './modules/dashboard/DashboardPage'
 import {
@@ -628,6 +635,56 @@ export function App() {
                   <ProtectedRoute permission="supply_chain:lineage:read">
                     <DashboardLayout>
                       <SupplyChainLineagePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/write-offs"
+                element={
+                  <ProtectedRoute permission="waste:write_off:read">
+                    <DashboardLayout>
+                      <StockWriteOffsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/tps-logs"
+                element={
+                  <ProtectedRoute permission="waste:log:read">
+                    <DashboardLayout>
+                      <ClinicalWasteLogsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/manifests"
+                element={
+                  <ProtectedRoute permission="waste:manifest:read">
+                    <DashboardLayout>
+                      <WasteManifestsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/reconciliations"
+                element={
+                  <ProtectedRoute permission="waste:reconciliation:read">
+                    <DashboardLayout>
+                      <EmptyContainerReconciliationsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/waste/audit-logs"
+                element={
+                  <ProtectedRoute permission="waste:audit:read">
+                    <DashboardLayout>
+                      <WasteAuditLogsPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

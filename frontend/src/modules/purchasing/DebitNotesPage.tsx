@@ -41,6 +41,7 @@ import type {
   GoodsReceiptItem,
   GoodsReceiptRow,
   ItemType,
+  ReturnableBillOption,
   ReturnableGoodsReceiptOption,
   VendorBillRow,
 } from './types'
@@ -64,6 +65,27 @@ function returnableReceiptToOption(
     itemCount: row.item_count,
     totalAmount: row.total_amount,
     subtitleNote: row.purchase_order_number,
+    raw: row,
+  }
+}
+
+function returnableBillToOption(row: ReturnableBillOption): DocumentSelectOption<ReturnableBillOption> {
+  return {
+    id: row.bill_id,
+    documentNumber: row.vendor_bill_number,
+    documentTypeLabel: 'Faktur Pemasok',
+    documentTypeTone: 'info',
+    statusLabel: row.match_status_label,
+    statusTone:
+      row.match_status === 'MATCHED'
+        ? 'success'
+        : row.match_status === 'DISCREPANCY'
+          ? 'warning'
+          : 'neutral',
+    partyOrRoute: row.vendor_name,
+    documentDate: row.bill_date,
+    totalAmount: row.remaining_creditable_amount,
+    subtitleNote: `Invoice ${row.vendor_invoice_number || '-'} · PO ${row.purchase_order_number} · Sisa kredit ${formatRupiah(toNumber(row.remaining_creditable_amount))}`,
     raw: row,
   }
 }
@@ -683,6 +705,7 @@ function DebitNoteFormModal({
   const [selectedReceiptOption, setSelectedReceiptOption] =
     useState<DocumentSelectOption<ReturnableGoodsReceiptOption> | null>(null)
   const [billId, setBillId] = useState('')
+  const [selectedBillOption, setSelectedBillOption] = useState<DocumentSelectOption<ReturnableBillOption> | null>(null)
   const [reason, setReason] = useState('DAMAGED_GOODS')
   const [tax, setTax] = useState('0')
   const [notes, setNotes] = useState('')
@@ -694,11 +717,16 @@ function DebitNoteFormModal({
     return rows.map(returnableReceiptToOption)
   }
 
-  const billsQuery = useQuery({
-    queryKey: ['purchasing-return-bills', outletId],
-    queryFn: () => purchasingApi.listBills({ outlet_id: outletId ?? '', limit: 100 }),
-  })
-  const bills = billsQuery.data?.data ?? []
+  const selectedReceiptVendorID = selectedReceiptOption?.raw?.vendor_id ?? null
+  const fetchBills = async (query: string) => {
+    const rows = await purchasingApi.searchBillsForReturn({
+      q: query,
+      vendor_id: selectedReceiptVendorID,
+      goods_receipt_id: receiptId || null,
+      limit: 15,
+    })
+    return rows.map(returnableBillToOption)
+  }
 
   const receiptQuery = useQuery({
     queryKey: ['purchasing-return-receipt', receiptId],
@@ -713,7 +741,7 @@ function DebitNoteFormModal({
 
   const selectedReceipt: GoodsReceiptRow | undefined =
     receiptQuery.data ?? (selectedReceiptOption ? (selectedReceiptOption.raw as unknown as GoodsReceiptRow) : undefined)
-  const selectedBill: VendorBillRow | undefined = bills.find((row) => row.id === billId)
+  const selectedBill: VendorBillRow | undefined = billQuery.data
 
   useEffect(() => {
     const detail = receiptQuery.data
@@ -783,18 +811,33 @@ function DebitNoteFormModal({
       setLines([])
     }
     const row = option?.raw
-    if (row && !billId) {
-      if (row.vendor_bill_id) {
-        setBillId(row.vendor_bill_id)
-        return
+    if (!row) return
+    void (async () => {
+      try {
+        const candidates = await purchasingApi.searchBillsForReturn({
+          q: '',
+          vendor_id: row.vendor_id,
+          goods_receipt_id: row.id,
+          limit: 15,
+        })
+        const match = row.vendor_bill_id
+          ? candidates.find((item) => item.bill_id === row.vendor_bill_id)
+          : candidates[0]
+        if (match) {
+          setSelectedBillOption(returnableBillToOption(match))
+          setBillId(match.bill_id)
+        } else if (row.vendor_bill_id) {
+          setBillId(row.vendor_bill_id)
+        }
+      } catch {
+        if (row.vendor_bill_id) setBillId(row.vendor_bill_id)
       }
-      const bill = bills.find((item) => item.purchase_order_id === row.purchase_order_id)
-      if (bill) setBillId(bill.id)
-    }
+    })()
   }
 
-  const selectBill = (id: string) => {
-    setBillId(id)
+  const selectBillOption = (option: DocumentSelectOption<ReturnableBillOption> | null) => {
+    setSelectedBillOption(option)
+    setBillId(option?.id ?? '')
     if (receiptId) return
     setLines([])
   }
@@ -897,14 +940,17 @@ function DebitNoteFormModal({
             />
           </Field>
           <Field label="Faktur Pemasok">
-            <SelectInput value={billId} onChange={(event) => selectBill(event.target.value)} aria-label="Pilih faktur pemasok">
-              <option value="">Tanpa faktur</option>
-              {bills.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.vendor_bill_number} · {row.vendor_name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedDocumentSelect
+              value={selectedBillOption}
+              onChange={selectBillOption}
+              fetcher={fetchBills}
+              queryKeyPrefix={['purchasing-return-bills', selectedReceiptVendorID, receiptId]}
+              placeholder="Cari nomor faktur, invoice vendor, PO, atau pemasok..."
+              ariaLabel="Cari faktur pemasok yang dapat dikreditkan"
+              emptyTitle="Faktur pemasok tidak ditemukan"
+              emptyDescription="Hanya faktur belum lunas penuh dengan sisa nilai kredit yang dapat dipilih."
+              testId="debit-note-bill-select"
+            />
           </Field>
           <Field label="Alasan Retur" required>
             <SelectInput value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Alasan retur">
@@ -959,7 +1005,7 @@ function DebitNoteFormModal({
             </p>
           </div>
 
-          {receiptQuery.isLoading || billQuery.isLoading ? (
+          {receiptQuery.isLoading || billQuery.isFetching ? (
             <LoadingBlock label="Memuat item sumber retur..." />
           ) : lines.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--border-card)] px-4 py-6 text-center text-xs text-[var(--text-secondary)]">

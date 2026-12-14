@@ -85,6 +85,14 @@ func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query strin
 			SELECT 'DEBIT_NOTE', dn.id, dn.debit_note_number, dn.status,
 			       dn.created_at, v.name, dn.total_amount
 			FROM purchasing.debit_notes dn JOIN master.vendors v ON v.id = dn.vendor_id
+			UNION ALL
+			SELECT 'STOCK_WRITE_OFF', w.id, w.write_off_number, w.status,
+			       w.created_at, o.name, w.total_cost_of_goods_sold_loss
+			FROM waste.stock_write_offs w JOIN master.outlets o ON o.id = w.outlet_id
+			UNION ALL
+			SELECT 'WASTE_MANIFEST', m.id, m.manifest_number, m.status,
+			       m.created_at, v.name, m.total_weight_kilogram
+			FROM waste.waste_manifests m JOIN master.vendors v ON v.id = m.transporter_vendor_id
 		)
 		SELECT document_type, id::text, document_number, status,
 		       to_char(document_date, 'YYYY-MM-DD'), COALESCE(counterparty_name, ''), total_amount::text
@@ -205,6 +213,20 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			JOIN master.outlets o ON o.id = dn.outlet_id
 			JOIN master.vendors v ON v.id = dn.vendor_id
 			WHERE dn.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
+			&node.OutletName, &node.VendorName, &amount, &node.Description)
+	case "STOCK_WRITE_OFF":
+		err = exec.QueryRow(ctx, `SELECT w.write_off_number, w.status, w.created_at, o.name, '', 0::text,
+			'Pemusnahan stok - ' || w.write_off_reason
+			FROM waste.stock_write_offs w JOIN master.outlets o ON o.id = w.outlet_id
+			WHERE w.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
+			&node.OutletName, &node.VendorName, &amount, &node.Description)
+	case "WASTE_MANIFEST":
+		err = exec.QueryRow(ctx, `SELECT m.manifest_number, m.status, m.created_at, o.name, v.name,
+			m.total_weight_kilogram::text, COALESCE(m.festronik_manifest_number, 'Manifest pengangkutan B3')
+			FROM waste.waste_manifests m
+			JOIN master.outlets o ON o.id = m.outlet_id
+			JOIN master.vendors v ON v.id = m.transporter_vendor_id
+			WHERE m.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
 			&node.OutletName, &node.VendorName, &amount, &node.Description)
 	default:
 		return nil, fmt.Errorf("%w: jenis dokumen %s belum didukung", ErrNotFound, documentType)
@@ -419,6 +441,23 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("DEBIT_NOTE", childID, "Retur dari penerimaan")
 		}
 		rows.Close()
+		rows, err = exec.Query(ctx, `SELECT DISTINCT w.id::text
+			FROM purchasing.goods_receipt_items gri
+			JOIN waste.stock_write_off_items swi ON swi.batch_id = gri.batch_id
+			JOIN waste.stock_write_offs w ON w.id = swi.stock_write_off_id
+			WHERE gri.goods_receipt_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var childID string
+			if err := rows.Scan(&childID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("STOCK_WRITE_OFF", childID, "Dimusnahkan melalui pemusnahan stok")
+		}
+		rows.Close()
 	case "STOCK_TRANSFER":
 		var itemRequestID, poID, shipmentID *string
 		if err := exec.QueryRow(ctx, `SELECT item_request_id::text, source_purchase_order_id::text, shipment_id::text
@@ -495,6 +534,59 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		if billID != nil {
 			add("VENDOR_BILL", *billID, "Mengurangi faktur")
 		}
+	case "STOCK_WRITE_OFF":
+		rows, err := exec.Query(ctx, `SELECT DISTINCT gr.id::text
+			FROM waste.stock_write_off_items swi
+			JOIN purchasing.goods_receipt_items gri ON gri.batch_id = swi.batch_id
+			JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id
+			WHERE swi.stock_write_off_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var grID string
+			if err := rows.Scan(&grID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("GOODS_RECEIPT", grID, "Berasal dari penerimaan barang")
+		}
+		rows.Close()
+		rows, err = exec.Query(ctx, `SELECT DISTINCT m.id::text
+			FROM waste.clinical_waste_logs l
+			JOIN waste.waste_manifest_items mi ON mi.clinical_waste_log_id = l.id
+			JOIN waste.waste_manifests m ON m.id = mi.waste_manifest_id
+			WHERE l.source_document_id = $1::uuid AND l.source_type = 'STOCK_WRITE_OFF'`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var manifestID string
+			if err := rows.Scan(&manifestID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("WASTE_MANIFEST", manifestID, "Diangkut melalui manifest B3")
+		}
+		rows.Close()
+	case "WASTE_MANIFEST":
+		rows, err := exec.Query(ctx, `SELECT DISTINCT l.source_document_id::text
+			FROM waste.waste_manifest_items mi
+			JOIN waste.clinical_waste_logs l ON l.id = mi.clinical_waste_log_id
+			WHERE mi.waste_manifest_id = $1::uuid AND l.source_type = 'STOCK_WRITE_OFF'
+			  AND l.source_document_id IS NOT NULL`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var wofID string
+			if err := rows.Scan(&wofID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("STOCK_WRITE_OFF", wofID, "Mengangkut timbulan pemusnahan stok")
+		}
+		rows.Close()
 	}
 	return out, nil
 }

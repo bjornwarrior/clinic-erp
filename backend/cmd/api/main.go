@@ -24,6 +24,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/master"
 	purchasinghandler "github.com/username/project-erp/backend/internal/modules/purchasing/handler"
 	supplychainhandler "github.com/username/project-erp/backend/internal/modules/supplychain/handler"
+	wastehandler "github.com/username/project-erp/backend/internal/modules/waste/handler"
 	"github.com/username/project-erp/backend/internal/platform/database"
 	"github.com/username/project-erp/backend/internal/shared/response"
 	"golang.org/x/time/rate"
@@ -129,6 +130,7 @@ func main() {
 	purchasinghandler.RegisterRoutes(v1, dbPool, iamService)
 	deliveryhandler.RegisterRoutes(v1, dbPool, iamService)
 	supplychainhandler.RegisterRoutes(v1, dbPool, iamService)
+	wastehandler.RegisterRoutes(v1, dbPool, iamService)
 
 	// Reservation auto-release worker: expires stale stock locks every 5 minutes.
 	inventoryService := inventoryservice.New(inventoryrepository.New(dbPool))

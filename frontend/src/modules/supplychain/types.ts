@@ -9,6 +9,8 @@ export type LineageDocumentType =
   | 'SHIPMENT'
   | 'VENDOR_BILL'
   | 'DEBIT_NOTE'
+  | 'STOCK_WRITE_OFF'
+  | 'WASTE_MANIFEST'
 
 export interface LineageNode {
   key: string

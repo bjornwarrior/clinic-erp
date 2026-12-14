@@ -39,6 +39,8 @@ var documentTypeLabels = map[string]string{
 	"SHIPMENT":         "Surat Jalan",
 	"VENDOR_BILL":      "Faktur Pemasok",
 	"DEBIT_NOTE":       "Nota Debit",
+	"STOCK_WRITE_OFF":  "Pemusnahan Stok",
+	"WASTE_MANIFEST":   "Manifest Pengangkutan B3",
 }
 
 func documentTypeLabel(value string) string {
@@ -74,6 +76,8 @@ var statusLabelMap = map[string]string{
 	"DISCREPANCY":         "Selisih",
 	"FORCE_APPROVED":      "Disetujui Paksa",
 	"PENDING_APPROVAL":    "Menunggu Persetujuan",
+	"HANDED_OVER":         "Diserahterimakan",
+	"CERTIFIED_DESTROYED": "Sertifikat Dimusnahkan",
 }
 
 func statusLabel(value string) string {
@@ -86,7 +90,8 @@ func statusLabel(value string) string {
 
 func statusTone(value string) string {
 	switch strings.ToUpper(strings.TrimSpace(value)) {
-	case "FULFILLED", "COMPLETED", "DELIVERED", "RECEIVED", "PAID", "MATCHED", "APPROVED", "FORCE_APPROVED":
+	case "FULFILLED", "COMPLETED", "DELIVERED", "RECEIVED", "PAID", "MATCHED", "APPROVED", "FORCE_APPROVED",
+		"HANDED_OVER", "CERTIFIED_DESTROYED":
 		return "emerald"
 	case "REJECTED", "CANCELLED", "DISCREPANCY", "FAILED":
 		return "rose"
@@ -102,6 +107,7 @@ var supportedTypes = map[string]bool{
 	"ITEM_REQUEST": true, "PURCHASE_REQUEST": true, "PURCHASE_ORDER": true,
 	"GOODS_RECEIPT": true, "STOCK_TRANSFER": true, "SHIPMENT": true,
 	"VENDOR_BILL": true, "DEBIT_NOTE": true,
+	"STOCK_WRITE_OFF": true, "WASTE_MANIFEST": true,
 }
 
 func (s *Service) Lineage(ctx context.Context, f domain.LineageFilter) (*domain.LineageResult, error) {

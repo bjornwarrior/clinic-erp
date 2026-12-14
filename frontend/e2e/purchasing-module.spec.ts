@@ -827,6 +827,7 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
   let purchaseOrderNumber = ''
   let shipmentId = ''
   let shipmentNumber = ''
+  let goodsReceiptId = ''
   let goodsReceiptNumber = ''
 
   function purgeAjaxShipments(): void {
@@ -1068,6 +1069,10 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
     )
     expect(Number(draftReceipt.shipping_cost)).toBe(0)
     expect(Number(draftReceipt.total_rejected)).toBe(1)
+    goodsReceiptId = psql(
+      `SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = '${goodsReceiptNumber}' LIMIT 1;`,
+    )
+    expect(goodsReceiptId).toBeTruthy()
 
     // 4) Posting GRN dari daftar agar stok batch dan opsi faktur/retur tersedia.
     await page.getByLabel('Cari penerimaan barang').fill(goodsReceiptNumber)
@@ -1124,6 +1129,32 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
     ).toBeVisible({ timeout: 15_000 })
     await expect(billDialog).toHaveCount(0)
 
+    // Endpoint AJAX faktur pemasok: hanya faktur belum lunas penuh dengan
+    // sisa nilai kredit, terfilter vendor/GRN, lengkap dengan status 3-Way Match.
+    const billCandidates = await api<AnyRecord[]>(
+      page.request,
+      'GET',
+      `/purchasing/bills/search-for-return?q=${encodeURIComponent(invoiceNumber)}&vendor_id=${VENDOR_ID}&goods_receipt_id=${encodeURIComponent(goodsReceiptId)}&limit=15`,
+    )
+    expect(billCandidates.length).toBe(1)
+    const billCandidate = billCandidates[0]
+    const billNumber = String(billCandidate.vendor_bill_number)
+    expect(billNumber).toMatch(/^BILL-/)
+    expect(billCandidate.vendor_invoice_number).toBe(invoiceNumber)
+    expect(billCandidate.vendor_name).toBe('PT Medika Distribusi Nusantara')
+    expect(billCandidate.purchase_order_number).toBe(purchaseOrderNumber)
+    expect(billCandidate.match_status).toBe('DISCREPANCY')
+    expect(billCandidate.match_status_label).toBe('Selisih')
+    expect(Number(billCandidate.remaining_creditable_amount)).toBeGreaterThan(0)
+    expect(billCandidate.goods_receipt_id).toBe(goodsReceiptId)
+
+    const paidSearch = await api<AnyRecord[]>(
+      page.request,
+      'GET',
+      `/purchasing/bills/search-for-return?q=${encodeURIComponent(invoiceNumber)}&goods_receipt_id=${encodeURIComponent(goodsReceiptId)}&limit=15`,
+    )
+    expect(paidSearch.some((item) => item.bill_id === billCandidate.bill_id)).toBe(true)
+
     // --- Form Buat Nota Debit & Retur --------------------------------------
     await page.goto('/purchasing/returns')
     await expect(page.getByRole('heading', { name: 'Nota Debit & Retur Pembelian' })).toBeVisible()
@@ -1148,6 +1179,23 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
     ).toContainText(goodsReceiptNumber)
     await expect(noteDialog.getByText('Status Penerimaan', { exact: true })).toBeVisible()
     await expect(noteDialog.getByText('PT Medika Distribusi Nusantara').first()).toBeVisible()
+
+    // Faktur pemasok otomatis terpilih dari endpoint search-for-return dan
+    // menampilkan nomor BILL, invoice vendor, status 3-Way Match, dan sisa kredit.
+    const noteBillCombo = noteDialog.getByRole('combobox', {
+      name: 'Cari faktur pemasok yang dapat dikreditkan',
+    })
+    await expect(noteBillCombo).toContainText(billNumber, { timeout: 15_000 })
+    await expect(noteBillCombo).toContainText('Selisih')
+    await noteBillCombo.click()
+    const noteBillOption = page.getByRole('option').filter({ hasText: billNumber }).first()
+    await expect(noteBillOption).toBeVisible({ timeout: 15_000 })
+    await expect(noteBillOption).toContainText(invoiceNumber)
+    await expect(noteBillOption).toContainText('Sisa kredit')
+    await expect(noteBillOption).toContainText('Selisih')
+    await noteBillOption.click()
+    await expect(noteBillCombo).toContainText(billNumber)
+
     // Baris batch retur tersedia dengan sisa stok 4 box baik.
     const returnQuantity = noteDialog.getByRole('spinbutton', { name: /Kuantitas retur Eudora/ })
     await expect(returnQuantity).toHaveValue('4')

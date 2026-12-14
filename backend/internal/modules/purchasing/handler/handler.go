@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -506,6 +507,25 @@ func (h *Handler) BillingOptions(c echo.Context) error {
 		return h.writeServiceError(c, err, "gagal memuat pesanan siap ditagih")
 	}
 	return response.JSON(c, http.StatusOK, "pesanan siap ditagih", res)
+}
+
+func (h *Handler) SearchBillsForReturn(c echo.Context) error {
+	limit, _ := strconv.Atoi(c.QueryParam("limit"))
+	var vendorID *int
+	if raw := strings.TrimSpace(c.QueryParam("vendor_id")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			vendorID = &parsed
+		}
+	}
+	var goodsReceiptID *string
+	if raw := strings.TrimSpace(c.QueryParam("goods_receipt_id")); raw != "" {
+		goodsReceiptID = &raw
+	}
+	items, err := h.service.SearchBillsForReturn(c.Request().Context(), c.QueryParam("q"), vendorID, goodsReceiptID, limit)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal mencari faktur pemasok untuk retur")
+	}
+	return response.JSON(c, http.StatusOK, "faktur pemasok untuk retur berhasil dimuat", items)
 }
 
 func (h *Handler) CreateVendorBill(c echo.Context) error {

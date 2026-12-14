@@ -19,6 +19,7 @@ import type {
   PurchasingAuditFilter,
   PurchasingAuditRow,
   PurchasingOptions,
+  ReturnableBillOption,
   ReturnableGoodsReceiptOption,
   VendorBillFilter,
   VendorDiscountOptions,
@@ -176,6 +177,12 @@ export const purchasingApi = {
   billingOptions: async (outletId?: number | null, query = '', limit = 15) => {
     const res = await apiClient.get<ApiEnvelope<BillingOrderOption[]>>('/purchasing/bills/options', {
       params: cleanParams({ outlet_id: outletId ?? '', q: query, limit }),
+    })
+    return res.data.data ?? []
+  },
+  searchBillsForReturn: async (params: { q?: string; vendor_id?: number | null; goods_receipt_id?: string | null; limit?: number } = {}) => {
+    const res = await apiClient.get<ApiEnvelope<ReturnableBillOption[]>>('/purchasing/bills/search-for-return', {
+      params: cleanParams({ q: params.q ?? '', vendor_id: params.vendor_id ?? '', goods_receipt_id: params.goods_receipt_id ?? '', limit: params.limit ?? 15 }),
     })
     return res.data.data ?? []
   },

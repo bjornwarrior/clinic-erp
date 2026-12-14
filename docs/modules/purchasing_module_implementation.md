@@ -736,7 +736,8 @@ nilai `0` dan menampilkan banner berisi nomor surat jalan terkait.
   sesuai termin, nilai diterima, estimasi pajak, dan tabel item PO.
 - **Buat Nota Debit & Retur** (`DebitNotesPage.tsx`): combobox GRN AJAX →
   `/purchasing/receipts/returnable`; otomatis memilih faktur PO terkait, vendor,
-  cabang, dan baris batch retur dengan kuantitas maksimum sisa stok.
+  cabang, dan baris batch retur dengan kuantitas maksimum sisa stok. Kolom
+  **Faktur Pemasok** memakai combobox AJAX `search-for-return` (lihat §13).
 - **Pesanan Pembelian** (`PurchaseOrdersPage.tsx`): modal detail menampilkan
   **Surat Jalan Terkait** dan tombol **Lanjut Buat Penerimaan Barang (GRN)** untuk
   setiap surat jalan berstatus `DELIVERED`.
@@ -750,3 +751,52 @@ nilai `0` dan menampilkan banner berisi nomor surat jalan terkait.
 - Playwright `purchasing-module.spec.ts` **9/9 PASS** — termasuk alur
   `PO → Surat Jalan POD → Lanjut GRN` dengan ongkir terkunci dan validasi
   combobox pada tiga form (GRN, Faktur Pemasok, Nota Debit).
+
+## 13. AJAX Faktur Pemasok untuk Nota Debit & Retur (Sprint 3.4)
+
+### 13.1 Latar Belakang
+Form **Buat Nota Debit & Retur** sebelumnya memakai `<select>` statis yang hanya
+memuat faktur terkait satu PO sehingga pengguna tidak dapat mencari faktur
+belum lunas berdasarkan nomor invoice, nomor PO, atau nama vendor, serta tidak
+melihat sisa nilai yang masih dapat dikreditkan.
+
+### 13.2 Backend
+- **Endpoint:** `GET /api/v1/purchasing/bills/search-for-return`
+- **Permission:** `purchasing:return:create`
+- **Query:** `q` (opsional), `vendor_id` (opsional), `goods_receipt_id` (opsional, harus UUID), `limit` (default 15).
+- **Berkas:** `domain/returnable_bill.go`, `repository/returnable_bill_repository.go`, `service/returnable_bill_service.go`, `handler/handler.go`, `handler/routes.go`.
+- **Filter wajib:** `payment_status NOT IN ('PAID', 'CANCELLED')` dan `total_amount > credited_amount`.
+- **Pencarian `q`:** nomor faktur `BILL-...`, nomor invoice vendor, nomor PO, dan nama vendor (case-insensitive).
+- **Filter relasi:** `vendor_id` mencocokkan `vendor_bills.vendor_id`; `goods_receipt_id` memfilter melalui `EXISTS` pada `purchasing.three_way_matches`.
+- **Respons per baris:** `bill_id`, `vendor_bill_number`, `vendor_invoice_number`, `vendor_name`, `purchase_order_number`, `bill_date`, `due_date`, `total_amount`, `credited_amount`, `remaining_creditable_amount`, `match_status`, `match_status_label`, `goods_receipt_id`, `goods_receipt_number`.
+
+| `match_status` | Label |
+| :--- | :--- |
+| `MATCHED` | Cocok |
+| `DISCREPANCY` | Selisih |
+| `PENDING` | Menunggu |
+| `FORCE_APPROVED` | Disetujui Paksa |
+
+### 13.3 Frontend
+`DebitNotesPage.tsx` mengganti `<select>` statis **Faktur Pemasok (Opsional / Untuk Kredit Tagihan)**
+dengan `DebouncedDocumentSelect` (debounce 300 ms):
+
+- Saat pengguna memilih GRN dari combobox `returnable`, form otomatis memanggil
+  `searchBillsForReturn` dengan filter vendor + GRN lalu memilih faktur yang
+  cocok (`vendor_bill_id` pada GRN atau kandidat pertama).
+- Opsi menampilkan nomor `BILL-...`, nomor invoice vendor, status 3-Way Match,
+  dan **Sisa kredit** (`Rp ...`).
+- `aria-label` combobox: `Cari faktur pemasok yang dapat dikreditkan`; test id:
+  `debit-note-bill-select`.
+- Parameter kosong tidak dikirim; pemilihan ulang faktur memperbarui
+  `vendor_bill_id` pada payload nota debit.
+
+### 13.4 Hasil Pengujian
+- `TestSearchBillsForReturnFiltersUnpaidAndMatchesDocumentNumbers` PASS —
+  pencarian nomor invoice, filter vendor/GRN, `remaining_creditable_amount`,
+  label status, serta pengecualian faktur `PAID` dan faktur yang sudah
+  dikreditkan penuh.
+- Playwright `frontend/e2e/purchasing-module.spec.ts` **9/9 PASS** — skenario
+  *Combobox AJAX Faktur Pemasok dan Nota Debit mengisi metadata otomatis*
+  memverifikasi respons endpoint dan tampilan combobox (nomor `BILL-`, invoice
+  vendor, `Selisih`/`Cocok`, sisa kredit) di modal nota debit.
