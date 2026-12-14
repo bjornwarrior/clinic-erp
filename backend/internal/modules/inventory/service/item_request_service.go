@@ -4,16 +4,21 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
 )
 
+// itemRequestCurrentDate is overridable in tests so anti-backdate validation
+// stays deterministic.
+var itemRequestCurrentDate = time.Now
+
 var (
 	validItemRequestPurposes = map[string]bool{
-		"OUTLET_REPLENISHMENT": true, "TREATMENT_DEMAND": true,
-		"NEW_CAMPAIGN": true, "EMERGENCY_STOCK": true, "OTHER": true,
+		"OUTLET_REPLENISHMENT": true, "CLINICAL_SERVICE": true,
+		"URGENT_SHORTAGE": true, "CAMPAIGN_EVENT": true, "OTHER": true,
 	}
 	validUrgencies = map[string]bool{"NORMAL": true, "URGENT": true, "EMERGENCY": true}
 )
@@ -65,6 +70,9 @@ func normalizeItemRequestInput(input *domain.ItemRequestInput) error {
 	if !validUrgencies[input.Urgency] {
 		return fmt.Errorf("%w: tingkat urgensi harus Normal, Mendesak, atau Darurat", ErrInvalidRequest)
 	}
+	if err := validateNeededByDate(input.NeededByDate); err != nil {
+		return err
+	}
 	if len(input.Items) == 0 {
 		return fmt.Errorf("%w: minimal satu item permintaan", ErrInvalidRequest)
 	}
@@ -86,6 +94,26 @@ func normalizeItemRequestInput(input *domain.ItemRequestInput) error {
 		if item.UnitID <= 0 {
 			return fmt.Errorf("%w: satuan pada baris %d belum dipilih", ErrInvalidRequest, i+1)
 		}
+	}
+	return nil
+}
+
+func validateNeededByDate(value *string) error {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := time.Parse("2006-01-02", trimmed)
+	if err != nil {
+		return fmt.Errorf("%w: format tanggal perlu tiba tidak valid", ErrInvalidRequest)
+	}
+	today := itemRequestCurrentDate()
+	todayDate := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, today.Location())
+	if parsed.Before(todayDate) {
+		return fmt.Errorf("%w: Tanggal perlu tiba tidak boleh lebih awal dari hari ini.", ErrInvalidRequest)
 	}
 	return nil
 }
@@ -129,7 +157,30 @@ func (s *Service) CreateItemRequest(ctx context.Context, input domain.ItemReques
 }
 
 func (s *Service) SubmitItemRequest(ctx context.Context, id, actorID string) error {
-	return s.changeItemRequestStatus(ctx, id, actorID, []string{"DRAFT"}, "SUBMITTED", "", nil, "SUBMITTED")
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	row, err := s.repo.GetItemRequest(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if row.Status != "DRAFT" {
+		return fmt.Errorf("%w: hanya permintaan berstatus Draf yang dapat diajukan", ErrInvalidRequest)
+	}
+	if err := validateNeededByDate(row.NeededByDate); err != nil {
+		return err
+	}
+	if _, err := s.repo.UpdateItemRequestStatus(ctx, tx, id, []string{"DRAFT"}, "SUBMITTED", "", actorID, nil); err != nil {
+		return err
+	}
+	if err := s.repo.InsertAudit(ctx, tx, "ITEM_REQUEST", id, "SUBMITTED", &row.RequestingOutletID, actorID, nil,
+		auditIdentity(map[string]any{"status": row.Status}, row.ItemRequestNumber, "", "", ""),
+		auditIdentity(map[string]any{"status": "SUBMITTED"}, row.ItemRequestNumber, "", "", "")); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Service) ValidateItemRequest(ctx context.Context, id, actorID string) error {
@@ -157,7 +208,7 @@ func (s *Service) CancelItemRequest(ctx context.Context, id, actorID, reason str
 		return fmt.Errorf("%w: alasan pembatalan wajib diisi", ErrInvalidRequest)
 	}
 	return s.changeItemRequestStatus(ctx, id, actorID,
-		[]string{"DRAFT", "SUBMITTED", "VALIDATED_BY_MANAGER", "APPROVED", "PARTIALLY_FULFILLED"},
+		[]string{"DRAFT", "SUBMITTED", "VALIDATED_BY_MANAGER", "APPROVED", "PROCESSING", "PARTIALLY_FULFILLED"},
 		"CANCELLED", "", &trimmed, "CANCELLED")
 }
 
@@ -200,7 +251,7 @@ func (s *Service) ForwardItemRequest(ctx context.Context, id, actorID, notes str
 	if err != nil {
 		return err
 	}
-	if row.Status != "APPROVED" && row.Status != "PARTIALLY_FULFILLED" {
+	if row.Status != "APPROVED" && row.Status != "PROCESSING" && row.Status != "PARTIALLY_FULFILLED" {
 		return fmt.Errorf("%w: hanya permintaan yang disetujui dapat diteruskan ke Purchasing", ErrInvalidRequest)
 	}
 	old, err := s.repo.ForwardItemRequest(ctx, tx, id, actorID, trimmed)
@@ -232,7 +283,7 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 	if err != nil {
 		return nil, err
 	}
-	if row.Status != "APPROVED" && row.Status != "PARTIALLY_FULFILLED" {
+	if row.Status != "APPROVED" && row.Status != "PROCESSING" && row.Status != "PARTIALLY_FULFILLED" {
 		return nil, fmt.Errorf("%w: permintaan barang berstatus %s belum dapat dipenuhi", ErrInvalidRequest, row.Status)
 	}
 	items := make(map[string]domain.ItemRequestItemRow, len(row.Items))

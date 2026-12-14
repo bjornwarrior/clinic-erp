@@ -135,8 +135,10 @@ func TestItemRequestTriageSubstitutionAndRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("penuhi via transfer: %v", err)
 	}
-	if first.Status != "PARTIALLY_FULFILLED" {
-		t.Fatalf("status setelah pemenuhan sebagian harus PARTIALLY_FULFILLED, dapat %s", first.Status)
+	// Triage membuat alokasi (transfer) tetapi belum ada barang yang dikirim,
+	// sehingga status yang benar adalah PROCESSING, bukan PARTIALLY_FULFILLED.
+	if first.Status != "PROCESSING" {
+		t.Fatalf("status setelah triage sebagian harus PROCESSING, dapat %s", first.Status)
 	}
 	if len(first.Fulfillments) != 1 {
 		t.Fatalf("harus ada 1 catatan pemenuhan, dapat %d", len(first.Fulfillments))
@@ -166,8 +168,9 @@ func TestItemRequestTriageSubstitutionAndRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("penuhi via permintaan pembelian: %v", err)
 	}
-	if second.Status != "FULFILLED" {
-		t.Fatalf("status setelah seluruh item terpenuhi harus FULFILLED, dapat %s", second.Status)
+	// Seluruh kuantitas sudah dialokasikan namun belum ada pengiriman fisik.
+	if second.Status != "PROCESSING" {
+		t.Fatalf("status setelah seluruh kuantitas dialokasikan harus PROCESSING, dapat %s", second.Status)
 	}
 	var purchaseNumber string
 	if err := pool.QueryRow(ctx, `SELECT purchase_request_number FROM purchasing.purchase_requests WHERE item_request_id = $1::uuid`, requestID).

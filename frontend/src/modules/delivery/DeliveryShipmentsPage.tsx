@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, FileBox, PackageCheck, Plus, Search, Send, Truck, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -17,6 +18,7 @@ import {
   TextArea,
   TextInput,
 } from '../catalog/ui'
+import { inventoryApi } from '../inventory/api'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { purchasingApi } from '../purchasing/api'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
@@ -68,6 +70,10 @@ function DeliveryShipmentsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const referenceTypeParam = searchParams.get('reference_type') ?? ''
+  const referenceIdParam = searchParams.get('reference_id') ?? ''
+  const initialReferenceKey = referenceTypeParam && referenceIdParam ? `${referenceTypeParam}:${referenceIdParam}` : ''
 
   const [status, setStatus] = useState('')
   const [referenceType, setReferenceType] = useState('')
@@ -93,6 +99,14 @@ function DeliveryShipmentsContent() {
 
   const optionsQuery = useQuery({ queryKey: ['delivery-options'], queryFn: deliveryApi.options })
   const options = optionsQuery.data
+
+  useEffect(() => {
+    if (!initialReferenceKey || !optionsQuery.data) return
+    const exists = optionsQuery.data.references.some(
+      (reference) => `${reference.reference_type}:${reference.id}` === initialReferenceKey,
+    )
+    if (exists) setCreateOpen(true)
+  }, [initialReferenceKey, optionsQuery.data])
 
   const filter: ShipmentFilter = {
     search,
@@ -367,9 +381,14 @@ function DeliveryShipmentsContent() {
       {createOpen && options && (
         <CreateShipmentModal
           options={options}
-          onClose={() => setCreateOpen(false)}
+          initialReferenceKey={initialReferenceKey}
+          onClose={() => {
+            setCreateOpen(false)
+            if (initialReferenceKey) setSearchParams(new URLSearchParams(), { replace: true })
+          }}
           onCreated={() => {
             setCreateOpen(false)
+            if (initialReferenceKey) setSearchParams(new URLSearchParams(), { replace: true })
             invalidate()
             toast.success('Surat jalan berhasil dibuat.')
           }}
@@ -966,20 +985,32 @@ function AllocationModal({
 
 function CreateShipmentModal({
   options,
+  initialReferenceKey = '',
   onClose,
   onCreated,
   onError,
 }: {
   options: DeliveryOptions
+  initialReferenceKey?: string
   onClose: () => void
   onCreated: () => void
   onError: (message: string) => void
 }) {
   const creatableReferences = useMemo(
-    () => options.references.filter((reference) => reference.reference_type === 'PURCHASE_ORDER' || reference.reference_type === 'GOODS_RECEIPT'),
+    () =>
+      options.references.filter(
+        (reference) =>
+          reference.reference_type === 'PURCHASE_ORDER' ||
+          reference.reference_type === 'GOODS_RECEIPT' ||
+          reference.reference_type === 'STOCK_TRANSFER',
+      ),
     [options.references],
   )
-  const [referenceKey, setReferenceKey] = useState('')
+  const [referenceKey, setReferenceKey] = useState(() =>
+    creatableReferences.some((reference) => `${reference.reference_type}:${reference.id}` === initialReferenceKey)
+      ? initialReferenceKey
+      : '',
+  )
   const [courierId, setCourierId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>(options.companies[0]?.id ?? '')
   const [sourceOutletId, setSourceOutletId] = useState<number | ''>('')
@@ -999,34 +1030,67 @@ function CreateShipmentModal({
 
   const referenceQuery = useQuery({
     queryKey: ['delivery-reference-items', selectedReference?.reference_type, selectedReference?.id],
-    queryFn: async () => {
-      if (!selectedReference) return []
+    queryFn: async (): Promise<{
+      items: ShipmentItemInput[]
+      sourceOutletId: number | null
+      targetOutletId: number | null
+    }> => {
+      if (!selectedReference) return { items: [], sourceOutletId: null, targetOutletId: null }
+      if (selectedReference.reference_type === 'STOCK_TRANSFER') {
+        const transfer = await inventoryApi.getTransfer(selectedReference.id)
+        return {
+          sourceOutletId: transfer.source_outlet_id,
+          targetOutletId: transfer.target_outlet_id,
+          items: (transfer.items ?? []).map<ShipmentItemInput>((item) => ({
+            item_type: item.item_type,
+            product_id: item.product_id,
+            ingredient_id: item.ingredient_id,
+            unit_id: item.unit_id,
+            batch_id: item.batch_id,
+            quantity_shipped:
+              toNumber(item.quantity_requested) - toNumber(item.quantity_sent) > 0
+                ? toNumber(item.quantity_requested) - toNumber(item.quantity_sent)
+                : toNumber(item.quantity_requested),
+            unit_value_amount: toNumber(item.unit_cost),
+            weight_gram: 0,
+            volume_cubic_centimeter: 0,
+          })),
+        }
+      }
       if (selectedReference.reference_type === 'PURCHASE_ORDER') {
         const order = await purchasingApi.getOrder(selectedReference.id)
-        return (order.items ?? []).map<ShipmentItemInput>((item) => ({
+        return {
+          sourceOutletId: null,
+          targetOutletId: order.destination_outlet_id,
+          items: (order.items ?? []).map<ShipmentItemInput>((item) => ({
+            item_type: item.item_type,
+            product_id: item.product_id,
+            ingredient_id: item.ingredient_id,
+            unit_id: item.unit_id,
+            batch_id: null,
+            quantity_shipped: toNumber(item.remaining_quantity) > 0 ? toNumber(item.remaining_quantity) : toNumber(item.quantity_ordered),
+            unit_value_amount: toNumber(item.unit_price),
+            weight_gram: toNumber(item.weight_gram),
+            volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
+          })),
+        }
+      }
+      const receipt = await purchasingApi.getReceipt(selectedReference.id)
+      return {
+        sourceOutletId: null,
+        targetOutletId: receipt.destination_outlet_id,
+        items: (receipt.items ?? []).map<ShipmentItemInput>((item) => ({
           item_type: item.item_type,
           product_id: item.product_id,
           ingredient_id: item.ingredient_id,
           unit_id: item.unit_id,
-          batch_id: null,
-          quantity_shipped: toNumber(item.remaining_quantity) > 0 ? toNumber(item.remaining_quantity) : toNumber(item.quantity_ordered),
-          unit_value_amount: toNumber(item.unit_price),
+          batch_id: item.batch_id,
+          quantity_shipped: toNumber(item.quantity_accepted),
+          unit_value_amount: toNumber(item.base_unit_cost) || toNumber(item.unit_price),
           weight_gram: toNumber(item.weight_gram),
           volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
-        }))
+        })),
       }
-      const receipt = await purchasingApi.getReceipt(selectedReference.id)
-      return (receipt.items ?? []).map<ShipmentItemInput>((item) => ({
-        item_type: item.item_type,
-        product_id: item.product_id,
-        ingredient_id: item.ingredient_id,
-        unit_id: item.unit_id,
-        batch_id: item.batch_id,
-        quantity_shipped: toNumber(item.quantity_accepted),
-        unit_value_amount: toNumber(item.base_unit_cost) || toNumber(item.unit_price),
-        weight_gram: toNumber(item.weight_gram),
-        volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
-      }))
     },
     enabled: Boolean(selectedReference),
   })
@@ -1036,14 +1100,19 @@ function CreateShipmentModal({
       setItems([])
       return
     }
-    setItems(referenceQuery.data ?? [])
-    setTargetOutletId(selectedReference.outlet_id)
-    const outlet = options.outlets.find((item) => item.id === selectedReference.outlet_id)
+    const referenceData = referenceQuery.data
+    setItems(referenceData?.items ?? [])
+    const targetId = referenceData?.targetOutletId ?? selectedReference.outlet_id
+    setTargetOutletId(targetId)
+    const outlet = options.outlets.find((item) => item.id === targetId)
     if (outlet) setDestinationAddress(outlet.address || outlet.city || outlet.name)
     const central = options.central_warehouse ?? options.outlets.find((item) => item.is_central_warehouse)
-    if (central) {
-      setSourceOutletId(central.id)
-      setOriginAddress(central.address || central.city || central.name)
+    const sourceId = referenceData?.sourceOutletId ?? central?.id
+    if (sourceId) {
+      setSourceOutletId(sourceId)
+      const sourceOutlet = options.outlets.find((item) => item.id === sourceId)
+      if (sourceOutlet) setOriginAddress(sourceOutlet.address || sourceOutlet.city || sourceOutlet.name)
+      else if (central) setOriginAddress(central.address || central.city || central.name)
     }
   }, [referenceQuery.data, selectedReference, options])
 

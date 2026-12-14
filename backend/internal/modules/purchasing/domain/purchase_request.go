@@ -35,6 +35,7 @@ type PurchaseRequestRow struct {
 	ItemCount                int        `json:"item_count"`
 	TotalQuantityRequested   decimal.Decimal `json:"total_quantity_requested"`
 	TotalQuantityOrdered     decimal.Decimal `json:"total_quantity_ordered"`
+	SourceItemRequestNumbers []string   `json:"source_item_request_numbers"`
 	Items                    []PurchaseRequestItemRow `json:"items,omitempty"`
 	CreatedAt                time.Time  `json:"created_at"`
 	UpdatedAt                time.Time  `json:"updated_at"`

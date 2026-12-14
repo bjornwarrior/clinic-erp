@@ -259,3 +259,22 @@ Izin disinkronkan otomatis dari registry Go saat startup, sehingga kode di migra
 6. **Pengiriman:** `/logistics/shipments` → buat surat jalan → tambah biaya → manifest → berangkatkan → catat bukti terima.
 7. **Alokasi ongkir:** pilih metode (kuantitas/berat/volume/nilai) → pratinjau → terapkan ke HPP.
 8. **Penelusuran & audit:** **Lihat Alur Dokumen** di setiap detail dokumen, serta `/purchasing/audit-logs`, `/logistics/audit-logs`, dan `/inventory/audit-logs` untuk jejak perubahan tanpa UUID mentah, JSON, atau underscore.
+
+## 7. Sinkronisasi Alur Pengadaan–Distribusi (Desember 2026)
+
+Penyempurnaan ini menyatukan kontrak antar-modul agar satu baris Item Request dapat dilacak hingga barang fisik diterima:
+
+1. **Alokasi M:N** — `inventory.item_request_purchase_request_links` dan `inventory.item_request_transfer_links` mencatat kuantitas yang dialokasikan per baris. Satu IR dapat dipecah ke beberapa PR/Transfer, dan satu PR/Transfer dapat memuat banyak IR.
+2. **Status IR berbasis fisik** — `PROCESSING` diberikan saat alokasi dibuat; `PARTIALLY_FULFILLED`/`FULFILLED` hanya setelah `quantity_delivered` bertambah dari penerimaan transfer.
+3. **Rollback dua arah** — penolakan/pembatalan PR maupun transfer menandai tautan, mengembalikan kuantitas, dan menghitung ulang status IR dalam satu transaksi. Audit ditulis pada transaksi yang sama.
+4. **Delivery sebagai SSOT** — modul `delivery` memegang seluruh surat jalan `STOCK_TRANSFER`; inventory hanya menyediakan mutasi stok dan sinkronisasi kuantitas diterima. Tabel surat jalan lama dihapus setelah migrasi data.
+5. **Lineage & pencarian** — perbaikan join `goods_receipt_id` membuat seluruh delapan tipe dokumen dapat ditelusuri, dan endpoint pencarian tunggal menggantikan dua dropdown pada halaman Alur Dokumen.
+6. **Konsistensi UI** — toast global Filament-style (putih solid, aksen kiri, auto-dismiss 2,5 detik), anti-backdate `needed_by_date`, enum tujuan IR yang seragam, serta sidebar yang hanya menyorot menu paling spesifik.
+
+### 7.1 Matriks Dampak Lintas Modul
+| Perubahan | Inventory | Purchasing | Delivery |
+| :--- | :--- | :--- | :--- |
+| Tautan M:N IR | `item_request_*_links` | `source_item_request_numbers` pada PR | — |
+| Siklus IR | `quantity_delivered`, status `PROCESSING` | rollback tautan & kuantitas | sinkron saat deliver |
+| Surat jalan transfer | hapus tabel lama | — | `shipment_items.stock_transfer_item_id` |
+| Lineage | transfer & IR | PR/PO/GRN/BILL/DN | shipment |

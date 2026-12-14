@@ -1,5 +1,5 @@
 import { apiClient, type ApiEnvelope } from '../../api/client'
-import type { LineageDocumentType, LineageResult } from './types'
+import type { LineageDocumentType, LineageResult, LineageSearchResult } from './types'
 
 export const LINEAGE_DOCUMENT_LABELS: Record<LineageDocumentType, string> = {
   ITEM_REQUEST: 'Permintaan Barang',
@@ -30,6 +30,12 @@ export interface LineageQuery {
 }
 
 export const supplyChainApi = {
+  searchDocuments: async (keyword: string) => {
+    const res = await apiClient.get<ApiEnvelope<LineageSearchResult[]>>('/supply-chain/lineage/search', {
+      params: { q: keyword, limit: 20 },
+    })
+    return res.data.data
+  },
   lineage: async (query: LineageQuery) => {
     const res = await apiClient.get<ApiEnvelope<LineageResult>>('/supply-chain/lineage', {
       params: {

@@ -7,13 +7,37 @@
 BEGIN;
 
 -- -----------------------------------------------------------------------------
--- 1. GUDANG PUSAT
+-- 1. GUDANG PUSAT (boleh lebih dari satu) & CABANG SUMBER ACUAN
 -- -----------------------------------------------------------------------------
-UPDATE master.outlets SET is_central_warehouse = FALSE
-WHERE is_central_warehouse = TRUE AND code <> 'OUT-JKT-01';
-
+-- Gudang pusat tidak lagi tunggal: pertahankan penanda pusat yang sudah ada dan
+-- pastikan Gudang Pusat Sudirman aktif sebagai salah satu pusat.
 UPDATE master.outlets SET is_central_warehouse = TRUE, updated_at = CURRENT_TIMESTAMP
 WHERE code = 'OUT-JKT-01';
+
+-- Wilayah Jabodetabek: seluruh cabang mengacu ke Gudang Pusat Sudirman.
+UPDATE master.outlets o
+   SET default_source_outlet_id = central.id,
+       updated_at = CURRENT_TIMESTAMP
+  FROM master.outlets central
+ WHERE central.code = 'OUT-JKT-01'
+   AND o.id <> central.id
+   AND (o.code LIKE 'OUT-JKT-%' OR o.code LIKE 'OUT-BKS-%' OR o.code LIKE 'BXC-%')
+   AND o.default_source_outlet_id IS DISTINCT FROM central.id;
+
+-- Wilayah Batam: gunakan gudang pusat Batam bila tersedia, jika tidak gunakan
+-- gudang pusat yang aktif pertama. Tidak membuat outlet baru.
+UPDATE master.outlets o
+   SET default_source_outlet_id = central.id,
+       updated_at = CURRENT_TIMESTAMP
+  FROM LATERAL (
+      SELECT id FROM master.outlets
+       WHERE is_central_warehouse = TRUE AND is_active = TRUE
+       ORDER BY CASE WHEN code LIKE 'OUT-BTM%' THEN 0 ELSE 1 END, id
+       LIMIT 1
+  ) central
+ WHERE o.id <> central.id
+   AND o.code LIKE 'OUT-BTM-%'
+   AND o.default_source_outlet_id IS DISTINCT FROM central.id;
 
 -- -----------------------------------------------------------------------------
 -- 2. ATURAN DISKON VENDOR (4 TIPE)
@@ -66,7 +90,7 @@ VALUES
      'a1c8bd07-8531-4dd0-818f-14d47071bac5', 'OUTLET_REPLENISHMENT', 'URGENT', CURRENT_DATE + 3,
      'Permintaan perawat untuk stok filler dan botox cabang Bekasi.', 'SUBMITTED', NULL, NULL, NULL, NULL),
     ('e1000000-0000-4000-8000-000000000002', 'IR-202612-0002', 15, 7,
-     'bf0070d5-4242-4314-97a8-d2297a9e6499', 'TREATMENT_DEMAND', 'NORMAL', CURRENT_DATE + 7,
+     'bf0070d5-4242-4314-97a8-d2297a9e6499', 'CLINICAL_SERVICE', 'NORMAL', CURRENT_DATE + 7,
      'Kebutuhan treatment serum vitamin C minggu depan.', 'APPROVED',
      'bf0070d5-4242-4314-97a8-d2297a9e6499', CURRENT_TIMESTAMP - INTERVAL '2 days',
      '03ec0002-4300-45fe-9391-a038a5b54b47', CURRENT_TIMESTAMP - INTERVAL '1 day'),
@@ -76,7 +100,7 @@ VALUES
      'bf0070d5-4242-4314-97a8-d2297a9e6499', CURRENT_TIMESTAMP - INTERVAL '3 days',
      '03ec0002-4300-45fe-9391-a038a5b54b47', CURRENT_TIMESTAMP - INTERVAL '2 days'),
     ('e1000000-0000-4000-8000-000000000004', 'IR-202612-0004', 15, 6,
-     '2d392a97-f48c-4cbf-8538-af8f62c7e477', 'NEW_CAMPAIGN', 'NORMAL', CURRENT_DATE - 2,
+     '2d392a97-f48c-4cbf-8538-af8f62c7e477', 'CAMPAIGN_EVENT', 'NORMAL', CURRENT_DATE - 2,
      'Kebutuhan kampanye bulanan cabang Kemang.', 'FULFILLED',
      '2d392a97-f48c-4cbf-8538-af8f62c7e477', CURRENT_TIMESTAMP - INTERVAL '6 days',
      '03ec0002-4300-45fe-9391-a038a5b54b47', CURRENT_TIMESTAMP - INTERVAL '5 days')

@@ -35,7 +35,7 @@ type Repository struct{ db *pgxpool.Pool }
 
 func New(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 
-func (r *Repository) DB() *pgxpool.Pool              { return r.db }
+func (r *Repository) DB() *pgxpool.Pool                         { return r.db }
 func (r *Repository) Begin(ctx context.Context) (pgx.Tx, error) { return r.db.Begin(ctx) }
 
 func argument(index int) string { return "$" + strconv.Itoa(index) }
@@ -83,15 +83,15 @@ const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number,
 	` + shipmentBase
 
 var shipmentSortColumns = map[string]string{
-	"shipment_number":   "s.shipment_number",
-	"reference_number":  shipmentReferenceExpr,
-	"courier_name":      "cr.name",
-	"origin_city":       "s.origin_city",
-	"destination_city":  "s.destination_city",
+	"shipment_number":     "s.shipment_number",
+	"reference_number":    shipmentReferenceExpr,
+	"courier_name":        "cr.name",
+	"origin_city":         "s.origin_city",
+	"destination_city":    "s.destination_city",
 	"total_shipping_cost": shipmentFreightExpr,
-	"status":            "s.status",
-	"shipped_at":        "s.shipped_at",
-	"created_at":        "s.created_at",
+	"status":              "s.status",
+	"shipped_at":          "s.shipped_at",
+	"created_at":          "s.created_at",
 }
 
 func shipmentConditions(f domain.ShipmentFilter, outletScope *int) (string, []any) {
@@ -242,10 +242,14 @@ func (r *Repository) GetShipment(ctx context.Context, exec DBTX, id string) (*do
 }
 
 func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentID string) ([]domain.ShipmentItemRow, error) {
-	rows, err := exec.Query(ctx, `SELECT si.id::text, si.shipment_id::text, si.item_type, si.product_id, si.ingredient_id,
+	rows, err := exec.Query(ctx, `SELECT si.id::text, si.shipment_id::text, si.stock_transfer_item_id::text,
+		si.item_type, si.product_id, si.ingredient_id,
 		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), si.unit_id, u.code, si.batch_id::text, ib.batch_number,
 		si.quantity_shipped::text, si.quantity_received::text, si.quantity_damaged::text,
-		si.unit_value_amount::text, si.weight_gram::text, si.volume_cubic_centimeter::text, si.created_at
+		si.unit_value_amount::text,
+		COALESCE(NULLIF(si.weight_gram, 0), p.weight_gram, i.weight_gram, 0)::text,
+		COALESCE(NULLIF(si.volume_cubic_centimeter, 0), p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::text,
+		si.created_at
 		FROM delivery.shipment_items si
 		JOIN master.units u ON u.id = si.unit_id
 		LEFT JOIN master.products p ON p.id = si.product_id
@@ -260,7 +264,7 @@ func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentI
 	for rows.Next() {
 		var it domain.ShipmentItemRow
 		var qty, received, damaged, value, weight, volume string
-		if err := rows.Scan(&it.ID, &it.ShipmentID, &it.ItemType, &it.ProductID, &it.IngredientID,
+		if err := rows.Scan(&it.ID, &it.ShipmentID, &it.StockTransferItemID, &it.ItemType, &it.ProductID, &it.IngredientID,
 			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &it.BatchID, &it.BatchNumber,
 			&qty, &received, &damaged, &value, &weight, &volume, &it.CreatedAt); err != nil {
 			return nil, err
@@ -404,6 +408,20 @@ func (r *Repository) CreateShipment(ctx context.Context, exec DBTX, input domain
 	if input.ReferenceType == "STOCK_TRANSFER" {
 		if _, err := exec.Exec(ctx, `UPDATE inventory.stock_transfers SET shipment_id = $2::uuid, updated_at = NOW() WHERE id = $1::uuid`, input.ReferenceID, id); err != nil {
 			return "", fmt.Errorf("tautkan surat jalan ke transfer: %w", err)
+		}
+		// Tautkan setiap baris surat jalan ke baris transfer yang sesuai agar
+		// penerimaan fisik dapat disinkronkan tanpa menebak item.
+		if _, err := exec.Exec(ctx, `UPDATE delivery.shipment_items si
+			SET stock_transfer_item_id = matched.id
+			FROM inventory.stock_transfer_items matched
+			WHERE si.shipment_id = $2::uuid
+			  AND matched.stock_transfer_id = $1::uuid
+			  AND si.stock_transfer_item_id IS NULL
+			  AND matched.item_type = si.item_type
+			  AND matched.product_id IS NOT DISTINCT FROM si.product_id
+			  AND matched.ingredient_id IS NOT DISTINCT FROM si.ingredient_id
+			  AND matched.batch_id IS NOT DISTINCT FROM si.batch_id`, input.ReferenceID, id); err != nil {
+			return "", fmt.Errorf("tautkan item surat jalan ke item transfer: %w", err)
 		}
 	}
 	if input.ReferenceType == "PURCHASE_ORDER" {

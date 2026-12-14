@@ -183,6 +183,9 @@ func (s *Service) RejectPurchaseRequest(ctx context.Context, id, actorID string,
 	if err := s.repo.SetPurchaseRequestApproval(ctx, tx, id, 0, actorID, false, &trimmed); err != nil {
 		return err
 	}
+	if _, err := s.repo.RollbackPurchaseRequestLinks(ctx, tx, id, "REJECTED"); err != nil {
+		return err
+	}
 	oldValues := map[string]any{"status": request.Status}
 	newValues := auditIdentity(map[string]any{"status": "REJECTED", "rejection_reason": trimmed}, request.PurchaseRequestNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_REQUEST", id, "REJECTED", actorID, &request.DestinationOutletID, &trimmed, oldValues, newValues); err != nil {
@@ -202,6 +205,9 @@ func (s *Service) CancelPurchaseRequest(ctx context.Context, id, actorID string,
 		return err
 	}
 	if err := s.repo.UpdatePurchaseRequestStatus(ctx, tx, id, []string{"DRAFT", "SUBMITTED"}, "CANCELLED"); err != nil {
+		return err
+	}
+	if _, err := s.repo.RollbackPurchaseRequestLinks(ctx, tx, id, "CANCELLED"); err != nil {
 		return err
 	}
 	oldValues := map[string]any{"status": request.Status}

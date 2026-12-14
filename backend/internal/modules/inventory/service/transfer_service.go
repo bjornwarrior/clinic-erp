@@ -257,10 +257,6 @@ func (s *Service) ShipTransfer(ctx context.Context, id string, req domain.Transf
 	if req.ShippingCost < 0 {
 		return nil, fmt.Errorf("%w: biaya ongkos kirim tidak boleh negatif", ErrInvalidRequest)
 	}
-	if err := s.repo.UpsertShipment(ctx, tx, id, req.CourierID, trimmedPtr(req.TrackingNumber),
-		datePtr(req.EstimatedArrival), req.ShippingCost, trimmedPtr(req.Notes)); err != nil {
-		return nil, err
-	}
 
 	requestByItem := map[string]domain.TransferShipItem{}
 	for _, it := range req.Items {
@@ -642,7 +638,7 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 	}
 
-	if err := s.repo.MarkShipmentReceived(ctx, tx, id); err != nil {
+	if err := s.repo.SyncItemRequestDeliveriesForTransfer(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	finalStatus := "PARTIALLY_RECEIVED"
@@ -692,6 +688,66 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	return result, nil
 }
 
+// RejectTransfer refuses a requested transfer. It is separate from Cancel so
+// the audit trail keeps the reason distinct and the linked item request lines
+// are released in the same transaction.
+func (s *Service) RejectTransfer(ctx context.Context, id, reason, actorID string) (*domain.TransferRow, error) {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: alasan penolakan wajib diisi", ErrInvalidRequest)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	transfer, err := s.repo.GetTransfer(ctx, tx, id, true)
+	if err != nil {
+		return nil, err
+	}
+	if transfer.Status != "REQUESTED" && transfer.Status != "DRAFT" {
+		return nil, fmt.Errorf("%w: transfer berstatus %s tidak dapat ditolak", ErrInvalidRequest, transfer.Status)
+	}
+	released, err := s.repo.ReleaseReservationsBySource(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range released {
+		releaseName, releaseCode := s.itemAuditIdentityByID(ctx, tx, ref.ItemType, ref.ItemID)
+		releaseValues := auditIdentity(map[string]any{
+			"status":   "RELEASED",
+			"quantity": ref.Quantity,
+		}, transfer.TransferNumber, "", releaseName, releaseCode)
+		if err := s.repo.InsertAudit(ctx, tx, "STOCK_RESERVATION", ref.ID, "RELEASED", &ref.OutletID, actorID, &trimmed,
+			map[string]any{"status": "ACTIVE", "quantity": ref.Quantity}, releaseValues); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.repo.SetTransferStatus(ctx, tx, id, "REJECTED", nil); err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.RollbackTransferLinks(ctx, tx, id, "REJECTED"); err != nil {
+		return nil, err
+	}
+	rejectValues := auditIdentity(map[string]any{
+		"status":         "REJECTED",
+		"reason":         trimmed,
+		"released_locks": len(released),
+	}, transfer.TransferNumber, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", id, "REJECTED", &transfer.TargetOutletID, actorID, &trimmed,
+		map[string]any{"status": transfer.Status, "transfer_number": transfer.TransferNumber}, rejectValues); err != nil {
+		return nil, err
+	}
+	result, err := s.repo.GetTransfer(ctx, tx, id, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (s *Service) CancelTransfer(ctx context.Context, id, reason, actorID string) (*domain.TransferRow, error) {
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
@@ -723,6 +779,9 @@ func (s *Service) CancelTransfer(ctx context.Context, id, reason, actorID string
 		}
 	}
 	if err := s.repo.SetTransferStatus(ctx, tx, id, "CANCELLED", nil); err != nil {
+		return nil, err
+	}
+	if _, err := s.repo.RollbackTransferLinks(ctx, tx, id, "CANCELLED"); err != nil {
 		return nil, err
 	}
 	cancelValues := auditIdentity(map[string]any{

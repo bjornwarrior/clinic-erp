@@ -19,7 +19,13 @@ const transferSelect = `SELECT t.id::text, t.transfer_number, t.source_outlet_id
 	JOIN master.outlets to2 ON to2.id = t.target_outlet_id
 	LEFT JOIN iam.users ru ON ru.id = t.requested_by_user_id
 	LEFT JOIN iam.users au ON au.id = t.approved_by_user_id
-	LEFT JOIN inventory.stock_transfer_shipments s ON s.stock_transfer_id = t.id`
+	LEFT JOIN LATERAL (
+		SELECT s.id, s.estimated_arrival_at
+		FROM delivery.shipments s
+		WHERE s.reference_type = 'STOCK_TRANSFER' AND s.reference_id = t.id
+		  AND s.status <> 'CANCELLED'
+		ORDER BY s.created_at DESC, s.id DESC LIMIT 1
+	) s ON TRUE`
 
 // transferSortColumns is a strict whitelist: user input never reaches the SQL
 // string, only these pre-approved expressions.
@@ -29,7 +35,7 @@ var transferSortColumns = map[string]string{
 	"target_outlet_name": "to2.name",
 	"item_count":         "(SELECT COUNT(*) FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = t.id)",
 	"requested_at":       "t.requested_at",
-	"estimated_arrival":  "s.estimated_arrival",
+	"estimated_arrival":  "s.estimated_arrival_at",
 	"status":             "t.status",
 }
 
@@ -107,7 +113,13 @@ func (r *Repository) ListTransfers(ctx context.Context, f domain.TransferFilter)
 		JOIN master.outlets to2 ON to2.id = t.target_outlet_id
 		LEFT JOIN iam.users ru ON ru.id = t.requested_by_user_id
 		LEFT JOIN iam.users au ON au.id = t.approved_by_user_id
-		LEFT JOIN inventory.stock_transfer_shipments s ON s.stock_transfer_id = t.id`
+		LEFT JOIN LATERAL (
+			SELECT s.id, s.estimated_arrival_at
+			FROM delivery.shipments s
+			WHERE s.reference_type = 'STOCK_TRANSFER' AND s.reference_id = t.id
+			  AND s.status <> 'CANCELLED'
+			ORDER BY s.created_at DESC, s.id DESC LIMIT 1
+		) s ON TRUE`
 	var total int64
 	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+base+where, args...).Scan(&total); err != nil {
 		return nil, 0, nil, fmt.Errorf("count transfer: %w", err)
@@ -164,7 +176,7 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		return nil
 	}
 	rows, err := exec.Query(ctx, `SELECT ti.id::text, ti.stock_transfer_id::text, ti.item_type, ti.product_id, ti.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
+		COALESCE(p.unit_id, i.unit_id), COALESCE(p.sku, i.code), COALESCE(p.name, i.name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
 		ti.quantity_requested::float8, ti.quantity_sent::float8, ti.quantity_received::float8, ti.quantity_damaged::float8,
 		ti.unit_cost::float8, COALESCE(u.code, '')
 		FROM inventory.stock_transfer_items ti
@@ -182,7 +194,7 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 	for rows.Next() {
 		var parent string
 		var it domain.TransferItem
-		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID, &it.ItemCode, &it.ItemName,
+		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID, &it.UnitID, &it.ItemCode, &it.ItemName,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate, &it.QuantityRequested, &it.QuantitySent,
 			&it.QuantityReceived, &it.QuantityDamaged, &it.UnitCost, &it.UnitCode); err != nil {
 			return err
@@ -192,11 +204,15 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	srows, err := exec.Query(ctx, `SELECT s.stock_transfer_id::text, s.id::text, s.courier_id, c.name, s.tracking_number,
-		s.shipped_at::text, s.estimated_arrival::text, s.received_at::text, s.shipping_cost::float8, s.notes
-		FROM inventory.stock_transfer_shipments s
+	srows, err := exec.Query(ctx, `SELECT s.reference_id::text, s.id::text, s.courier_id, c.name, s.tracking_number,
+		s.shipped_at::text, s.estimated_arrival_at::text, s.delivered_at::text,
+		COALESCE((SELECT SUM(fc.amount * fc.exchange_rate) FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id), 0)::float8,
+		s.notes
+		FROM delivery.shipments s
 		LEFT JOIN master.couriers c ON c.id = s.courier_id
-		WHERE s.stock_transfer_id = ANY($1::uuid[])`, ids)
+		WHERE s.reference_type = 'STOCK_TRANSFER' AND s.reference_id = ANY($1::uuid[])
+		  AND s.status <> 'CANCELLED'
+		ORDER BY s.created_at ASC, s.id ASC`, ids)
 	if err != nil {
 		return fmt.Errorf("ambil pengiriman transfer: %w", err)
 	}
@@ -209,7 +225,9 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 			&sh.ShippedAt, &sh.EstimatedArrival, &sh.ReceivedAt, &sh.ShippingCost, &sh.Notes); err != nil {
 			return err
 		}
-		shipments[parent] = &sh
+		if _, exists := shipments[parent]; !exists {
+			shipments[parent] = &sh
+		}
 	}
 	for i := range items {
 		if list, ok := byTransfer[items[i].ID]; ok {
@@ -302,31 +320,6 @@ func (r *Repository) SetTransferStatus(ctx context.Context, exec DBTX, id, statu
 	query += ` WHERE id = $2::uuid`
 	if _, err := exec.Exec(ctx, query, args...); err != nil {
 		return fmt.Errorf("ubah status transfer: %w", err)
-	}
-	return nil
-}
-
-func (r *Repository) UpsertShipment(ctx context.Context, exec DBTX, transferID string, courierID *int, trackingNumber *string, estimatedArrival *string, shippingCost float64, notes *string) error {
-	_, err := exec.Exec(ctx, `INSERT INTO inventory.stock_transfer_shipments
-		(stock_transfer_id, courier_id, tracking_number, shipped_at, estimated_arrival, shipping_cost, notes)
-		VALUES ($1::uuid, $2, $3, NOW(), $4::date, $5, $6)
-		ON CONFLICT (stock_transfer_id) DO UPDATE SET
-			courier_id = EXCLUDED.courier_id, tracking_number = EXCLUDED.tracking_number,
-			shipped_at = NOW(), estimated_arrival = EXCLUDED.estimated_arrival,
-			shipping_cost = EXCLUDED.shipping_cost,
-			notes = EXCLUDED.notes, updated_at = NOW()`,
-		transferID, courierID, trackingNumber, estimatedArrival, shippingCost, notes)
-	if err != nil {
-		return fmt.Errorf("simpan pengiriman: %w", err)
-	}
-	return nil
-}
-
-func (r *Repository) MarkShipmentReceived(ctx context.Context, exec DBTX, transferID string) error {
-	_, err := exec.Exec(ctx, `UPDATE inventory.stock_transfer_shipments SET received_at = COALESCE(received_at, NOW()), updated_at = NOW()
-		WHERE stock_transfer_id = $1::uuid`, transferID)
-	if err != nil {
-		return fmt.Errorf("tandai pengiriman diterima: %w", err)
 	}
 	return nil
 }

@@ -17,6 +17,87 @@ type Service struct{ repo *repository.Repository }
 
 func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
 
+func (s *Service) SearchDocuments(ctx context.Context, query string, limit int) ([]domain.SearchResult, error) {
+	rows, err := s.repo.SearchDocuments(ctx, s.repo.DB(), strings.TrimSpace(query), limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].DocumentTypeLabel = documentTypeLabel(rows[i].DocumentType)
+		rows[i].StatusLabel = statusLabel(rows[i].Status)
+		rows[i].StatusTone = statusTone(rows[i].Status)
+	}
+	return rows, nil
+}
+
+var documentTypeLabels = map[string]string{
+	"ITEM_REQUEST":     "Permintaan Barang",
+	"PURCHASE_REQUEST": "Permintaan Pembelian",
+	"PURCHASE_ORDER":   "Pesanan Pembelian",
+	"GOODS_RECEIPT":    "Penerimaan Barang",
+	"STOCK_TRANSFER":   "Transfer Stok",
+	"SHIPMENT":         "Surat Jalan",
+	"VENDOR_BILL":      "Faktur Pemasok",
+	"DEBIT_NOTE":       "Nota Debit",
+}
+
+func documentTypeLabel(value string) string {
+	if label, ok := documentTypeLabels[strings.ToUpper(strings.TrimSpace(value))]; ok {
+		return label
+	}
+	return "Dokumen"
+}
+
+var statusLabelMap = map[string]string{
+	"DRAFT":               "Draf",
+	"SUBMITTED":           "Diajukan",
+	"VALIDATED_BY_MANAGER": "Divalidasi Manajer",
+	"APPROVED":            "Disetujui",
+	"PROCESSING":          "Diproses",
+	"PARTIALLY_FULFILLED": "Terpenuhi Sebagian",
+	"FULFILLED":           "Terpenuhi",
+	"REJECTED":            "Ditolak",
+	"CANCELLED":           "Dibatalkan",
+	"REQUESTED":           "Diminta",
+	"IN_TRANSIT":          "Dalam Perjalanan",
+	"PARTIALLY_RECEIVED":  "Diterima Sebagian",
+	"COMPLETED":           "Selesai",
+	"DELIVERED":           "Terkirim",
+	"PARTIALLY_ORDERED":   "Dipesan Sebagian",
+	"ORDERED":             "Dipesan",
+	"RECEIVED":            "Diterima",
+	"PAID":                "Lunas",
+	"PARTIALLY_PAID":      "Dibayar Sebagian",
+	"UNPAID":              "Belum Dibayar",
+	"MATCHED":             "Cocok",
+	"PENDING":             "Menunggu",
+	"DISCREPANCY":         "Selisih",
+	"FORCE_APPROVED":      "Disetujui Paksa",
+	"PENDING_APPROVAL":    "Menunggu Persetujuan",
+}
+
+func statusLabel(value string) string {
+	key := strings.ToUpper(strings.TrimSpace(value))
+	if label, ok := statusLabelMap[key]; ok {
+		return label
+	}
+	return strings.ReplaceAll(strings.Title(strings.ToLower(strings.ReplaceAll(key, "_", " "))), " ", " ")
+}
+
+func statusTone(value string) string {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "FULFILLED", "COMPLETED", "DELIVERED", "RECEIVED", "PAID", "MATCHED", "APPROVED", "FORCE_APPROVED":
+		return "emerald"
+	case "REJECTED", "CANCELLED", "DISCREPANCY", "FAILED":
+		return "rose"
+	case "SUBMITTED", "PENDING", "PENDING_APPROVAL", "IN_TRANSIT", "PROCESSING", "PARTIALLY_FULFILLED",
+		"PARTIALLY_RECEIVED", "PARTIALLY_ORDERED", "PARTIALLY_PAID", "UNPAID", "REQUESTED", "ORDERED":
+		return "amber"
+	default:
+		return "slate"
+	}
+}
+
 var supportedTypes = map[string]bool{
 	"ITEM_REQUEST": true, "PURCHASE_REQUEST": true, "PURCHASE_ORDER": true,
 	"GOODS_RECEIPT": true, "STOCK_TRANSFER": true, "SHIPMENT": true,

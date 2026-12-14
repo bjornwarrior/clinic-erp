@@ -7,6 +7,7 @@ type TransferItem struct {
 	ItemType             string   `json:"item_type"`
 	ProductID            *int     `json:"product_id"`
 	IngredientID         *int     `json:"ingredient_id"`
+	UnitID               int      `json:"unit_id"`
 	ItemCode             string   `json:"item_code"`
 	ItemName             string   `json:"item_name"`
 	BatchID              *string  `json:"batch_id"`

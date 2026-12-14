@@ -45,9 +45,15 @@ export interface LineageResult {
   timeline: LineageTimelineEvent[]
 }
 
-export interface LineageDocumentOption {
-  id: string
-  number: string
-  subtitle: string
+export interface LineageSearchResult {
+  document_type: LineageDocumentType
+  document_type_label: string
+  document_id: string
+  document_number: string
   status: string
+  status_label: string
+  status_tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 'primary' | 'orange'
+  counterparty_name: string
+  document_date: string | null
+  total_amount: string | number
 }

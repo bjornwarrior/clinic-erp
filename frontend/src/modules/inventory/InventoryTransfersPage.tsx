@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, CheckCircle2, PackageCheck, PackageX, Plus, Search, Send, Trash2, Truck } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -806,11 +807,14 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
                   </PermissionGuard>
                 )}
                 {canShip && (
-                  <PermissionGuard permission="inventory:transfer:request">
-                    <Button variant="primary" onClick={() => setMode('ship')}>
+                  <PermissionGuard permission="delivery:shipment:create">
+                    <Link
+                      to={`/delivery/shipments?reference_type=STOCK_TRANSFER&reference_id=${transfer.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:opacity-90"
+                    >
                       <Truck className="h-3.5 w-3.5" />
-                      Input Kurir & Kirim
-                    </Button>
+                      Proses Pengiriman (Surat Jalan)
+                    </Link>
                   </PermissionGuard>
                 )}
                 {canReceive && (

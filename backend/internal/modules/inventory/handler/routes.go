@@ -50,6 +50,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/transfers/:id/ship", h.ShipTransfer, mw.RequirePermission("inventory:transfer:request"))
 	g.POST("/transfers/:id/receive", h.ReceiveTransfer, mw.RequirePermission("inventory:transfer:request"))
 	g.POST("/transfers/:id/cancel", h.CancelTransfer, mw.RequirePermission("inventory:transfer:request"))
+	g.POST("/transfers/:id/reject", h.RejectTransfer, mw.RequirePermission("inventory:transfer:approve"))
 
 	// --- Sprint 3.2: Stock opname & adjustments -------------------------------
 	g.GET("/opname", h.ListStockCounts, mw.RequirePermission("inventory:opname:manage"))
@@ -78,6 +79,9 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.GET("/item-requests/options", h.ItemRequestOptions, mw.RequirePermission("inventory:item_request:read"))
 	g.GET("/item-requests", h.ListItemRequests, mw.RequirePermission("inventory:item_request:read"))
 	g.GET("/item-requests/triage", h.ListTriageLines, mw.RequirePermission("inventory:item_request:triage"))
+	g.GET("/item-requests/convertible-lines", h.ListConvertibleItemRequestLines, mw.RequirePermission("inventory:item_request:triage"))
+	g.POST("/item-requests/bulk/purchase-request", h.BulkTriagePurchaseRequests, mw.RequirePermission("inventory:item_request:triage"))
+	g.POST("/item-requests/bulk/transfer", h.BulkTriageTransfers, mw.RequirePermission("inventory:item_request:triage"))
 	g.GET("/item-requests/:id", h.GetItemRequest, mw.RequirePermission("inventory:item_request:read"))
 	g.POST("/item-requests", h.CreateItemRequest, mw.RequirePermission("inventory:item_request:create"))
 	g.POST("/item-requests/:id/submit", h.SubmitItemRequest, mw.RequirePermission("inventory:item_request:create"))

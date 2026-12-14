@@ -101,6 +101,14 @@ func (r *Repository) ListPurchaseRequests(ctx context.Context, f domain.Purchase
 		(SELECT COUNT(*)::int FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
 		(SELECT COALESCE(SUM(pri.quantity_requested), 0)::text FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
 		(SELECT COALESCE(SUM(pri.quantity_ordered), 0)::text FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
+		ARRAY(
+			SELECT DISTINCT ir.item_request_number
+			FROM inventory.item_request_purchase_request_links l
+			JOIN inventory.item_requests ir ON ir.id = l.item_request_id
+			WHERE l.purchase_request_id = pr.id AND l.status IN ('ACTIVE', 'FULFILLED')
+			UNION
+			SELECT ir2.item_request_number FROM inventory.item_requests ir2 WHERE ir2.id = pr.item_request_id
+		),
 		pr.created_at, pr.updated_at
 		` + purchaseRequestBase + " " + where + " ORDER BY " +
 		sortedClause(f.SortBy, f.SortDir, purchaseRequestSortColumns, "pr.created_at DESC") +
@@ -124,7 +132,7 @@ func (r *Repository) ListPurchaseRequests(ctx context.Context, f domain.Purchase
 			&expected, &row.Notes, &row.Status,
 			&l1ID, &l1Name, &row.ApprovalLevel1At,
 			&l2ID, &l2Name, &row.ApprovalLevel2At,
-			&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.CreatedAt, &row.UpdatedAt); err != nil {
+			&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			return nil, 0, nil, err
 		}
 		if expected != "" {
@@ -155,6 +163,14 @@ func (r *Repository) GetPurchaseRequest(ctx context.Context, exec DBTX, id strin
 		(SELECT COUNT(*)::int FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
 		(SELECT COALESCE(SUM(pri.quantity_requested), 0)::text FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
 		(SELECT COALESCE(SUM(pri.quantity_ordered), 0)::text FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
+		ARRAY(
+			SELECT DISTINCT ir.item_request_number
+			FROM inventory.item_request_purchase_request_links l
+			JOIN inventory.item_requests ir ON ir.id = l.item_request_id
+			WHERE l.purchase_request_id = pr.id AND l.status IN ('ACTIVE', 'FULFILLED')
+			UNION
+			SELECT ir2.item_request_number FROM inventory.item_requests ir2 WHERE ir2.id = pr.item_request_id
+		),
 		pr.created_at, pr.updated_at
 		`+purchaseRequestBase+` WHERE pr.id = $1`, id).Scan(
 		&row.ID, &row.PurchaseRequestNumber, &row.RequestedByUserID, &row.RequesterName,
@@ -162,7 +178,7 @@ func (r *Repository) GetPurchaseRequest(ctx context.Context, exec DBTX, id strin
 		&row.BuyerCompanyID, &row.CompanyName, &row.Purpose, &row.Urgency, &row.Priority,
 		&expected, &row.Notes, &row.Status,
 		&l1ID, &l1Name, &row.ApprovalLevel1At, &l2ID, &l2Name, &row.ApprovalLevel2At,
-		&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.CreatedAt, &row.UpdatedAt)
+		&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.CreatedAt, &row.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -330,6 +346,107 @@ func (r *Repository) SetPurchaseRequestApproval(ctx context.Context, exec DBTX, 
 
 // PurchaseRequestItemsForUpdate locks the remaining quantities before an order
 // conversion so two POs cannot oversubscribe the same PR line.
+// RollbackPurchaseRequestLinks detaches a rejected or cancelled purchase
+// request from every item request line it was created for. It runs in the same
+// transaction as the status change so the item request never keeps a phantom
+// allocation.
+func (r *Repository) RollbackPurchaseRequestLinks(ctx context.Context, exec DBTX, purchaseRequestID, linkStatus string) ([]string, error) {
+	rows, err := exec.Query(ctx, `SELECT DISTINCT item_request_id::text
+		FROM (
+			SELECT item_request_id FROM inventory.item_request_purchase_request_links WHERE purchase_request_id = $1::uuid
+			UNION
+			SELECT item_request_id FROM inventory.item_request_fulfillments WHERE purchase_request_id = $1::uuid
+		) affected`, purchaseRequestID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil permintaan barang terkait: %w", err)
+	}
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+
+	if _, err := exec.Exec(ctx, `UPDATE inventory.item_request_purchase_request_links
+		SET status = $2, updated_at = NOW()
+		WHERE purchase_request_id = $1::uuid AND status = 'ACTIVE'`, purchaseRequestID, linkStatus); err != nil {
+		return nil, fmt.Errorf("tandai tautan permintaan pembelian: %w", err)
+	}
+
+	if _, err := exec.Exec(ctx, `WITH alloc AS (
+			SELECT item_request_item_id, quantity FROM inventory.item_request_purchase_request_links
+			WHERE purchase_request_id = $1::uuid AND status = $2
+			UNION ALL
+			SELECT f.item_request_item_id, f.allocated_quantity FROM inventory.item_request_fulfillments f
+			WHERE f.purchase_request_id = $1::uuid
+			  AND NOT EXISTS (SELECT 1 FROM inventory.item_request_purchase_request_links l
+			                  WHERE l.purchase_request_id = $1::uuid)
+		), delta AS (
+			SELECT item_request_item_id, SUM(quantity) qty FROM alloc GROUP BY item_request_item_id
+		)
+		UPDATE inventory.item_request_items iri
+		SET quantity_purchased = GREATEST(0, iri.quantity_purchased - d.qty)
+		FROM delta d WHERE iri.id = d.item_request_item_id`, purchaseRequestID, linkStatus); err != nil {
+		return nil, fmt.Errorf("kembalikan alokasi permintaan pembelian: %w", err)
+	}
+
+	if err := r.recalculateItemRequestStatuses(ctx, exec, ids); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// recalculateItemRequestStatuses keeps the item request lifecycle consistent
+// with physical delivery and remaining allocations. It mirrors the inventory
+// module rule so a rollback from purchasing lands on the same status.
+func (r *Repository) recalculateItemRequestStatuses(ctx context.Context, exec DBTX, ids []string) error {
+	for _, id := range ids {
+		var status string
+		if err := exec.QueryRow(ctx, `SELECT status FROM inventory.item_requests WHERE id = $1::uuid FOR UPDATE`, id).Scan(&status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return err
+		}
+		switch status {
+		case "APPROVED", "PROCESSING", "PARTIALLY_FULFILLED", "FULFILLED":
+		default:
+			continue
+		}
+		var total, fullyDelivered, anyDelivered, anyAllocated int
+		if err := exec.QueryRow(ctx, `SELECT
+			COUNT(*)::int,
+			COUNT(*) FILTER (WHERE quantity_delivered >= quantity_requested)::int,
+			COUNT(*) FILTER (WHERE quantity_delivered > 0)::int,
+			COUNT(*) FILTER (WHERE quantity_transferred + quantity_purchased > quantity_delivered)::int
+			FROM inventory.item_request_items WHERE item_request_id = $1::uuid`, id).
+			Scan(&total, &fullyDelivered, &anyDelivered, &anyAllocated); err != nil {
+			return err
+		}
+		next := status
+		switch {
+		case total > 0 && fullyDelivered == total:
+			next = "FULFILLED"
+		case anyDelivered > 0:
+			next = "PARTIALLY_FULFILLED"
+		case anyAllocated > 0:
+			next = "PROCESSING"
+		default:
+			next = "APPROVED"
+		}
+		if status != next {
+			if _, err := exec.Exec(ctx, `UPDATE inventory.item_requests SET status = $2, updated_at = NOW() WHERE id = $1::uuid`, id, next); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (r *Repository) PurchaseRequestItemsForUpdate(ctx context.Context, exec DBTX, requestID string) ([]domain.PurchaseRequestItemRow, error) {
 	if _, err := exec.Exec(ctx, `SELECT 1 FROM purchasing.purchase_requests WHERE id = $1 FOR UPDATE`, requestID); err != nil {
 		return nil, fmt.Errorf("kunci permintaan pembelian: %w", err)
@@ -386,6 +503,14 @@ func (r *Repository) ApprovedPurchaseRequests(ctx context.Context, outletScope *
 		(SELECT COUNT(*)::int FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
 		(SELECT COALESCE(SUM(pri.quantity_requested), 0)::text FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
 		(SELECT COALESCE(SUM(pri.quantity_ordered), 0)::text FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
+		ARRAY(
+			SELECT DISTINCT ir.item_request_number
+			FROM inventory.item_request_purchase_request_links l
+			JOIN inventory.item_requests ir ON ir.id = l.item_request_id
+			WHERE l.purchase_request_id = pr.id AND l.status IN ('ACTIVE', 'FULFILLED')
+			UNION
+			SELECT ir2.item_request_number FROM inventory.item_requests ir2 WHERE ir2.id = pr.item_request_id
+		),
 		pr.created_at, pr.updated_at
 		`+purchaseRequestBase+` `+where+` ORDER BY pr.created_at DESC LIMIT 100`, args...)
 	if err != nil {

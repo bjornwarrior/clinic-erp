@@ -98,6 +98,28 @@ func (h *Handler) ReceiveTransfer(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "penerimaan transfer berhasil dicatat", res)
 }
 
+func (h *Handler) RejectTransfer(c echo.Context) error {
+	userID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := c.Bind(&body); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format payload tidak valid", nil)
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		return response.JSON(c, http.StatusBadRequest, "alasan penolakan wajib diisi", nil)
+	}
+	res, err := h.service.RejectTransfer(c.Request().Context(), c.Param("id"), reason, userID)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal menolak transfer")
+	}
+	return response.JSON(c, http.StatusOK, "transfer berhasil ditolak", res)
+}
+
 func (h *Handler) CancelTransfer(c echo.Context) error {
 	userID, _, err := h.actorUUID(c)
 	if err != nil {

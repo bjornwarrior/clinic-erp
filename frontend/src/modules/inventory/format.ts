@@ -369,6 +369,7 @@ export const ITEM_REQUEST_STATUS_LABEL: Record<string, string> = {
   SUBMITTED: 'Menunggu Validasi Manajer',
   VALIDATED_BY_MANAGER: 'Menunggu Persetujuan HO',
   APPROVED: 'Disetujui',
+  PROCESSING: 'Sedang Diproses',
   PARTIALLY_FULFILLED: 'Dipenuhi Sebagian',
   FULFILLED: 'Selesai Dipenuhi',
   REJECTED: 'Ditolak',
@@ -387,9 +388,10 @@ export function itemRequestStatusTone(value: string): BadgeTone {
       return 'success'
     case 'SUBMITTED':
     case 'VALIDATED_BY_MANAGER':
+    case 'PROCESSING':
       return 'warning'
     case 'PARTIALLY_FULFILLED':
-      return 'info'
+      return 'orange'
     case 'REJECTED':
       return 'danger'
     default:
@@ -408,10 +410,10 @@ export function fulfillmentChannelLabel(value: string | null | undefined): strin
 }
 
 export const ITEM_REQUEST_PURPOSE_LABEL: Record<string, string> = {
-  STOCK_REPLENISHMENT: 'Pengisian Ulang Stok',
-  OUTLET_REQUISITION: 'Permintaan Cabang',
-  PROJECT: 'Proyek',
-  MAINTENANCE: 'Perawatan',
+  OUTLET_REPLENISHMENT: 'Pengisian Ulang Stok Cabang',
+  CLINICAL_SERVICE: 'Kebutuhan Layanan Klinis',
+  URGENT_SHORTAGE: 'Kekurangan Mendesak',
+  CAMPAIGN_EVENT: 'Kampanye atau Acara',
   OTHER: 'Lainnya',
 }
 

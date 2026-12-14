@@ -200,3 +200,37 @@ E2E mencakup: KPI + grid filter + sorting, pembuatan surat jalan dari dokumen re
 4. **Pengiriman:** **Tandai Siap Kirim** → **Berangkatkan** → setelah barang tiba, **Catat Bukti Terima** (nama penerima wajib).
 5. **Penelusuran:** tombol **Lihat Alur Dokumen** membuka graf dua arah di `/supply-chain/lineage?type=SHIPMENT&id=...`.
 6. **Audit:** `/logistics/audit-logs` menampilkan seluruh aktivitas surat jalan, biaya, status, dan bukti terima tanpa UUID mentah atau dump JSON.
+
+## 9. Penyempurnaan SSOT Pengiriman Transfer & Alur Terpadu (Desember 2026)
+
+### 9.1 Delivery sebagai Satu-Satunya Sumber Surat Jalan
+- Seluruh surat jalan `STOCK_TRANSFER` kini hanya berada di `delivery.shipments` dan `delivery.shipment_items`.
+- Tabel lama `inventory.stock_transfer_shipments` dimigrasikan datanya lalu dihapus. Migrasi `20261213140000_supply_chain_flow_refinements` bersifat idempoten dan dapat dibalik.
+- `delivery.shipment_items.stock_transfer_item_id` menautkan baris surat jalan ke baris transfer sehingga penerimaan fisik dapat disinkronkan tanpa menebak item.
+
+### 9.2 Membuat Surat Jalan dari Transfer
+- Tombol pada detail transfer berstatus `APPROVED` berubah menjadi **Proses Pengiriman (Surat Jalan)** dan membuka `/delivery/shipments?reference_type=STOCK_TRANSFER&reference_id=<id>`.
+- Modal **Buat Surat Jalan** kini menerima referensi `STOCK_TRANSFER`, memuat item transfer (sisa kuantitas, batch, nilai satuan), serta mengisi cabang asal/tujuan dari transfer.
+- Aksi `DispatchShipment` memindahkan status transfer ke `IN_TRANSIT` melalui service inventory; `DeliverShipment` menuntaskan mutasi stok, status `COMPLETED`, `quantity_delivered`, dan status Item Request.
+
+```mermaid
+sequenceDiagram
+    participant TRF as Detail Transfer
+    participant DEL as Delivery
+    participant INV as Inventory
+    TRF->>DEL: Proses Pengiriman (Surat Jalan)
+    DEL->>DEL: Buat SHIPMENT (DRAFT)
+    DEL->>DEL: Manifest / Dispatch
+    DEL->>INV: ShipTransfer (mutasi keluar)
+    DEL->>INV: ReceiveTransfer (mutasi masuk)
+    INV-->>DEL: quantity_delivered & status IR tersinkron
+```
+
+### 9.3 Pencarian Dokumen pada Alur Terpadu
+- `GET /api/v1/supply-chain/lineage/search?q=<kata kunci>` mengembalikan `document_type`, `document_type_label`, `document_id`, `document_number`, `status`, `status_label`, `status_tone`, `counterparty_name`, `document_date`, dan `total_amount`.
+- Halaman `/supply-chain/lineage` mengganti dua dropdown lama dengan satu kotak pencarian AJAX ber-debounce **300 ms**; hasil dikelompokkan dengan label jenis dokumen dan badge status.
+- Perbaikan `SQLSTATE 42703` pada `goods_receipt_id`: faktur pemasok terhubung ke PO, lalu ke GRN melalui `purchasing.three_way_matches.goods_receipt_id`; nota debit memakai `goods_receipt_id` langsung. Kedelapan tipe dokumen awal dapat ditelusuri.
+
+### 9.4 Verifikasi
+- `TestLineageSupportsAllStartTypesAndSearch` menelusuri kedelapan tipe dokumen dan memvalidasi hasil endpoint pencarian.
+- Playwright `delivery-and-lineage.spec.ts` mencakup pembuatan surat jalan, dispatch, bukti terima, dan pencarian alur dokumen.

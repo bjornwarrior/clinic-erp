@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, FileStack, GitBranch, Search, Waypoints } from 'lucide-react'
-import { useMemo } from 'react'
+import { ArrowRight, FileStack, GitBranch, Search, Waypoints, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import {
@@ -11,21 +11,15 @@ import {
   Field,
   LoadingBlock,
   PageHeader,
-  SelectInput,
   StatCard,
+  TextInput,
 } from '../catalog/ui'
 import { formatRupiah } from '../catalog/format'
 import { formatDateID, formatDateTimeID } from '../purchasing/format'
-import { deliveryApi } from '../delivery/api'
 import { shipmentStatusLabel, shipmentStatusTone } from '../delivery/format'
-import { inventoryApi } from '../inventory/api'
 import { itemRequestStatusLabel, itemRequestStatusTone, transferStatusLabel, transferStatusTone } from '../inventory/format'
-import { purchasingApi } from '../purchasing/api'
 import { LINEAGE_DOCUMENT_LABELS, LINEAGE_STAGE_ORDER, supplyChainApi } from './api'
-import type { LineageDocumentOption, LineageNode, LineageResult } from './types'
-import type { LineageDocumentType } from './types'
-
-const MAX_OPTIONS = 100
+import type { LineageDocumentType, LineageNode, LineageResult, LineageSearchResult } from './types'
 
 function purchaseStatusTone(status: string) {
   if (['APPROVED', 'POSTED', 'PAID', 'RECEIVED', 'COMPLETED', 'ISSUED', 'ACCEPTED', 'FULFILLED'].includes(status)) return 'success' as const
@@ -48,89 +42,27 @@ function statusTone(type: LineageDocumentType, status: string) {
   return purchaseStatusTone(status)
 }
 
-async function loadDocumentOptions(type: LineageDocumentType): Promise<LineageDocumentOption[]> {
-  const filter = { page: 1, limit: MAX_OPTIONS }
-  if (type === 'PURCHASE_ORDER') {
-    const res = await purchasingApi.listOrders(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.purchase_order_number,
-      subtitle: `${row.vendor_name} · ${row.outlet_name}`,
-      status: row.status,
-    }))
-  }
-  if (type === 'PURCHASE_REQUEST') {
-    const res = await purchasingApi.listRequests(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.purchase_request_number,
-      subtitle: `${row.department_name} · ${row.outlet_name}`,
-      status: row.status,
-    }))
-  }
-  if (type === 'GOODS_RECEIPT') {
-    const res = await purchasingApi.listReceipts(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.goods_receipt_number,
-      subtitle: `${row.vendor_name} · ${row.outlet_name}`,
-      status: row.status,
-    }))
-  }
-  if (type === 'VENDOR_BILL') {
-    const res = await purchasingApi.listBills(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.vendor_bill_number,
-      subtitle: `${row.vendor_name} · ${row.outlet_name}`,
-      status: row.payment_status,
-    }))
-  }
-  if (type === 'DEBIT_NOTE') {
-    const res = await purchasingApi.listReturns(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.debit_note_number,
-      subtitle: `${row.vendor_name} · ${row.outlet_name}`,
-      status: row.status,
-    }))
-  }
-  if (type === 'ITEM_REQUEST') {
-    const res = await inventoryApi.listItemRequests(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.item_request_number,
-      subtitle: `${row.department_name} · ${row.requesting_outlet_name}`,
-      status: row.status,
-    }))
-  }
-  if (type === 'STOCK_TRANSFER') {
-    const res = await inventoryApi.listTransfers(filter)
-    return res.data.map((row) => ({
-      id: row.id,
-      number: row.transfer_number,
-      subtitle: `${row.source_outlet_name} → ${row.target_outlet_name}`,
-      status: row.status,
-    }))
-  }
-  const res = await deliveryApi.listShipments(filter)
-  return res.items.map((row) => ({
-    id: row.id,
-    number: row.shipment_number,
-    subtitle: `${row.courier_name} · ${row.target_outlet_name ?? row.destination_city ?? '-'}`,
-    status: row.status,
-  }))
-}
-
 export function SupplyChainLineagePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const documentType = (searchParams.get('type') ?? 'PURCHASE_ORDER') as LineageDocumentType
   const documentId = searchParams.get('id') ?? ''
 
-  const optionsQuery = useQuery({
-    queryKey: ['lineage-document-options', documentType],
-    queryFn: () => loadDocumentOptions(documentType),
-    staleTime: 30_000,
+  const [searchInput, setSearchInput] = useState('')
+  const [searchTerm, setSearchTerm] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [selected, setSelected] = useState<LineageSearchResult | null>(null)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchTerm(searchInput.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [searchInput])
+
+  const searchQuery = useQuery({
+    queryKey: ['lineage-search', searchTerm],
+    queryFn: () => supplyChainApi.searchDocuments(searchTerm),
+    enabled: searchTerm.length >= 2,
+    staleTime: 15_000,
+    retry: false,
   })
 
   const lineageQuery = useQuery({
@@ -150,14 +82,26 @@ export function SupplyChainLineagePage() {
     return { documents: result.nodes.length, stages: stages.size, amount, lastDate: last?.occurred_at ?? null }
   }, [result])
 
-  const setParam = (type: LineageDocumentType, id: string) => {
+  const chooseDocument = (result: LineageSearchResult) => {
     const next = new URLSearchParams()
-    next.set('type', type)
-    if (id) next.set('id', id)
+    next.set('type', result.document_type)
+    next.set('id', result.document_id)
     setSearchParams(next, { replace: true })
+    setSelected(result)
+    setSearchInput(result.document_number)
+    setSearchTerm('')
+    setSearchOpen(false)
   }
 
-  const selectedOption = (optionsQuery.data ?? []).find((option) => option.id === documentId)
+  const resetSelection = () => {
+    setSearchParams(new URLSearchParams(), { replace: true })
+    setSelected(null)
+    setSearchInput('')
+    setSearchTerm('')
+    setSearchOpen(false)
+  }
+
+  const results = searchQuery.data ?? []
   const stageGroups = useMemo(() => {
     if (!result) return []
     return LINEAGE_STAGE_ORDER.map((type) => ({
@@ -189,51 +133,87 @@ export function SupplyChainLineagePage() {
 
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-3">
-            <Field label="Jenis Dokumen">
-              <SelectInput
-                aria-label="Pilih jenis dokumen alur"
-                value={documentType}
-                onChange={(event) => setParam(event.target.value as LineageDocumentType, '')}
-              >
-                {LINEAGE_STAGE_ORDER.map((type) => (
-                  <option key={type} value={type}>{LINEAGE_DOCUMENT_LABELS[type]}</option>
-                ))}
-              </SelectInput>
+          <div className="relative md:col-span-2 lg:col-span-10">
+            <Field label="Cari Dokumen Rantai Pasok">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <TextInput
+                  aria-label="Cari nomor dokumen alur"
+                  className="pl-9"
+                  placeholder="Ketik nomor permintaan, pesanan, penerimaan, transfer, surat jalan, faktur, atau nota debit..."
+                  value={searchInput}
+                  onChange={(event) => {
+                    setSearchInput(event.target.value)
+                    setSearchOpen(true)
+                  }}
+                  onFocus={() => setSearchOpen(true)}
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    aria-label="Bersihkan pencarian dokumen"
+                    onClick={() => {
+                      setSearchInput('')
+                      setSearchTerm('')
+                      setSearchOpen(false)
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </Field>
-          </div>
-          <div className="lg:col-span-7">
-            <Field label="Dokumen Sumber">
-              <SelectInput
-                aria-label="Pilih dokumen alur"
-                value={documentId}
-                onChange={(event) => setParam(documentType, event.target.value)}
-                disabled={optionsQuery.isLoading}
-              >
-                <option value="">{optionsQuery.isLoading ? 'Memuat dokumen...' : 'Pilih dokumen'}</option>
-                {(optionsQuery.data ?? []).map((option) => (
-                  <option key={option.id} value={option.id}>{option.number}</option>
-                ))}
-              </SelectInput>
-            </Field>
+            {searchOpen && searchTerm.length >= 2 && (
+              <div className="absolute z-30 mt-1 max-h-80 w-full overflow-y-auto rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-lg">
+                {searchQuery.isLoading ? (
+                  <p className="px-3 py-3 text-xs text-[var(--text-secondary)]">Mencari dokumen...</p>
+                ) : searchQuery.isError ? (
+                  <p className="px-3 py-3 text-xs text-rose-600">Gagal mencari dokumen. Coba lagi.</p>
+                ) : results.length === 0 ? (
+                  <p className="px-3 py-3 text-xs text-[var(--text-secondary)]">Tidak ada dokumen yang cocok dengan kata kunci tersebut.</p>
+                ) : (
+                  <ul className="divide-y divide-[var(--border-card)]">
+                    {results.map((result) => (
+                      <li key={`${result.document_type}-${result.document_id}`}>
+                        <button
+                          type="button"
+                          onClick={() => chooseDocument(result)}
+                          className="flex w-full items-start justify-between gap-3 px-3 py-2.5 text-left transition hover:bg-[var(--bg-muted)]"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">{result.document_number}</span>
+                              <span className="text-[10px] uppercase tracking-wide text-[var(--text-secondary)]">{result.document_type_label}</span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                              {result.counterparty_name || '-'}
+                              {result.document_date ? ` · ${formatDateID(result.document_date)}` : ''}
+                              {Number(result.total_amount) > 0 ? ` · ${formatRupiah(Number(result.total_amount))}` : ''}
+                            </p>
+                          </div>
+                          <Badge tone={result.status_tone}>{result.status_label}</Badge>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex justify-end md:col-span-2 lg:col-span-2">
-            <Button variant="ghost" onClick={() => setParam(documentType, '')}>
+            <Button variant="ghost" onClick={resetSelection}>
               Reset Filter
             </Button>
           </div>
         </div>
-        {selectedOption && (
+        {selected && (
           <p className="mt-3 text-xs text-[var(--text-secondary)]">
-            <span className="font-semibold text-[var(--text-primary)]">{selectedOption.number}</span> · {selectedOption.subtitle} ·{' '}
-            {statusLabel(documentType, selectedOption.status)}
+            <span className="font-semibold text-[var(--text-primary)]">{selected.document_number}</span> · {selected.document_type_label} ·{' '}
+            {selected.status_label}
           </p>
         )}
       </div>
-
-      {optionsQuery.isError && (
-        <Alert tone="error">{extractErrorMessage(optionsQuery.error, 'Gagal memuat pilihan dokumen')}</Alert>
-      )}
 
       {!documentId ? (
         <EmptyState

@@ -31,6 +31,7 @@ import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import type { ItemRequestFilter, ItemRequestOptions, ItemRequestRow, ItemRequestSummary, SearchItem } from '../inventory/types'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
+import { todayISO } from '../purchasing/format'
 import { ConfirmActionModal } from '../purchasing/components/ConfirmActionModal'
 import { PurchasingToastProvider, usePurchasingToast } from '../purchasing/components/ToastNotification'
 
@@ -603,7 +604,7 @@ function CreateItemRequestModal({
 }) {
   const [outletId, setOutletId] = useState<number | ''>(defaultOutletId ?? '')
   const [departmentId, setDepartmentId] = useState<number | ''>(options.departments[0]?.id ?? '')
-  const [purpose, setPurpose] = useState('OUTLET_REQUISITION')
+  const [purpose, setPurpose] = useState('OUTLET_REPLENISHMENT')
   const [urgency, setUrgency] = useState('NORMAL')
   const [neededBy, setNeededBy] = useState('')
   const [notes, setNotes] = useState('')
@@ -640,6 +641,10 @@ function CreateItemRequestModal({
     }
     if (lines.filter((line) => line.item && Number(line.quantity) > 0).length === 0) {
       onError('Tambahkan minimal satu item dengan kuantitas valid.')
+      return
+    }
+    if (neededBy && neededBy < todayISO()) {
+      onError('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
       return
     }
     mutation.mutate()
@@ -693,7 +698,7 @@ function CreateItemRequestModal({
             </SelectInput>
           </Field>
           <Field label="Perlu Tiba">
-            <TextInput type="date" value={neededBy} onChange={(event) => setNeededBy(event.target.value)} />
+            <TextInput type="date" min={todayISO()} value={neededBy} onChange={(event) => setNeededBy(event.target.value)} />
           </Field>
           <Field label="Catatan">
             <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Opsional" />

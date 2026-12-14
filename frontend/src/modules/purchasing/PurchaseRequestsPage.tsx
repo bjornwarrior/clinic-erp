@@ -17,9 +17,10 @@ import {
   TextInput,
 } from '../catalog/ui'
 import { formatDateTime } from '../catalog/format'
+import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
-import type { SearchItem } from '../inventory/types'
+import type { SearchItem, TriageLineRow } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
 import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
@@ -433,6 +434,7 @@ function PurchaseRequestsContent() {
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <SortableHeader column="purchase_request_number" label="Nomor PR" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <th className="px-3 py-3">Sumber Item Request</th>
                   <SortableHeader column="department_name" label="Departemen" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="outlet_name" label="Cabang Tujuan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="created_at" label="Diajukan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
@@ -448,6 +450,17 @@ function PurchaseRequestsContent() {
                     <td className="px-3 py-3">
                       <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.purchase_request_number}</p>
                       <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{row.requester_name}</p>
+                    </td>
+                    <td className="px-3 py-3">
+                      {(row.source_item_request_numbers ?? []).length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {row.source_item_request_numbers.map((number) => (
+                            <Badge key={number} tone="info">{number}</Badge>
+                          ))}
+                        </div>
+                      ) : (
+                        <Badge tone="neutral">Permintaan Langsung</Badge>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.department_name}</td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.outlet_name}</td>
@@ -734,6 +747,76 @@ function RequestFormModal({
       : [emptyLine()],
   )
   const [error, setError] = useState<string | null>(null)
+  const [mode, setMode] = useState<'MANUAL' | 'CONVERT'>('MANUAL')
+  const [selectedRequestLines, setSelectedRequestLines] = useState<Record<string, string>>({})
+
+  const convertibleQuery = useQuery({
+    queryKey: ['convertible-item-request-lines', outletId],
+    queryFn: () => inventoryApi.listConvertibleItemRequestLines({ outlet_id: outletId ?? '' }),
+    enabled: mode === 'CONVERT' && !editing,
+  })
+
+  const convertMutation = useMutation({
+    mutationFn: () => {
+      const selected = (convertibleQuery.data ?? []).filter((line) => selectedRequestLines[line.id] !== undefined)
+      const destination = (options?.outlets ?? []).find((outlet) => outlet.id === outletId) ?? null
+      const urgencyRank: Record<string, number> = { NORMAL: 0, URGENT: 1, EMERGENCY: 2 }
+      const urgency = selected.reduce(
+        (best, line) => ((urgencyRank[line.urgency] ?? 0) > (urgencyRank[best] ?? 0) ? line.urgency : best),
+        'NORMAL',
+      )
+      const neededDates = selected
+        .map((line) => line.needed_by_date)
+        .filter((value): value is string => Boolean(value))
+        .sort()
+      const today = todayISO()
+      const expectedDate = neededDates.length > 0 && neededDates[0] >= today ? neededDates[0] : today
+      return inventoryApi.bulkTriagePurchaseRequest({
+        line_ids: Object.keys(selectedRequestLines),
+        destination_outlet_id: outletId,
+        buyer_company_id: destination?.company_id ?? null,
+        requesting_department_id: selected[0]?.requesting_department_id ?? null,
+        urgency,
+        expected_delivery_date: expectedDate,
+        notes: header.notes.trim() || null,
+        items: selected.map((line) => ({
+          item_request_item_id: line.id,
+          quantity: Number(selectedRequestLines[line.id]) || line.quantity_remaining,
+        })),
+      })
+    },
+    onSuccess: (result) =>
+      onSaved(
+        `Permintaan pembelian ${result.purchase_request_number ?? ''} berhasil dibuat dari ${result.line_count} baris permintaan barang.`,
+      ),
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal mengonversi permintaan barang')),
+  })
+
+  const toggleRequestLine = (line: TriageLineRow) => {
+    setSelectedRequestLines((current) => {
+      const next = { ...current }
+      if (next[line.id] !== undefined) {
+        delete next[line.id]
+      } else {
+        next[line.id] = String(line.quantity_remaining)
+      }
+      return next
+    })
+  }
+
+  const submit = () => {
+    if (mode === 'CONVERT' && !editing) {
+      setError(null)
+      if (Object.keys(selectedRequestLines).length === 0) {
+        setError('Pilih minimal satu baris permintaan barang yang akan dikonversi.')
+        return
+      }
+      convertMutation.mutate()
+      return
+    }
+    setError(null)
+    saveMutation.mutate()
+  }
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -792,13 +875,10 @@ function RequestFormModal({
           </Button>
           <Button
             variant="primary"
-            disabled={saveMutation.isPending}
-            onClick={() => {
-              setError(null)
-              saveMutation.mutate()
-            }}
+            disabled={saveMutation.isPending || convertMutation.isPending}
+            onClick={submit}
           >
-            {editing ? 'Simpan Perubahan' : 'Simpan Draf'}
+            {editing ? 'Simpan Perubahan' : mode === 'CONVERT' ? 'Konversi ke Permintaan Pembelian' : 'Simpan Draf'}
           </Button>
         </>
       }
@@ -809,6 +889,33 @@ function RequestFormModal({
             {error}
           </p>
         )}
+        {!editing && (
+          <div className="grid gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/40 p-1.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setMode('MANUAL')}
+              className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                mode === 'MANUAL'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Buat Manual
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('CONVERT')}
+              className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                mode === 'CONVERT'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Konversi dari Item Request
+            </button>
+          </div>
+        )}
+        {(mode === 'MANUAL' || editing) && (
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Departemen" required>
             <SelectInput value={header.departmentId} onChange={(event) => setHeader({ ...header, departmentId: event.target.value })}>
@@ -875,7 +982,70 @@ function RequestFormModal({
             </Field>
           </div>
         </div>
+        )}
 
+        {mode === 'CONVERT' && !editing ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Baris Permintaan Barang yang Dapat Dikonversi</h3>
+              <Badge tone="info">{Object.keys(selectedRequestLines).length} dipilih</Badge>
+            </div>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label="Cabang Tujuan Permintaan Pembelian">
+                <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+              </Field>
+              <Field label="Catatan">
+                <TextInput value={header.notes} onChange={(event) => setHeader({ ...header, notes: event.target.value })} placeholder="Keterangan tambahan (opsional)" />
+              </Field>
+            </div>
+            {convertibleQuery.isLoading ? (
+              <LoadingBlock label="Memuat baris permintaan barang..." />
+            ) : (convertibleQuery.data ?? []).length === 0 ? (
+              <p className="rounded-lg border border-[var(--border-card)] px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                Tidak ada baris permintaan barang yang masih memiliki sisa.
+              </p>
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-[var(--border-card)]">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                      <th className="w-10 px-3 py-2.5">Pilih</th>
+                      <th className="px-3 py-2.5">Permintaan</th>
+                      <th className="px-3 py-2.5">Item</th>
+                      <th className="px-3 py-2.5">Cabang</th>
+                      <th className="px-3 py-2.5 text-right">Sisa yang Dikonversi</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(convertibleQuery.data ?? []).map((line) => {
+                      const checked = selectedRequestLines[line.id] !== undefined
+                      return (
+                        <tr key={line.id} className="border-t border-[var(--border-card)]">
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`Konversi ${line.item_name} dari ${line.item_request_number}`}
+                              checked={checked}
+                              onChange={() => toggleRequestLine(line)}
+                              className="h-4 w-4 cursor-pointer rounded border-slate-300"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-[11px]">{line.item_request_number}</td>
+                          <td className="px-3 py-2.5">
+                            <span className="font-semibold">{line.item_name}</span>
+                            <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{line.item_code}</span>
+                          </td>
+                          <td className="px-3 py-2.5 text-[var(--text-secondary)]">{line.requesting_outlet_name}</td>
+                          <td className="px-3 py-2.5 text-right font-semibold">{formatQty(line.quantity_remaining)} {line.unit_code}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item Permintaan</h3>
@@ -950,6 +1120,7 @@ function RequestFormModal({
             </div>
           ))}
         </div>
+        )}
       </div>
     </Modal>
   )

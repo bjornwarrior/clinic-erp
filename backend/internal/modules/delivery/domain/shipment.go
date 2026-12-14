@@ -53,6 +53,7 @@ type ShipmentRow struct {
 type ShipmentItemRow struct {
 	ID                    string          `json:"id"`
 	ShipmentID            string          `json:"shipment_id"`
+	StockTransferItemID   *string         `json:"stock_transfer_item_id"`
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`

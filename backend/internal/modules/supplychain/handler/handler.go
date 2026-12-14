@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
@@ -48,9 +49,25 @@ func (h *Handler) Lineage(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "alur dokumen berhasil dimuat", result)
 }
 
+func (h *Handler) Search(c echo.Context) error {
+	query := c.QueryParam("q")
+	limit := 20
+	if value := c.QueryParam("limit"); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	rows, err := h.service.SearchDocuments(c.Request().Context(), query, limit)
+	if err != nil {
+		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
+	}
+	return response.JSON(c, http.StatusOK, "hasil pencarian dokumen", rows)
+}
+
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	svc := service.New(repository.New(db))
 	h := NewHandler(svc)
 	g := v1.Group("/supply-chain", mw.Authenticate)
 	g.GET("/lineage", h.Lineage, mw.RequirePermission("supply_chain:lineage:read"))
+	g.GET("/lineage/search", h.Search, mw.RequirePermission("supply_chain:lineage:read"))
 }

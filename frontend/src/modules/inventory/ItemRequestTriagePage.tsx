@@ -23,6 +23,7 @@ import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import type { SearchItem, TriageFilter, TriageLineRow, TriageSummary } from '../inventory/types'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
+import { todayISO } from '../purchasing/format'
 import { ConfirmActionModal } from '../purchasing/components/ConfirmActionModal'
 import { PurchasingToastProvider, usePurchasingToast } from '../purchasing/components/ToastNotification'
 
@@ -49,6 +50,8 @@ function ItemRequestTriageContent() {
   const [page, setPage] = useState(1)
   const [activeLine, setActiveLine] = useState<TriageLineRow | null>(null)
   const [substituteConfirm, setSubstituteConfirm] = useState<{ line: TriageLineRow; reason: string; payload: FulfillDraft } | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [bulkMode, setBulkMode] = useState<'PURCHASE_REQUEST' | 'TRANSFER' | null>(null)
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -57,6 +60,10 @@ function ItemRequestTriageContent() {
     }, 300)
     return () => window.clearTimeout(timer)
   }, [searchInput])
+
+  useEffect(() => {
+    setSelectedIds([])
+  }, [outletId, dateFrom, dateTo, search, page])
 
   const optionsQuery = useQuery({ queryKey: ['item-request-options'], queryFn: inventoryApi.itemRequestOptions })
   const options = optionsQuery.data
@@ -120,7 +127,69 @@ function ItemRequestTriageContent() {
     setSearchInput('')
     setSearch('')
     setPage(1)
+    setSelectedIds([])
   }
+
+  const pageIds = rows.map((row) => row.id)
+  const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))
+  const toggleRow = (id: string) => {
+    setSelectedIds((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]))
+  }
+  const toggleAll = () => {
+    setSelectedIds((current) => {
+      if (pageIds.every((id) => current.includes(id))) {
+        return current.filter((id) => !pageIds.includes(id))
+      }
+      const merged = new Set(current)
+      pageIds.forEach((id) => merged.add(id))
+      return Array.from(merged)
+    })
+  }
+
+  const bulkMutation = useMutation({
+    mutationFn: ({ mode, destinationId, sourceId, notes }: { mode: 'PURCHASE_REQUEST' | 'TRANSFER'; destinationId: number | null; sourceId: number | null; notes: string | null }) => {
+      if (mode === 'TRANSFER') {
+        return inventoryApi.bulkTriageTransfer({ line_ids: selectedIds, source_outlet_id: sourceId, notes })
+      }
+      const selectedRows = rows.filter((row) => selectedIds.includes(row.id))
+      const destination = options?.outlets.find((outlet) => outlet.id === destinationId) ?? null
+      const urgencyRank: Record<string, number> = { NORMAL: 0, URGENT: 1, EMERGENCY: 2 }
+      const urgency = selectedRows.reduce(
+        (best, row) => ((urgencyRank[row.urgency] ?? 0) > (urgencyRank[best] ?? 0) ? row.urgency : best),
+        'NORMAL',
+      )
+      const neededDates = selectedRows
+        .map((row) => row.needed_by_date)
+        .filter((value): value is string => Boolean(value))
+        .sort()
+      const today = todayISO()
+      const expectedDeliveryDate = neededDates.length > 0 && neededDates[0] >= today ? neededDates[0] : today
+      return inventoryApi.bulkTriagePurchaseRequest({
+        line_ids: selectedIds,
+        destination_outlet_id: destinationId,
+        buyer_company_id: destination?.company_id ?? null,
+        requesting_department_id: selectedRows[0]?.requesting_department_id ?? null,
+        urgency,
+        expected_delivery_date: expectedDeliveryDate,
+        notes,
+        items: selectedRows.map((row) => ({
+          item_request_item_id: row.id,
+          quantity: row.quantity_remaining,
+        })),
+      })
+    },
+    onSuccess: (result, variables) => {
+      if (variables.mode === 'PURCHASE_REQUEST') {
+        toast.success(`Permintaan pembelian ${result.purchase_request_number ?? ''} berhasil dibuat dari ${result.line_count} baris.`)
+      } else {
+        toast.success(`${result.transfer_numbers.length} transfer barang berhasil dibuat dari ${result.line_count} baris.`)
+      }
+      setBulkMode(null)
+      setSelectedIds([])
+      invalidate()
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal memproses triage massal')),
+  })
 
   return (
     <div className="space-y-6">
@@ -184,6 +253,34 @@ function ItemRequestTriageContent() {
         </div>
       </div>
 
+      {selectedIds.length > 0 && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-sm dark:border-emerald-500/30 dark:bg-emerald-500/10 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
+            <Badge tone="success">{selectedIds.length} baris dipilih</Badge>
+            <span className="text-xs">Pilih tindakan massal untuk baris triage ini.</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => setSelectedIds([])}>Kosongkan Pilihan</Button>
+            <Button
+              variant="secondary"
+              onClick={() => setBulkMode('TRANSFER')}
+              disabled={bulkMutation.isPending}
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              Buat Transfer Barang
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => setBulkMode('PURCHASE_REQUEST')}
+              disabled={bulkMutation.isPending}
+            >
+              <ShoppingCart className="h-3.5 w-3.5" />
+              Buat Permintaan Pembelian
+            </Button>
+          </div>
+        </div>
+      )}
+
       {query.isError && <Alert tone="error">{extractErrorMessage(query.error, 'Gagal memuat triage')}</Alert>}
 
       {query.isLoading ? (
@@ -196,6 +293,15 @@ function ItemRequestTriageContent() {
             <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  <th className="w-10 px-3 py-3">
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua baris triage di halaman ini"
+                      checked={allSelected}
+                      onChange={toggleAll}
+                      className="h-4 w-4 cursor-pointer rounded border-slate-300"
+                    />
+                  </th>
                   <th className="px-3 py-3">Permintaan</th>
                   <th className="px-3 py-3">Item</th>
                   <th className="px-3 py-3">Cabang Peminta</th>
@@ -212,6 +318,15 @@ function ItemRequestTriageContent() {
                   const shortage = Math.max(0, row.quantity_remaining - row.real_atp)
                   return (
                     <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih baris ${row.item_name} dari ${row.item_request_number}`}
+                          checked={selectedIds.includes(row.id)}
+                          onChange={() => toggleRow(row.id)}
+                          className="h-4 w-4 cursor-pointer rounded border-slate-300"
+                        />
+                      </td>
                       <td className="px-3 py-3">
                         <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.item_request_number}</p>
                         <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">Perlu tiba {formatDate(row.needed_by_date)}</p>
@@ -294,7 +409,113 @@ function ItemRequestTriageContent() {
           }}
         />
       )}
+
+      {bulkMode && options && (
+        <BulkTriageModal
+          mode={bulkMode}
+          options={options}
+          selectedCount={selectedIds.length}
+          busy={bulkMutation.isPending}
+          onClose={() => setBulkMode(null)}
+          onSubmit={(destinationId, sourceId, notes) =>
+            bulkMutation.mutate({ mode: bulkMode, destinationId, sourceId, notes })
+          }
+        />
+      )}
     </div>
+  )
+}
+
+function BulkTriageModal({
+  mode,
+  options,
+  selectedCount,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  mode: 'PURCHASE_REQUEST' | 'TRANSFER'
+  options: NonNullable<Awaited<ReturnType<typeof inventoryApi.itemRequestOptions>>>
+  selectedCount: number
+  busy: boolean
+  onClose: () => void
+  onSubmit: (destinationId: number | null, sourceId: number | null, notes: string | null) => void
+}) {
+  const central = options.central_warehouse ?? options.outlets.find((outlet) => outlet.is_central_warehouse) ?? null
+  const [destinationId, setDestinationId] = useState<number | ''>(central?.id ?? '')
+  const [sourceId, setSourceId] = useState<number | ''>('')
+  const [notes, setNotes] = useState('')
+
+  const centralOutlets = options.outlets.filter((outlet) => outlet.is_central_warehouse)
+  const otherOutlets = options.outlets.filter((outlet) => !outlet.is_central_warehouse)
+
+  return (
+    <Modal
+      title={mode === 'PURCHASE_REQUEST' ? 'Buat Permintaan Pembelian Gabungan' : 'Buat Transfer Barang Massal'}
+      description={`${selectedCount} baris triage terpilih akan diproses sekaligus.`}
+      onClose={onClose}
+      width="max-w-xl"
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>Batal</Button>
+          <Button variant="primary" disabled={busy} onClick={() => onSubmit(
+            mode === 'PURCHASE_REQUEST' ? (destinationId === '' ? null : Number(destinationId)) : null,
+            mode === 'TRANSFER' ? (sourceId === '' ? null : Number(sourceId)) : null,
+            notes.trim() || null,
+          )}>
+            {mode === 'PURCHASE_REQUEST' ? 'Buat Permintaan Pembelian' : 'Buat Transfer Barang'}
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {mode === 'PURCHASE_REQUEST' ? (
+          <Field label="Cabang Tujuan Permintaan Pembelian" required>
+            <SelectInput value={destinationId} onChange={(event) => setDestinationId(event.target.value === '' ? '' : Number(event.target.value))}>
+              <option value="">Pilih cabang tujuan</option>
+              {centralOutlets.length > 0 && (
+                <optgroup label="Gudang Pusat">
+                  {centralOutlets.map((outlet) => (
+                    <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Cabang Lain">
+                {otherOutlets.map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
+                ))}
+              </optgroup>
+            </SelectInput>
+          </Field>
+        ) : (
+          <Field label="Cabang Sumber Acuan">
+            <SelectInput value={sourceId} onChange={(event) => setSourceId(event.target.value === '' ? '' : Number(event.target.value))}>
+              <option value="">Otomatis per cabang peminta</option>
+              {centralOutlets.length > 0 && (
+                <optgroup label="Gudang Pusat">
+                  {centralOutlets.map((outlet) => (
+                    <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Cabang Lain">
+                {otherOutlets.map((outlet) => (
+                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
+                ))}
+              </optgroup>
+            </SelectInput>
+          </Field>
+        )}
+        <Field label="Catatan">
+          <TextArea rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Opsional" />
+        </Field>
+        <p className="text-[11px] text-[var(--text-secondary)]">
+          {mode === 'PURCHASE_REQUEST'
+            ? 'Satu permintaan pembelian gabungan akan dibuat dan setiap baris ditautkan ke dokumen sumbernya.'
+            : 'Sistem mengelompokkan baris per cabang peminta sehingga terbentuk satu transfer untuk setiap cabang.'}
+        </p>
+      </div>
+    </Modal>
   )
 }
 
@@ -321,10 +542,12 @@ function FulfillModal({
   busy: boolean
 }) {
   const central = options.central_warehouse ?? options.outlets.find((outlet) => outlet.is_central_warehouse) ?? null
+  const centralOutlets = options.outlets.filter((outlet) => outlet.is_central_warehouse)
+  const otherOutlets = options.outlets.filter((outlet) => !outlet.is_central_warehouse)
   const [draft, setDraft] = useState<FulfillDraft>({
     channel: 'STOCK_TRANSFER',
     quantity: String(Math.min(line.quantity_remaining, Math.max(0, line.real_atp)) || line.quantity_remaining),
-    sourceOutletId: central?.id ?? '',
+    sourceOutletId: line.default_source_outlet_id ?? central?.id ?? '',
     fulfilledItem: null,
     substitutionReason: '',
     notes: '',
@@ -389,11 +612,18 @@ function FulfillModal({
                 onChange={(event) => setDraft((current) => ({ ...current, sourceOutletId: event.target.value === '' ? '' : Number(event.target.value) }))}
               >
                 <option value="">Pilih gudang sumber</option>
-                {options.outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}{outlet.is_central_warehouse ? ' (Gudang Pusat)' : ''}
-                  </option>
-                ))}
+                {centralOutlets.length > 0 && (
+                  <optgroup label="Gudang Pusat">
+                    {centralOutlets.map((outlet) => (
+                      <option key={outlet.id} value={outlet.id}>{outlet.name} (Gudang Pusat)</option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Cabang Lain">
+                  {otherOutlets.map((outlet) => (
+                    <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
+                  ))}
+                </optgroup>
               </SelectInput>
             </Field>
           )}

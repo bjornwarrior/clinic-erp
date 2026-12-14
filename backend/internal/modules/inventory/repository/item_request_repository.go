@@ -179,15 +179,22 @@ func scanItemRequest(row pgx.Row) (*domain.ItemRequestRow, error) {
 const itemRequestItemsSelect = `SELECT iri.id::text, iri.item_request_id::text, iri.item_type, iri.product_id, iri.ingredient_id,
 	COALESCE(p.sku, i.code), COALESCE(p.name, i.name), iri.unit_id, u.code, u.name,
 	iri.quantity_requested::text, iri.quantity_transferred::text, iri.quantity_purchased::text,
+	iri.quantity_delivered::text,
 	(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased)::text,
 	iri.notes,
 	COALESCE((SELECT ps.available_quantity FROM inventory.product_stocks ps
-		WHERE ps.outlet_id = (SELECT id FROM master.outlets WHERE is_central_warehouse LIMIT 1)
+		WHERE ps.outlet_id = COALESCE(
+			(SELECT o2.default_source_outlet_id FROM inventory.item_requests ir2
+			 JOIN master.outlets o2 ON o2.id = ir2.requesting_outlet_id WHERE ir2.id = iri.item_request_id),
+			(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1))
 		  AND ps.item_type = iri.item_type
 		  AND ((iri.item_type = 'PRODUCT' AND ps.product_id = iri.product_id)
 		    OR (iri.item_type = 'INGREDIENT' AND ps.ingredient_id = iri.ingredient_id))
 		LIMIT 1), 0)::text,
-	(SELECT id FROM master.outlets WHERE is_central_warehouse LIMIT 1),
+	COALESCE(
+		(SELECT o2.default_source_outlet_id FROM inventory.item_requests ir2
+		 JOIN master.outlets o2 ON o2.id = ir2.requesting_outlet_id WHERE ir2.id = iri.item_request_id),
+		(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1)),
 	iri.created_at
 	FROM inventory.item_request_items iri
 	JOIN master.units u ON u.id = iri.unit_id
@@ -210,16 +217,17 @@ func (r *Repository) GetItemRequest(ctx context.Context, exec DBTX, id string) (
 	items := make([]domain.ItemRequestItemRow, 0)
 	for rows.Next() {
 		var it domain.ItemRequestItemRow
-		var requested, transferred, purchased, remaining, atp string
+		var requested, transferred, purchased, delivered, remaining, atp string
 		if err := rows.Scan(&it.ID, &it.ItemRequestID, &it.ItemType, &it.ProductID, &it.IngredientID,
 			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &it.UnitName,
-			&requested, &transferred, &purchased, &remaining, &it.Notes, &atp, &it.SourceOutletID, &it.CreatedAt); err != nil {
+			&requested, &transferred, &purchased, &delivered, &remaining, &it.Notes, &atp, &it.SourceOutletID, &it.CreatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		it.QuantityRequested = irDecimal(requested)
 		it.QuantityTransferred = irDecimal(transferred)
 		it.QuantityPurchased = irDecimal(purchased)
+		it.QuantityDelivered = irDecimal(delivered)
 		it.RemainingQuantity = irDecimal(remaining)
 		it.RealATP = irDecimal(atp)
 		items = append(items, it)
@@ -493,19 +501,48 @@ func (r *Repository) AddItemRequestItemProgress(ctx context.Context, exec DBTX, 
 	return nil
 }
 
+// RefreshItemRequestFulfillmentStatus recomputes the request status from the
+// physical delivery and active allocations. The lifecycle is:
+//   - FULFILLED            : every line's delivered quantity reaches its request
+//   - PARTIALLY_FULFILLED  : at least one line already delivered, others pending
+//   - PROCESSING           : allocations exist but nothing has physically arrived
+//   - APPROVED             : nothing allocated and nothing delivered
 func (r *Repository) RefreshItemRequestFulfillmentStatus(ctx context.Context, exec DBTX, id string) (string, error) {
+	return r.RecalculateItemRequestStatus(ctx, exec, id)
+}
+
+// RecalculateItemRequestStatus is safe to call from any transaction that already
+// mutated the request items. It never promotes drafts or terminal requests.
+func (r *Repository) RecalculateItemRequestStatus(ctx context.Context, exec DBTX, id string) (string, error) {
 	var status string
-	if err := exec.QueryRow(ctx, `SELECT status FROM inventory.item_requests WHERE id = $1::uuid`, id).Scan(&status); err != nil {
+	if err := exec.QueryRow(ctx, `SELECT status FROM inventory.item_requests WHERE id = $1::uuid FOR UPDATE`, id).Scan(&status); err != nil {
 		return "", err
 	}
-	var remaining int
-	if err := exec.QueryRow(ctx, `SELECT COUNT(*)::int FROM inventory.item_request_items
-		WHERE item_request_id = $1::uuid AND quantity_requested > (quantity_transferred + quantity_purchased)`, id).Scan(&remaining); err != nil {
+	switch status {
+	case "APPROVED", "PROCESSING", "PARTIALLY_FULFILLED", "FULFILLED":
+	default:
+		return status, nil
+	}
+	var total, fullyDelivered, anyDelivered, anyAllocated int
+	if err := exec.QueryRow(ctx, `SELECT
+		COUNT(*)::int,
+		COUNT(*) FILTER (WHERE quantity_delivered >= quantity_requested)::int,
+		COUNT(*) FILTER (WHERE quantity_delivered > 0)::int,
+		COUNT(*) FILTER (WHERE quantity_transferred + quantity_purchased > quantity_delivered)::int
+		FROM inventory.item_request_items WHERE item_request_id = $1::uuid`, id).
+		Scan(&total, &fullyDelivered, &anyDelivered, &anyAllocated); err != nil {
 		return "", err
 	}
-	next := "FULFILLED"
-	if remaining > 0 {
+	next := status
+	switch {
+	case total > 0 && fullyDelivered == total:
+		next = "FULFILLED"
+	case anyDelivered > 0:
 		next = "PARTIALLY_FULFILLED"
+	case anyAllocated > 0:
+		next = "PROCESSING"
+	default:
+		next = "APPROVED"
 	}
 	if status != next {
 		if _, err := exec.Exec(ctx, `UPDATE inventory.item_requests SET status = $2, updated_at = NOW() WHERE id = $1::uuid`, id, next); err != nil {
@@ -517,13 +554,13 @@ func (r *Repository) RefreshItemRequestFulfillmentStatus(ctx context.Context, ex
 
 func (r *Repository) ItemRequestOptions(ctx context.Context) (*domain.ItemRequestOptions, error) {
 	out := &domain.ItemRequestOptions{Outlets: []domain.OutletOption{}, Departments: []domain.DepartmentOption{}, Companies: []domain.CompanyOption{}}
-	rows, err := r.db.Query(ctx, `SELECT id, code, name, COALESCE(address,''), is_central_warehouse FROM master.outlets WHERE is_active = true ORDER BY name`)
+	rows, err := r.db.Query(ctx, `SELECT id, code, name, COALESCE(address,''), company_id, is_central_warehouse, default_source_outlet_id FROM master.outlets WHERE is_active = true ORDER BY is_central_warehouse DESC, name`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var it domain.OutletOption
-		if err := rows.Scan(&it.ID, &it.Code, &it.Name, &it.City, &it.IsCentralWarehouse); err != nil {
+		if err := rows.Scan(&it.ID, &it.Code, &it.Name, &it.City, &it.CompanyID, &it.IsCentralWarehouse, &it.DefaultSourceOutletID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -571,6 +608,7 @@ type TriageLineRow struct {
 	ItemRequestNumber       string          `json:"item_request_number"`
 	RequestingOutletID      int             `json:"requesting_outlet_id"`
 	RequestingOutletName    string          `json:"requesting_outlet_name"`
+	RequestingDepartmentID  int             `json:"requesting_department_id"`
 	DepartmentName          string          `json:"department_name"`
 	Urgency                 string          `json:"urgency"`
 	NeededByDate            *string         `json:"needed_by_date"`
@@ -583,8 +621,10 @@ type TriageLineRow struct {
 	UnitCode                string          `json:"unit_code"`
 	QuantityRequested       decimal.Decimal `json:"quantity_requested"`
 	QuantityRemaining       decimal.Decimal `json:"quantity_remaining"`
+	QuantityDelivered       decimal.Decimal `json:"quantity_delivered"`
 	RealATP                 decimal.Decimal `json:"real_atp"`
 	SourceOutletID          *int            `json:"source_outlet_id"`
+	DefaultSourceOutletID   *int            `json:"default_source_outlet_id"`
 	Status                  string          `json:"status"`
 	CreatedAt               time.Time       `json:"created_at"`
 }
@@ -597,7 +637,10 @@ type TriageSummary struct {
 }
 
 func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter) ([]TriageLineRow, int64, *TriageSummary, error) {
-	conditions := []string{"ir.status IN ('APPROVED', 'PARTIALLY_FULFILLED')"}
+	conditions := []string{
+		"ir.status IN ('APPROVED', 'PROCESSING', 'PARTIALLY_FULFILLED')",
+		"(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased) > 0",
+	}
 	args := []any{}
 	idx := 1
 	add := func(cond string, value any) {
@@ -631,8 +674,10 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 		JOIN master.units u ON u.id = iri.unit_id
 		LEFT JOIN master.products p ON p.id = iri.product_id
 		LEFT JOIN master.ingredients i ON i.id = iri.ingredient_id `
+	sourceExpr := `COALESCE(o.default_source_outlet_id,
+		(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1))`
 	atpExpr := `COALESCE((SELECT ps.available_quantity FROM inventory.product_stocks ps
-		WHERE ps.outlet_id = (SELECT id FROM master.outlets WHERE is_central_warehouse LIMIT 1)
+		WHERE ps.outlet_id = ` + sourceExpr + `
 		  AND ps.item_type = iri.item_type
 		  AND ((iri.item_type = 'PRODUCT' AND ps.product_id = iri.product_id)
 		    OR (iri.item_type = 'INGREDIENT' AND ps.ingredient_id = iri.ingredient_id))
@@ -666,12 +711,13 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 		orderBy = " ORDER BY iri.quantity_requested " + direction + ", ir.created_at ASC"
 	}
 	query := `SELECT iri.id::text, ir.id::text, ir.item_request_number, ir.requesting_outlet_id, o.name,
-		d.name, ir.urgency, ir.needed_by_date::text, iri.item_type, iri.product_id, iri.ingredient_id,
+		ir.requesting_department_id, d.name, ir.urgency, ir.needed_by_date::text, iri.item_type, iri.product_id, iri.ingredient_id,
 		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), iri.unit_id, u.code,
 		iri.quantity_requested::text,
 		(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased)::text,
+		iri.quantity_delivered::text,
 		` + atpExpr + `::text,
-		(SELECT id FROM master.outlets WHERE is_central_warehouse LIMIT 1), ir.status, ir.created_at` + base + where + orderBy +
+		` + sourceExpr + `, ir.status, ir.created_at` + base + where + orderBy +
 		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	rows, err := r.db.Query(ctx, query, append(append([]any{}, args...), f.Limit, (f.Page-1)*f.Limit)...)
 	if err != nil {
@@ -681,16 +727,18 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 	out := make([]TriageLineRow, 0)
 	for rows.Next() {
 		var it TriageLineRow
-		var requested, remaining, atp string
+		var requested, remaining, delivered, atp string
 		if err := rows.Scan(&it.ID, &it.ItemRequestID, &it.ItemRequestNumber, &it.RequestingOutletID, &it.RequestingOutletName,
-			&it.DepartmentName, &it.Urgency, &it.NeededByDate, &it.ItemType, &it.ProductID, &it.IngredientID,
-			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &remaining, &atp,
-			&it.SourceOutletID, &it.Status, &it.CreatedAt); err != nil {
+			&it.RequestingDepartmentID, &it.DepartmentName, &it.Urgency, &it.NeededByDate, &it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &remaining, &delivered, &atp,
+			&it.DefaultSourceOutletID, &it.Status, &it.CreatedAt); err != nil {
 			return nil, 0, nil, err
 		}
 		it.QuantityRequested = irDecimal(requested)
 		it.QuantityRemaining = irDecimal(remaining)
+		it.QuantityDelivered = irDecimal(delivered)
 		it.RealATP = irDecimal(atp)
+		it.SourceOutletID = it.DefaultSourceOutletID
 		out = append(out, it)
 	}
 	return out, total, summary, rows.Err()

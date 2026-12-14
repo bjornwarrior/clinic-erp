@@ -418,6 +418,7 @@ export interface TransferItem {
   item_type: InventoryItemType
   product_id: number | null
   ingredient_id: number | null
+  unit_id: number
   item_code: string
   item_name: string
   batch_id: string | null
@@ -816,6 +817,7 @@ export interface ItemRequestItemRow {
   quantity_requested: number
   quantity_transferred: number
   quantity_purchased: number
+  quantity_delivered: number
   remaining_quantity: number
   notes: string | null
   real_atp: number
@@ -956,8 +958,11 @@ export interface TriageLineRow {
   unit_code: string
   quantity_requested: number
   quantity_remaining: number
+  quantity_delivered: number
   real_atp: number
   source_outlet_id: number | null
+  default_source_outlet_id: number | null
+  requesting_department_id: number
   status: string
   created_at: string
 }
@@ -984,8 +989,27 @@ export interface TriageFilter {
 }
 
 export interface ItemRequestOptions {
-  outlets: Array<{ id: number; code: string; name: string; city: string; is_central_warehouse: boolean }>
+  outlets: Array<{ id: number; code: string; name: string; city: string; company_id: number; is_central_warehouse: boolean; default_source_outlet_id: number | null }>
   departments: Array<{ id: number; code: string; name: string; company_id: number }>
   companies: Array<{ id: number; code: string; name: string }>
   central_warehouse: { id: number; code: string; name: string; city: string; is_central_warehouse: boolean } | null
+}
+
+export interface BulkTriagePurchaseRequestPayload {
+  line_ids: string[]
+  destination_outlet_id: number | null
+  buyer_company_id?: number | null
+  requesting_department_id?: number | null
+  urgency?: string | null
+  expected_delivery_date?: string | null
+  notes: string | null
+  items?: Array<{ item_request_item_id: string; quantity: number }>
+}
+
+export interface BulkTriageResult {
+  purchase_request_id?: string
+  purchase_request_number?: string
+  transfer_ids: string[]
+  transfer_numbers: string[]
+  line_count: number
 }

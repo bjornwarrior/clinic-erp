@@ -31,6 +31,7 @@ const stamp = Date.now().toString().slice(-8)
 const NOTE_PREFIX = `E2E-DLV-${stamp}`
 
 let token = ''
+let referenceKey = ''
 
 type AnyRecord = Record<string, any>
 
@@ -67,6 +68,8 @@ function purgeDeliveryData(): void {
     WITH target AS (SELECT id FROM delivery.shipments WHERE notes LIKE '${NOTE_PREFIX}%')
     UPDATE purchasing.purchase_orders SET shipment_id = NULL
      WHERE shipment_id IN (SELECT id FROM target);
+    UPDATE inventory.stock_transfers SET shipment_id = NULL
+     WHERE shipment_id IN (SELECT id FROM delivery.shipments WHERE notes LIKE '${NOTE_PREFIX}%');
     DELETE FROM delivery.cost_allocations WHERE shipment_id IN (SELECT id FROM delivery.shipments WHERE notes LIKE '${NOTE_PREFIX}%');
     DELETE FROM delivery.proof_of_deliveries WHERE shipment_id IN (SELECT id FROM delivery.shipments WHERE notes LIKE '${NOTE_PREFIX}%');
     DELETE FROM delivery.freight_costs WHERE shipment_id IN (SELECT id FROM delivery.shipments WHERE notes LIKE '${NOTE_PREFIX}%');
@@ -107,6 +110,20 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     const body = await response.json()
     token = body?.data?.access_token
     expect(token).toBeTruthy()
+
+    // Pilih dokumen referensi yang deterministik: pesanan pembelian yang masih
+    // memiliki sisa. Transfer lama berstatus IN_TRANSIT bisa berasal dari data
+    // uji sebelumnya dan tidak lagi dapat diterima ulang.
+    const optionsResponse = await request.get(`${API_BASE_URL}/delivery/options`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(optionsResponse.ok()).toBeTruthy()
+    const optionsBody = await optionsResponse.json()
+    const reference = (optionsBody?.data?.references ?? []).find(
+      (item: AnyRecord) => item.reference_type === 'PURCHASE_ORDER',
+    )
+    expect(reference, 'butuh minimal satu pesanan pembelian terbuka').toBeTruthy()
+    referenceKey = `${reference.reference_type}:${reference.id}`
   })
 
   test.afterAll(() => {
@@ -163,9 +180,10 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
 
     // Pilih dokumen referensi pertama; rincian barang harus terisi otomatis.
     const referenceSelect = dialog.locator('select').nth(0)
-    await referenceSelect.selectOption({ index: 1 })
+    expect(referenceKey).toContain(':')
+    await referenceSelect.selectOption(referenceKey)
     const referenceValue = await referenceSelect.inputValue()
-    expect(referenceValue).toContain(':')
+    expect(referenceValue).toBe(referenceKey)
 
     await expect(dialog.getByText('Rincian Barang', { exact: true })).toBeVisible()
     await expect(dialog.getByText(/^(Produk|Bahan Baku)$/).first()).toBeVisible({ timeout: 15_000 })
@@ -348,7 +366,7 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await page.goto('/supply-chain/lineage')
     await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
     await expect(page.getByText('Pilih dokumen untuk menelusuri alur', { exact: true })).toBeVisible()
-    await expect(page.getByLabel('Pilih jenis dokumen alur')).toBeVisible()
+    await expect(page.getByLabel('Cari nomor dokumen alur')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Reset Filter' })).toBeVisible()
     await expectHumanFriendly(page)
   })

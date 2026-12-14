@@ -83,9 +83,12 @@ stateDiagram-v2
         IR_SUBMITTED --> IR_REJECTED : Ditolak BM
         IR_VALIDATED_BY_MANAGER --> IR_APPROVED : Disetujui Head Office
         IR_VALIDATED_BY_MANAGER --> IR_REJECTED : Ditolak HO
-        IR_APPROVED --> IR_PARTIALLY_FULFILLED : Sebagian Item Dialokasikan ke TRF / PR
-        IR_PARTIALLY_FULFILLED --> IR_FULFILLED : Seluruh Item Selesai Dialokasikan
-        IR_APPROVED --> IR_FULFILLED : Seluruh Item Selesai Dialokasikan
+        IR_APPROVED --> IR_PROCESSING : Dialokasikan ke TRF / PR (belum ada pengiriman fisik)
+        IR_PROCESSING --> IR_PARTIALLY_FULFILLED : Sebagian Barang Fisik Diterima
+        IR_PROCESSING --> IR_FULFILLED : Seluruh Barang Fisik Diterima
+        IR_PARTIALLY_FULFILLED --> IR_FULFILLED : Seluruh Barang Fisik Diterima
+        IR_PROCESSING --> IR_APPROVED : PR / Transfer Ditolak atau Dibatalkan
+        IR_PARTIALLY_FULFILLED --> IR_APPROVED : PR / Transfer Ditolak atau Dibatalkan
         IR_DRAFT --> IR_CANCELLED : Batalkan
     }
 
@@ -320,7 +323,7 @@ CREATE TABLE IF NOT EXISTS inventory.item_requests (
 
     status VARCHAR(30) NOT NULL DEFAULT 'DRAFT'
         CHECK (status IN ('DRAFT', 'SUBMITTED', 'VALIDATED_BY_MANAGER', 'APPROVED',
-                          'PARTIALLY_FULFILLED', 'FULFILLED', 'REJECTED', 'CANCELLED')),
+                          'PROCESSING', 'PARTIALLY_FULFILLED', 'FULFILLED', 'REJECTED', 'CANCELLED')),
 
     validated_by_manager_user_id INT REFERENCES master.users(id),
     validated_by_manager_at TIMESTAMPTZ,

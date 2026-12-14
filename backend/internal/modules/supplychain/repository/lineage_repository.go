@@ -43,6 +43,81 @@ type NeighborQuery struct {
 	Relation     string
 }
 
+func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query string, limit int) ([]domain.SearchResult, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	rows, err := exec.Query(ctx, `
+		WITH docs AS (
+			SELECT 'ITEM_REQUEST' AS document_type, ir.id, ir.item_request_number AS document_number, ir.status,
+			       ir.created_at AS document_date, o.name AS counterparty_name, 0::numeric AS total_amount
+			FROM inventory.item_requests ir JOIN master.outlets o ON o.id = ir.requesting_outlet_id
+			UNION ALL
+			SELECT 'PURCHASE_REQUEST', pr.id, pr.purchase_request_number, pr.status,
+			       pr.created_at, o.name, 0
+			FROM purchasing.purchase_requests pr JOIN master.outlets o ON o.id = pr.destination_outlet_id
+			UNION ALL
+			SELECT 'PURCHASE_ORDER', po.id, po.purchase_order_number, po.status,
+			       po.created_at, v.name, po.total_amount
+			FROM purchasing.purchase_orders po JOIN master.vendors v ON v.id = po.vendor_id
+			UNION ALL
+			SELECT 'GOODS_RECEIPT', gr.id, gr.goods_receipt_number, gr.status,
+			       gr.received_at, v.name, 0
+			FROM purchasing.goods_receipts gr
+			JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
+			JOIN master.vendors v ON v.id = po.vendor_id
+			UNION ALL
+			SELECT 'STOCK_TRANSFER', st.id, st.transfer_number, st.status,
+			       st.requested_at, so.name, 0
+			FROM inventory.stock_transfers st JOIN master.outlets so ON so.id = st.source_outlet_id
+			UNION ALL
+			SELECT 'SHIPMENT', s.id, s.shipment_number, s.status,
+			       s.created_at, COALESCE(so.name, to2.name, cr.name, ''), 0
+			FROM delivery.shipments s
+			JOIN master.couriers cr ON cr.id = s.courier_id
+			LEFT JOIN master.outlets so ON so.id = s.source_outlet_id
+			LEFT JOIN master.outlets to2 ON to2.id = s.target_outlet_id
+			UNION ALL
+			SELECT 'VENDOR_BILL', vb.id, vb.vendor_bill_number, vb.payment_status,
+			       vb.created_at, v.name, vb.total_amount
+			FROM purchasing.vendor_bills vb JOIN master.vendors v ON v.id = vb.vendor_id
+			UNION ALL
+			SELECT 'DEBIT_NOTE', dn.id, dn.debit_note_number, dn.status,
+			       dn.created_at, v.name, dn.total_amount
+			FROM purchasing.debit_notes dn JOIN master.vendors v ON v.id = dn.vendor_id
+		)
+		SELECT document_type, id::text, document_number, status,
+		       to_char(document_date, 'YYYY-MM-DD'), COALESCE(counterparty_name, ''), total_amount::text
+		FROM docs
+		WHERE ($1 = '' OR document_number ILIKE '%' || $1 || '%' OR COALESCE(counterparty_name, '') ILIKE '%' || $1 || '%')
+		ORDER BY document_date DESC NULLS LAST
+		LIMIT $2`, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("cari dokumen rantai pasok: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.SearchResult, 0)
+	for rows.Next() {
+		var it domain.SearchResult
+		var date *string
+		var amount string
+		if err := rows.Scan(&it.DocumentType, &it.DocumentID, &it.DocumentNumber, &it.Status, &date, &it.CounterpartyName, &amount); err != nil {
+			return nil, err
+		}
+		it.DocumentDate = date
+		it.TotalAmount = decAmount(amount)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func decAmount(value string) decimal.Decimal {
+	parsed, err := decimal.NewFromString(strings.TrimSpace(value))
+	if err != nil {
+		return decimal.Zero
+	}
+	return parsed
+}
 // LoadNode resolves one document header into the graph vocabulary.
 func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id string) (*domain.Node, error) {
 	documentType = strings.ToUpper(strings.TrimSpace(documentType))
@@ -54,9 +129,9 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 		err = exec.QueryRow(ctx, `SELECT ir.item_request_number, ir.status, ir.created_at, o.name, '', 0::text,
 			CASE ir.purpose
 				WHEN 'OUTLET_REPLENISHMENT' THEN 'Penambahan Stok Cabang'
-				WHEN 'TREATMENT_DEMAND' THEN 'Kebutuhan Tindakan'
-				WHEN 'NEW_CAMPAIGN' THEN 'Kampanye Baru'
-				WHEN 'EMERGENCY_STOCK' THEN 'Stok Darurat'
+				WHEN 'CLINICAL_SERVICE' THEN 'Kebutuhan Layanan Klinis'
+				WHEN 'CAMPAIGN_EVENT' THEN 'Kampanye atau Acara'
+				WHEN 'URGENT_SHORTAGE' THEN 'Kekurangan Mendesak'
 				ELSE 'Lainnya' END || ' / ' ||
 			CASE ir.urgency
 				WHEN 'URGENT' THEN 'Mendesak'
@@ -383,7 +458,11 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 	case "VENDOR_BILL":
 		var poID string
 		var grID *string
-		if err := exec.QueryRow(ctx, `SELECT purchase_order_id::text, goods_receipt_id::text FROM purchasing.vendor_bills WHERE id = $1::uuid`, id).Scan(&poID, &grID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := exec.QueryRow(ctx, `SELECT purchase_order_id::text FROM purchasing.vendor_bills WHERE id = $1::uuid`, id).Scan(&poID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err := exec.QueryRow(ctx, `SELECT goods_receipt_id::text FROM purchasing.three_way_matches
+			WHERE vendor_bill_id = $1::uuid AND goods_receipt_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`, id).Scan(&grID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 		if poID != "" {

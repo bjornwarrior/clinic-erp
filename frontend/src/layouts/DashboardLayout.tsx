@@ -355,6 +355,24 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
     }`
 
+  const pathname = location.pathname.replace(/\/+$/, '') || '/'
+  const navTargets = groups.flatMap((group) => [
+    ...(group.items?.map((item) => item.to) ?? []),
+    ...(group.subGroups?.flatMap((subGroup) => subGroup.items.map((item) => item.to)) ?? []),
+  ])
+  const activeTarget = navTargets
+    .filter((target) =>
+      target === '/' ? pathname === '/' : pathname === target || pathname.startsWith(`${target}/`),
+    )
+    .sort((a, b) => b.length - a.length)[0]
+
+  // Only the most specific menu (longest matching prefix) may appear active so
+  // /inventory/item-requests/triage never lights up the parent list menu.
+  const isNavActive = (to: string) => {
+    if (to === '/') return pathname === '/'
+    return activeTarget === to
+  }
+
   const renderNavItem = (item: SidebarItem) => {
     const Icon = item.icon
 
@@ -381,7 +399,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         <NavLink
           to={item.to}
           end={item.to === '/'}
-          className={navItemClass}
+          className={({ isActive }) => navItemClass({ isActive: isNavActive(item.to) && isActive })}
           title={collapsed ? item.label : undefined}
           onClick={() => setMobileOpen(false)}
         >

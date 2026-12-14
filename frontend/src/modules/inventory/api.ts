@@ -49,6 +49,8 @@ import type {
   TransferShipPayload,
   ValuationFilter,
   ValuationReport,
+  BulkTriagePurchaseRequestPayload,
+  BulkTriageResult,
 } from './types'
 
 function cleanParams(params: Record<string, unknown>): Record<string, string | number | boolean> {
@@ -298,6 +300,20 @@ export const inventoryApi = {
       params: cleanParams({ page: 1, limit: 20, ...filter }),
     })
     return res.data
+  },
+  listConvertibleItemRequestLines: async (filter: TriageFilter = {}) => {
+    const res = await apiClient.get<ApiEnvelope<TriageLineRow[]>>('/inventory/item-requests/convertible-lines', {
+      params: cleanParams({ ...filter }),
+    })
+    return res.data.data
+  },
+  bulkTriagePurchaseRequest: async (payload: BulkTriagePurchaseRequestPayload) => {
+    const res = await apiClient.post<ApiEnvelope<BulkTriageResult>>('/inventory/item-requests/bulk/purchase-request', payload)
+    return res.data.data
+  },
+  bulkTriageTransfer: async (payload: { line_ids: string[]; source_outlet_id: number | null; notes: string | null }) => {
+    const res = await apiClient.post<ApiEnvelope<BulkTriageResult>>('/inventory/item-requests/bulk/transfer', payload)
+    return res.data.data
   },
 }
 

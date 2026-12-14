@@ -124,7 +124,12 @@ export function InventoryMovementsPage() {
         }
       />
 
-      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
+      <FEFOPreviewCard outletOptions={optionsQuery.data?.outlets ?? []} defaultOutletId={outletId} />
+
+      <SectionCard
+        title="Filter Kartu Stok"
+        description="Telusuri riwayat mutasi masuk dan keluar persediaan berdasarkan cabang, item, jenis transaksi, serta rentang tanggal."
+      >
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Cabang">
@@ -208,7 +213,8 @@ export function InventoryMovementsPage() {
             </Field>
           </div>
         </div>
-      </div>
+
+    </SectionCard>
 
       {movementsQuery.isError && (
         <Alert tone="error">{extractErrorMessage(movementsQuery.error, 'Gagal memuat kartu stok')}</Alert>
@@ -276,8 +282,6 @@ export function InventoryMovementsPage() {
         </div>
       )}
 
-      <FEFOPreviewCard outletOptions={optionsQuery.data?.outlets ?? []} defaultOutletId={outletId} />
-
       {movementOpen && (
         <MovementDialog
           outletOptions={optionsQuery.data?.outlets ?? []}
@@ -305,7 +309,9 @@ function MovementTableRow({ row, isOpen, onToggle }: { row: MovementRow; isOpen:
         </td>
         <td className="px-3 py-3">
           <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.movement_number}</p>
-          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{row.source_document_type || 'MANUAL'}</p>
+          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+  {formatSourceDocumentType(row.source_document_type)}
+          </p>
         </td>
         <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateTime(row.posted_at)}</td>
         <td className="px-3 py-3">
@@ -888,4 +894,43 @@ function MovementDialog({
       </div>
     </div>
   )
+}
+
+const SOURCE_DOCUMENT_LABELS: Record<string, string> = {
+  MANUAL: 'Input Manual',
+  OPENING_BALANCE: 'Saldo Awal',
+  PURCHASE_RECEIPT: 'Penerimaan Barang (GRN)',
+  PURCHASE_ORDER: 'Pesanan Pembelian (PO)',
+  GRN: 'Penerimaan Barang (GRN)',
+  SALE: 'Penjualan Kasir',
+  SALES_INVOICE: 'Faktur Penjualan',
+  INVOICE: 'Faktur Penjualan',
+  STOCK_TRANSFER: 'Transfer Antar-Cabang',
+  TRANSFER: 'Transfer Antar-Cabang',
+  STOCK_COUNT: 'Stock Opname',
+  STOCK_OPNAME: 'Stock Opname',
+  OPNAME: 'Stock Opname',
+  STOCK_ADJUSTMENT: 'Berita Acara Penyesuaian',
+  ADJUSTMENT: 'Penyesuaian Stok',
+  TREATMENT: 'Tindakan Medis (BOM)',
+  TREATMENT_BOM: 'Tindakan Medis (BOM)',
+  RECIPE: 'Formula Racikan',
+  RECIPE_DEDUCT: 'Pemakaian Bahan Racikan',
+  BOM_DEDUCT: 'Pemakaian Bahan Tindakan',
+  RETURN: 'Retur Barang',
+  RETURN_IN: 'Retur Masuk',
+  WASTE: 'Barang Rusak / Kedaluwarsa',
+  DELTA_SYNC: 'Sinkronisasi Offline',
+};
+
+function formatSourceDocumentType(rawType?: string | null): string {
+  const normalized = (rawType || 'MANUAL').trim().toUpperCase();
+  if (SOURCE_DOCUMENT_LABELS[normalized]) {
+    return SOURCE_DOCUMENT_LABELS[normalized];
+  }
+  // Fallback aman: hilangkan seluruh '_' agar kode baru dari backend tetap rapi
+  return normalized
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (char) => char.toUpperCase());
 }

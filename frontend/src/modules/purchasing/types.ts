@@ -80,6 +80,7 @@ export interface PurchaseRequestRow {
   item_count: number
   total_quantity_requested: DecimalValue
   total_quantity_ordered: DecimalValue
+  source_item_request_numbers: string[]
   items?: PurchaseRequestItem[]
   created_at: string
   updated_at: string

@@ -135,3 +135,75 @@ func TestLineageTraversesItemRequestToShipment(t *testing.T) {
 		t.Fatal("riwayat peristiwa alur dokumen tidak boleh kosong")
 	}
 }
+
+// TestLineageSupportsAllStartTypesAndSearch ensures every supported start
+// document type can be traversed without the legacy goods_receipt_id 42703
+// error and that the AJAX search returns labelled results for the same types.
+func TestLineageSupportsAllStartTypesAndSearch(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = os.Getenv("DATABASE_URL")
+	}
+	if dsn == "" {
+		t.Fatal("TEST_DATABASE_URL / DATABASE_URL wajib di-set untuk integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("gagal konek database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	cases := []struct {
+		documentType string
+		query        string
+	}{
+		{"ITEM_REQUEST", `SELECT id::text, item_request_number FROM inventory.item_requests ORDER BY created_at LIMIT 1`},
+		{"PURCHASE_REQUEST", `SELECT id::text, purchase_request_number FROM purchasing.purchase_requests ORDER BY created_at LIMIT 1`},
+		{"PURCHASE_ORDER", `SELECT id::text, purchase_order_number FROM purchasing.purchase_orders ORDER BY created_at LIMIT 1`},
+		{"GOODS_RECEIPT", `SELECT id::text, goods_receipt_number FROM purchasing.goods_receipts ORDER BY created_at LIMIT 1`},
+		{"STOCK_TRANSFER", `SELECT id::text, transfer_number FROM inventory.stock_transfers ORDER BY created_at LIMIT 1`},
+		{"SHIPMENT", `SELECT id::text, shipment_number FROM delivery.shipments ORDER BY created_at LIMIT 1`},
+		{"VENDOR_BILL", `SELECT id::text, vendor_bill_number FROM purchasing.vendor_bills ORDER BY created_at LIMIT 1`},
+		{"DEBIT_NOTE", `SELECT id::text, debit_note_number FROM purchasing.debit_notes ORDER BY created_at LIMIT 1`},
+	}
+
+	svc := New(repository.New(pool))
+	for _, tc := range cases {
+		t.Run(tc.documentType, func(t *testing.T) {
+			var id, number string
+			if err := pool.QueryRow(ctx, tc.query).Scan(&id, &number); err != nil {
+				t.Skipf("tidak ada dokumen %s pada basis data: %v", tc.documentType, err)
+			}
+			result, err := svc.Lineage(ctx, domain.LineageFilter{DocumentType: tc.documentType, DocumentID: id})
+			if err != nil {
+				t.Fatalf("telusuri alur dari %s (%s): %v", tc.documentType, number, err)
+			}
+			if result.Root.DocumentType != tc.documentType || result.Root.DocumentID != id {
+				t.Fatalf("akar alur harus %s %s, dapat %s %s", tc.documentType, id, result.Root.DocumentType, result.Root.DocumentID)
+			}
+			if result.Root.DocumentNumber != number {
+				t.Fatalf("nomor akar harus %s, dapat %s", number, result.Root.DocumentNumber)
+			}
+
+			rows, err := svc.SearchDocuments(ctx, number, 20)
+			if err != nil {
+				t.Fatalf("cari dokumen %s: %v", number, err)
+			}
+			found := false
+			for _, row := range rows {
+				if row.DocumentType != tc.documentType || row.DocumentID != id {
+					continue
+				}
+				found = true
+				if row.DocumentNumber != number || row.DocumentTypeLabel == "" || row.StatusLabel == "" || row.StatusTone == "" {
+					t.Fatalf("hasil pencarian %s harus memuat label lengkap: %+v", number, row)
+				}
+			}
+			if !found {
+				t.Fatalf("pencarian %s harus menemukan dokumen %s %s", number, tc.documentType, id)
+			}
+		})
+	}
+}

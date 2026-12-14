@@ -579,3 +579,65 @@ Buka **Pengadaan → Jejak Audit Pengadaan**. Gunakan filter cabang, entitas, ak
 | E2E | `Skenario 2b — panel distribusi alokasi otomatis` (di `purchasing-module.spec.ts`) | Panel tampil pada detail GRN terposting beserta pesan panduan saat belum ada draf |
 
 Seeder, dokumentasi delivery, dan rangkuman lintas modul tersedia di `docs/modules/delivery_module_implementation.md` serta `docs/modules/purchasing_and_delivery_implementation.md`.
+
+## 10. Penyempurnaan Alur Rantai Pasok (Desember 2026)
+
+### 10.1 Sumber Acuan & Multi-Gudang Pusat
+- `master.outlets.is_central_warehouse` kini boleh bernilai `true` pada lebih dari satu cabang (mis. Jabodetabek dan Batam).
+- Kolom baru `master.outlets.default_source_outlet_id` (INT, nullable) menentukan cabang sumber acuan tiap cabang peminta. Jika kosong, sistem memakai gudang pusat aktif pertama sebagai fallback.
+- Halaman Triage menampilkan **Cabang Sumber Acuan** dengan gudang pusat di grup teratas, diikuti cabang lain, dan otomatis memilih `default_source_outlet_id` milik cabang peminta.
+
+### 10.2 Tujuan Permintaan Barang & Anti-Backdate
+- Enum `purpose` diselaraskan pada tiga lapisan: `CHECK` database, validasi Go, dan dropdown React:
+  `OUTLET_REPLENISHMENT`, `CLINICAL_SERVICE`, `URGENT_SHORTAGE`, `CAMPAIGN_EVENT`, `OTHER`.
+- `needed_by_date` tidak boleh lebih awal dari hari ini. Frontend memasang `min={todayISO()}` dan backend menolak `Create`/`Update`/`Submit` dengan pesan **“Tanggal perlu tiba tidak boleh lebih awal dari hari ini.”**
+
+### 10.3 Siklus Status Berbasis Pengiriman Fisik
+| Status | Warna | Makna |
+| :--- | :--- | :--- |
+| `PROCESSING` | Amber | Baris sudah ditriage ke PR/Transfer, belum ada pengiriman fisik. |
+| `PARTIALLY_FULFILLED` | Oranye | `0 < quantity_delivered < quantity_requested`. |
+| `FULFILLED` | Emerald | `quantity_delivered >= quantity_requested` untuk seluruh baris. |
+
+`inventory.item_request_items.quantity_delivered NUMERIC(18,4) NOT NULL DEFAULT 0` diperbarui otomatis saat transfer berstatus `COMPLETED`/`DELIVERED` melalui `SyncItemRequestDeliveriesForTransfer`, lalu status IR dihitung ulang dalam transaksi yang sama.
+
+### 10.4 Tautan M:N & Triage Massal
+Dua tabel penghubung baru merekam alokasi secara presisi:
+- `inventory.item_request_purchase_request_links` (`item_request_item_id`, `purchase_request_item_id`, `quantity`, `status`).
+- `inventory.item_request_transfer_links` (`item_request_item_id`, `stock_transfer_item_id`, `quantity`, `status`).
+
+Status tautan: `ACTIVE`, `REJECTED`, `CANCELLED`, `FULFILLED`. Endpoint triage massal:
+- `POST /api/v1/inventory/item-requests/bulk/purchase-request` — satu PR gabungan untuk banyak baris IR.
+- `POST /api/v1/inventory/item-requests/bulk/transfer` — satu Stock Transfer per cabang peminta, sumber otomatis dari `default_source_outlet_id`.
+- `GET /api/v1/inventory/item-requests/convertible-lines` — baris IR yang masih memiliki sisa kuantitas.
+
+UI Triage memakai checkbox multi-pilih (`useState<string[]>`), lalu menampilkan modal gabungan PR (tujuan default gudang pusat) atau modal transfer yang menjelaskan pengelompokan per cabang.
+
+### 10.5 Mode Permintaan Pembelian
+Halaman `/purchasing/requests` memiliki pemilih mode **Buat Manual** dan **Konversi dari Item Request**. Mode konversi menampilkan baris sisa IR yang dapat dicentang, merekam tautan saat PR dibuat, dan menampilkan kolom **Sumber Item Request** berisi badge `IR-YYYYMM-XXXX` atau badge netral **Permintaan Langsung**.
+
+### 10.6 Rollback Atomik PR/Transfer
+`RejectPurchaseRequest`, `CancelPurchaseRequest`, `RejectTransfer`, dan `CancelTransfer` menjalankan langkah berikut pada `DBTX` yang sama:
+1. Menandai tautan menjadi `REJECTED`/`CANCELLED`.
+2. Mengurangi `quantity_purchased`/`quantity_transferred` pada baris IR.
+3. Menghitung ulang status IR (kembali ke `APPROVED` bila tidak ada alokasi/deliveri lain).
+4. Menulis audit pada entitas dokumen dan permintaan barang.
+
+```mermaid
+sequenceDiagram
+    actor Purchasing
+    participant API as Purchasing API
+    participant DB as PostgreSQL (DBTX)
+    Purchasing->>API: POST /purchase-requests/:id/reject
+    API->>DB: UPDATE link SET status='REJECTED'
+    API->>DB: quantity_purchased -= alokasi
+    API->>DB: recalculate IR status
+    API->>DB: INSERT audit REJECTED
+    DB-->>API: COMMIT
+    API-->>Purchasing: 200 Permintaan ditolak
+```
+
+### 10.7 Hasil Pengujian
+- `TestBulkTriageCombinedPurchaseRequestRollback` — dua IR → satu PR, lalu penolakan dan pembatalan mengembalikan status IR ke `APPROVED`.
+- `TestBulkTriageTransfersGroupedPerOutletAndRollback` — dua cabang → dua transfer, penolakan/pembatalan hanya memengaruhi IR terkait.
+- Gate: `go build ./...`, `go vet ./...`, `go test ./internal/modules/...`, dan `npm run -s build` lulus.

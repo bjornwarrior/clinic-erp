@@ -8,6 +8,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/delivery/domain"
 	"github.com/username/project-erp/backend/internal/modules/delivery/repository"
+	inventorydomain "github.com/username/project-erp/backend/internal/modules/inventory/domain"
 )
 
 var (
@@ -17,9 +18,28 @@ var (
 	ErrInvalidInput = repository.ErrInvalidInput
 )
 
-type Service struct{ repo *repository.Repository }
+// TransferService is the slice of the inventory transfer service the delivery
+// module needs to keep stock mutations, transfer status and item request
+// fulfilment in sync. It is injected at wiring time so the delivery repository
+// never mutates inventory stock on its own.
+type TransferService interface {
+	GetTransfer(ctx context.Context, id string) (*inventorydomain.TransferRow, error)
+	ShipTransfer(ctx context.Context, id string, req inventorydomain.TransferShipRequest, actorID string) (*inventorydomain.TransferRow, error)
+	ReceiveTransfer(ctx context.Context, id string, req inventorydomain.TransferReceiveRequest, actorID string) (*inventorydomain.TransferRow, error)
+}
 
-func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+type Service struct {
+	repo      *repository.Repository
+	transfers TransferService
+}
+
+func New(repo *repository.Repository, transfers ...TransferService) *Service {
+	svc := &Service{repo: repo}
+	if len(transfers) > 0 {
+		svc.transfers = transfers[0]
+	}
+	return svc
+}
 
 type PageResult[T any] struct {
 	Items   []T   `json:"items"`
@@ -233,12 +253,21 @@ func (s *Service) ManifestShipment(ctx context.Context, id, actorID string) erro
 }
 
 func (s *Service) DispatchShipment(ctx context.Context, id, actorID string) error {
+	shipment, err := s.repo.GetShipment(ctx, s.repo.DB(), id)
+	if err != nil {
+		return err
+	}
+	if shipment.ReferenceType == "STOCK_TRANSFER" && s.transfers != nil {
+		if err := s.dispatchTransfer(ctx, shipment, actorID); err != nil {
+			return err
+		}
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	current, err := s.repo.GetShipment(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -248,12 +277,74 @@ func (s *Service) DispatchShipment(ctx context.Context, id, actorID string) erro
 	if err := s.repo.MarkTransferInTransit(ctx, tx, id); err != nil {
 		return err
 	}
-	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "DISPATCHED", actorID, shipment.SourceOutletID, nil,
-		map[string]any{"status": shipment.Status},
-		map[string]any{"status": "IN_TRANSIT", "shipment_number": shipment.ShipmentNumber, "reference_number": shipment.ReferenceNumber}); err != nil {
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "DISPATCHED", actorID, current.SourceOutletID, nil,
+		map[string]any{"status": current.Status},
+		map[string]any{"status": "IN_TRANSIT", "shipment_number": current.ShipmentNumber, "reference_number": current.ReferenceNumber}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// dispatchTransfer runs the inventory transfer shipping mutation (source stock
+// deduction, reservation consumption and status transition) before the delivery
+// document is dispatched. It is idempotent: a transfer that is already in
+// transit is left untouched.
+func (s *Service) dispatchTransfer(ctx context.Context, shipment *domain.ShipmentRow, actorID string) error {
+	if shipment.ReferenceID == "" {
+		return nil
+	}
+	transfer, err := s.transfers.GetTransfer(ctx, shipment.ReferenceID)
+	if err != nil {
+		return err
+	}
+	switch transfer.Status {
+	case "IN_TRANSIT", "PARTIALLY_RECEIVED", "COMPLETED":
+		return nil
+	case "REQUESTED", "DRAFT", "REJECTED", "CANCELLED":
+		return fmt.Errorf("%w: transfer berstatus %s harus disetujui sebelum diberangkatkan", ErrInvalidState, transfer.Status)
+	}
+	items := make([]inventorydomain.TransferShipItem, 0, len(shipment.Items))
+	for _, item := range shipment.Items {
+		transferItemID := resolveTransferItemID(item, transfer.Items)
+		if transferItemID == "" {
+			continue
+		}
+		items = append(items, inventorydomain.TransferShipItem{
+			ID:           transferItemID,
+			QuantitySent: item.QuantityShipped.InexactFloat64(),
+		})
+	}
+	_, err = s.transfers.ShipTransfer(ctx, transfer.ID, inventorydomain.TransferShipRequest{
+		CourierID:        &shipment.CourierID,
+		TrackingNumber:   shipment.TrackingNumber,
+		EstimatedArrival: nil,
+		Notes:            shipment.Notes,
+		ShippingCost:     0,
+		Items:            items,
+	}, actorID)
+	return err
+}
+
+func resolveTransferItemID(item domain.ShipmentItemRow, items []inventorydomain.TransferItem) string {
+	if item.StockTransferItemID != nil && strings.TrimSpace(*item.StockTransferItemID) != "" {
+		return strings.TrimSpace(*item.StockTransferItemID)
+	}
+	for _, candidate := range items {
+		if candidate.ItemType != item.ItemType {
+			continue
+		}
+		if item.ProductID != nil && (candidate.ProductID == nil || *candidate.ProductID != *item.ProductID) {
+			continue
+		}
+		if item.IngredientID != nil && (candidate.IngredientID == nil || *candidate.IngredientID != *item.IngredientID) {
+			continue
+		}
+		if item.BatchID != nil && (candidate.BatchID == nil || *candidate.BatchID != *item.BatchID) {
+			continue
+		}
+		return candidate.ID
+	}
+	return ""
 }
 
 func (s *Service) DeliverShipment(ctx context.Context, id string, input domain.DeliverInput, actorID string) error {
@@ -261,12 +352,21 @@ func (s *Service) DeliverShipment(ctx context.Context, id string, input domain.D
 	if input.ReceivedByName == "" {
 		return fmt.Errorf("%w: nama penerima wajib diisi", ErrInvalidInput)
 	}
+	shipment, err := s.repo.GetShipment(ctx, s.repo.DB(), id)
+	if err != nil {
+		return err
+	}
+	if shipment.ReferenceType == "STOCK_TRANSFER" && s.transfers != nil {
+		if err := s.receiveTransfer(ctx, shipment, input, actorID); err != nil {
+			return err
+		}
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	shipment, err := s.repo.GetShipment(ctx, tx, id)
+	current, err := s.repo.GetShipment(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -281,12 +381,64 @@ func (s *Service) DeliverShipment(ctx context.Context, id string, input domain.D
 	if err := s.repo.MarkTransferCompleted(ctx, tx, id); err != nil {
 		return err
 	}
-	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "DELIVERED", actorID, shipment.TargetOutletID, input.Notes,
-		map[string]any{"status": shipment.Status},
-		map[string]any{"status": "DELIVERED", "shipment_number": shipment.ShipmentNumber, "received_by": input.ReceivedByName}); err != nil {
+	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "DELIVERED", actorID, current.TargetOutletID, input.Notes,
+		map[string]any{"status": current.Status},
+		map[string]any{"status": "DELIVERED", "shipment_number": current.ShipmentNumber, "received_by": input.ReceivedByName}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// receiveTransfer posts the physical receipt into inventory before the delivery
+// document is closed. A transfer that is already completed is skipped so a
+// retried delivery never double-receives stock.
+func (s *Service) receiveTransfer(ctx context.Context, shipment *domain.ShipmentRow, input domain.DeliverInput, actorID string) error {
+	if shipment.ReferenceID == "" {
+		return nil
+	}
+	transfer, err := s.transfers.GetTransfer(ctx, shipment.ReferenceID)
+	if err != nil {
+		return err
+	}
+	if transfer.Status == "COMPLETED" {
+		return nil
+	}
+	if transfer.Status != "IN_TRANSIT" && transfer.Status != "PARTIALLY_RECEIVED" {
+		return fmt.Errorf("%w: transfer berstatus %s belum dapat diterima", ErrInvalidState, transfer.Status)
+	}
+	receivedByShipmentItem := map[string]domain.DeliverItemInput{}
+	for _, item := range input.Items {
+		receivedByShipmentItem[item.ID] = item
+	}
+	lines := make([]inventorydomain.TransferReceiveItem, 0, len(shipment.Items))
+	for _, item := range shipment.Items {
+		transferItemID := resolveTransferItemID(item, transfer.Items)
+		if transferItemID == "" {
+			continue
+		}
+		received := item.QuantityShipped
+		damaged := decimal.Zero
+		if override, ok := receivedByShipmentItem[item.ID]; ok {
+			received = override.QuantityReceived
+			damaged = override.QuantityDamaged
+		}
+		if received.LessThanOrEqual(decimal.Zero) && damaged.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		lines = append(lines, inventorydomain.TransferReceiveItem{
+			ID:               transferItemID,
+			QuantityReceived: received.InexactFloat64(),
+			QuantityDamaged:  damaged.InexactFloat64(),
+		})
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	_, err = s.transfers.ReceiveTransfer(ctx, transfer.ID, inventorydomain.TransferReceiveRequest{
+		Notes: input.Notes,
+		Items: lines,
+	}, actorID)
+	return err
 }
 
 func (s *Service) CancelShipment(ctx context.Context, id, actorID string, reason *string) error {

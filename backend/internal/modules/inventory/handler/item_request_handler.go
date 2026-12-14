@@ -145,6 +145,51 @@ func (h *Handler) ListTriageLines(c echo.Context) error {
 	})
 }
 
+// ListConvertibleItemRequestLines returns the remaining-quantity request lines
+// that can be converted into a purchase request from the Purchasing page.
+func (h *Handler) ListConvertibleItemRequestLines(c echo.Context) error {
+	var f domain.TriageFilter
+	if err := c.Bind(&f); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "parameter konversi tidak valid", nil)
+	}
+	f.Page, f.Limit = 1, 200
+	_, scope := h.actor(c)
+	if scope != nil {
+		f.OutletID = scope
+	}
+	res, err := h.service.ListTriageLines(c.Request().Context(), f)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat baris permintaan barang yang dapat dikonversi")
+	}
+	return response.JSON(c, http.StatusOK, "baris permintaan barang yang dapat dikonversi", res.Items)
+}
+
+func (h *Handler) BulkTriagePurchaseRequests(c echo.Context) error {
+	var input domain.BulkPurchaseRequestInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "data triage permintaan pembelian tidak valid", nil)
+	}
+	actorID, scope := h.actor(c)
+	res, err := h.service.BulkTriagePurchaseRequests(c.Request().Context(), input, actorID, scope)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membuat permintaan pembelian dari triage")
+	}
+	return response.JSON(c, http.StatusCreated, "permintaan pembelian gabungan berhasil dibuat", res)
+}
+
+func (h *Handler) BulkTriageTransfers(c echo.Context) error {
+	var input domain.BulkTransferInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "data triage transfer tidak valid", nil)
+	}
+	actorID, scope := h.actor(c)
+	res, err := h.service.BulkTriageTransfers(c.Request().Context(), input, actorID, scope)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membuat transfer dari triage")
+	}
+	return response.JSON(c, http.StatusCreated, "transfer barang berhasil dibuat", res)
+}
+
 // itemRequestIDParam validates a UUID-ish identifier before hitting SQL.
 func itemRequestIDParam(c echo.Context) (string, bool) {
 	id := strings.TrimSpace(c.Param("id"))
