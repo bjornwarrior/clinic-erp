@@ -19,6 +19,7 @@ import type {
   PurchasingAuditFilter,
   PurchasingAuditRow,
   PurchasingOptions,
+  ReturnableGoodsReceiptOption,
   VendorBillFilter,
   VendorDiscountOptions,
   VendorDiscountRuleFilter,
@@ -102,9 +103,9 @@ export const purchasingApi = {
     const res = await apiClient.get<ApiEnvelope<PurchaseOrderRow>>(`/purchasing/orders/${id}`)
     return res.data.data
   },
-  availableOrders: async (outletId?: number | null) => {
+  availableOrders: async (outletId?: number | null, query = '', limit = 15) => {
     const res = await apiClient.get<ApiEnvelope<PurchaseOrderRow[]>>('/purchasing/orders/available', {
-      params: cleanParams({ outlet_id: outletId ?? '' }),
+      params: cleanParams({ outlet_id: outletId ?? '', q: query, limit }),
     })
     return res.data.data ?? []
   },
@@ -172,9 +173,15 @@ export const purchasingApi = {
     const res = await apiClient.get<ApiEnvelope<VendorBillRow>>(`/purchasing/bills/${id}`)
     return res.data.data
   },
-  billingOptions: async (outletId?: number | null) => {
+  billingOptions: async (outletId?: number | null, query = '', limit = 15) => {
     const res = await apiClient.get<ApiEnvelope<BillingOrderOption[]>>('/purchasing/bills/options', {
-      params: cleanParams({ outlet_id: outletId ?? '' }),
+      params: cleanParams({ outlet_id: outletId ?? '', q: query, limit }),
+    })
+    return res.data.data ?? []
+  },
+  returnableReceipts: async (outletId?: number | null, query = '', limit = 15) => {
+    const res = await apiClient.get<ApiEnvelope<ReturnableGoodsReceiptOption[]>>('/purchasing/receipts/returnable', {
+      params: cleanParams({ outlet_id: outletId ?? '', q: query, limit }),
     })
     return res.data.data ?? []
   },

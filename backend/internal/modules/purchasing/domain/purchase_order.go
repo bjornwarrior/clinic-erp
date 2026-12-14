@@ -49,10 +49,42 @@ type PurchaseOrderRow struct {
 	ItemCount                      int                    `json:"item_count"`
 	TotalQuantityOrdered           decimal.Decimal        `json:"total_quantity_ordered"`
 	TotalQuantityReceived          decimal.Decimal        `json:"total_quantity_received"`
-	Items                          []PurchaseOrderItemRow `json:"items,omitempty"`
-	Receipts                       []GoodsReceiptRow      `json:"receipts,omitempty"`
-	CreatedAt                      time.Time              `json:"created_at"`
-	UpdatedAt                      time.Time              `json:"updated_at"`
+	StatusLabel                    string                   `json:"status_label,omitempty"`
+	HasDeliveryFreight             bool                     `json:"has_delivery_freight"`
+	DeliveryFreightTotal           decimal.Decimal          `json:"delivery_freight_total"`
+	LinkedShipments                []LinkedDeliveryShipment `json:"linked_shipments,omitempty"`
+	Items                          []PurchaseOrderItemRow   `json:"items,omitempty"`
+	Receipts                       []GoodsReceiptRow        `json:"receipts,omitempty"`
+	CreatedAt                      time.Time                `json:"created_at"`
+	UpdatedAt                      time.Time                `json:"updated_at"`
+}
+
+// LinkedDeliveryShipment carries POD receipt quantities and freight info from
+// delivery.shipments so GRN creation can prefill physical quantities and lock
+// duplicate shipping costs.
+type LinkedDeliveryShipment struct {
+	ID             string                       `json:"id"`
+	ShipmentNumber string                       `json:"shipment_number"`
+	Status         string                       `json:"status"`
+	StatusLabel    string                       `json:"status_label"`
+	CourierID      int                          `json:"courier_id"`
+	CourierName    string                       `json:"courier_name"`
+	TrackingNumber *string                      `json:"tracking_number"`
+	DeliveredAt    *time.Time                   `json:"delivered_at"`
+	ReceivedByName *string                      `json:"received_by_name"`
+	FreightTotal   decimal.Decimal              `json:"freight_total"`
+	Items          []LinkedDeliveryShipmentItem `json:"items"`
+}
+
+// LinkedDeliveryShipmentItem is one POD-verified shipment line.
+type LinkedDeliveryShipmentItem struct {
+	ItemType         string          `json:"item_type"`
+	ProductID        *int            `json:"product_id"`
+	IngredientID     *int            `json:"ingredient_id"`
+	UnitID           int             `json:"unit_id"`
+	QuantityShipped  decimal.Decimal `json:"quantity_shipped"`
+	QuantityReceived decimal.Decimal `json:"quantity_received"`
+	QuantityDamaged  decimal.Decimal `json:"quantity_damaged"`
 }
 
 // PurchaseOrderItemRow is one ordered line.

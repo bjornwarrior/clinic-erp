@@ -55,12 +55,13 @@ type GoodsReceiptItemRow struct {
 	QuantityReceived      decimal.Decimal `json:"quantity_received"`
 	QuantityAccepted      decimal.Decimal `json:"quantity_accepted"`
 	QuantityRejected      decimal.Decimal `json:"quantity_rejected"`
-	BatchID               *string         `json:"batch_id"`
-	BatchNumber           *string         `json:"batch_number"`
-	ExpiryDate            *string         `json:"expiry_date"`
-	RejectionReason       *string         `json:"rejection_reason"`
-	SerialNumbers         []string        `json:"serial_numbers"`
-	ConversionFactor      decimal.Decimal `json:"conversion_factor"`
+	BatchID                *string          `json:"batch_id"`
+	BatchNumber            *string          `json:"batch_number"`
+	ExpiryDate             *string          `json:"expiry_date"`
+	RejectionReason        *string          `json:"rejection_reason"`
+	SerialNumbers          []string         `json:"serial_numbers"`
+	AvailableBatchQuantity *decimal.Decimal `json:"available_batch_quantity,omitempty"`
+	ConversionFactor       decimal.Decimal  `json:"conversion_factor"`
 	BaseQuantityAccepted  decimal.Decimal `json:"base_quantity_accepted"`
 	WeightGram            decimal.Decimal `json:"weight_gram"`
 	VolumeCubicCentimeter decimal.Decimal `json:"volume_cubic_centimeter"`
@@ -114,6 +115,28 @@ type GoodsReceiptFilter struct {
 	Limit                int    `query:"limit"`
 	SortBy               string `query:"sort_by"`
 	SortDir              string `query:"sort_dir"`
+}
+
+// ReturnableGoodsReceiptOption powers the AJAX GRN selector on the Debit Note modal.
+type ReturnableGoodsReceiptOption struct {
+	ID                  string          `json:"id"`
+	GoodsReceiptNumber  string          `json:"goods_receipt_number"`
+	PurchaseOrderID     string          `json:"purchase_order_id"`
+	PurchaseOrderNumber string          `json:"purchase_order_number"`
+	VendorID            int             `json:"vendor_id"`
+	VendorName          string          `json:"vendor_name"`
+	ReceiverCompanyID   int             `json:"receiver_company_id"`
+	CompanyName         string          `json:"company_name"`
+	OutletID            int             `json:"outlet_id"`
+	OutletName          string          `json:"outlet_name"`
+	DestinationOutletID int             `json:"destination_outlet_id"`
+	Status              string          `json:"status"`
+	StatusLabel         string          `json:"status_label"`
+	ReceivedAt          time.Time       `json:"received_at"`
+	ItemCount           int             `json:"item_count"`
+	TotalAmount         decimal.Decimal `json:"total_amount"`
+	VendorBillID        *string         `json:"vendor_bill_id"`
+	VendorBillNumber    *string         `json:"vendor_bill_number"`
 }
 
 // GoodsReceiptSummary powers the four KPI cards.

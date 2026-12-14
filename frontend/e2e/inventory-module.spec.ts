@@ -184,8 +184,16 @@ function cleanupSprint32Data() {
      );
     DELETE FROM inventory.stock_reservations
      WHERE source_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
-    DELETE FROM inventory.stock_transfer_shipments
-     WHERE stock_transfer_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
+    CREATE TEMP TABLE e2e_transfer_shipments AS
+      SELECT shipment_id AS id FROM inventory.stock_transfers
+       WHERE notes = '${TRANSFER_NOTE}' AND shipment_id IS NOT NULL;
+    UPDATE inventory.stock_transfers SET shipment_id = NULL WHERE notes = '${TRANSFER_NOTE}';
+    DELETE FROM delivery.cost_allocations WHERE shipment_id IN (SELECT id FROM e2e_transfer_shipments);
+    DELETE FROM delivery.proof_of_deliveries WHERE shipment_id IN (SELECT id FROM e2e_transfer_shipments);
+    DELETE FROM delivery.freight_costs WHERE shipment_id IN (SELECT id FROM e2e_transfer_shipments);
+    DELETE FROM delivery.shipment_items WHERE shipment_id IN (SELECT id FROM e2e_transfer_shipments);
+    DELETE FROM delivery.delivery_audit_logs WHERE entity_id IN (SELECT id FROM e2e_transfer_shipments);
+    DELETE FROM delivery.shipments WHERE id IN (SELECT id FROM e2e_transfer_shipments);
     DELETE FROM inventory.stock_transfer_items
      WHERE stock_transfer_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}');
     DELETE FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}';
@@ -201,6 +209,28 @@ function cleanupSprint32Data() {
     DELETE FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}';
     DELETE FROM inventory.cost_adjustments WHERE notes = '${LANDED_COST_NOTE}';
     DELETE FROM inventory.item_serial_numbers WHERE serial_number = '${NEW_SERIAL}';
+  `)
+}
+
+/** Releases leftover transfer locks on the filler ingredient from prior runs. */
+function releaseStaleFillerReservations() {
+  psql(`
+    UPDATE inventory.stock_reservations
+       SET status = 'RELEASED', updated_at = CURRENT_TIMESTAMP
+     WHERE status = 'ACTIVE'
+       AND item_type = 'INGREDIENT'
+       AND ingredient_id = ${FILLER_INGREDIENT_ID}
+       AND outlet_id = ${OUTLET_ID}
+       AND reference_number <> 'HOLD-KASIR-S32-001';
+    UPDATE inventory.product_stocks ps
+       SET reserved_quantity = COALESCE((
+             SELECT SUM(r.quantity) FROM inventory.stock_reservations r
+              WHERE r.status = 'ACTIVE' AND r.ingredient_id = ps.ingredient_id AND r.outlet_id = ps.outlet_id
+           ), 0),
+           updated_at = CURRENT_TIMESTAMP
+     WHERE ps.ingredient_id = ${FILLER_INGREDIENT_ID}
+       AND ps.outlet_id = ${OUTLET_ID}
+       AND ps.location_code = 'MAIN';
   `)
 }
 
@@ -340,6 +370,7 @@ function trackInventoryFailures(page: Page): Array<{ path: string; status: numbe
 test.beforeAll(async () => {
   cleanupSprint32Data()
   cleanupTestData()
+  releaseStaleFillerReservations()
 
   const context = await apiRequest.newContext()
   const login = await context.post(`${API_BASE_URL}/auth/login`, {
@@ -1034,18 +1065,46 @@ test('inter-branch transfer is created, approved, shipped and received with dama
     ),
   ).toBeGreaterThan(0)
 
-  await detail.getByRole('button', { name: 'Input Kurir & Kirim' }).click()
-  await detail.locator('select').last().selectOption({ label: 'Kurir Internal Klinik' })
-  await detail.getByPlaceholder('Contoh: JNE-00123').fill(TRANSFER_RECEIPT)
-  await detail.getByLabel('Ongkos kirim transfer').fill(String(TRANSFER_SHIPPING_COST))
-  await detail.getByRole('button', { name: 'Kirim Transfer' }).click()
+  await detail.getByRole('button', { name: 'Proses Pengiriman (Surat Jalan)' }).click()
+  const shipDialog = page
+    .getByRole('dialog')
+    .filter({ has: page.getByRole('heading', { name: 'Proses Pengiriman (Surat Jalan)' }) })
+    .last()
+  await expect(shipDialog).toBeVisible()
+  // Rincian barang terisi otomatis dari dokumen transfer.
+  await expect(shipDialog.locator('table tbody tr').first()).toBeVisible({ timeout: 15_000 })
+  await shipDialog.getByText('Rincian Barang', { exact: true }).waitFor()
+
+  // Status awal langsung berangkat agar transfer, stok, dan ongkir tersinkron.
+  await shipDialog.locator('select').nth(0).selectOption('IN_TRANSIT')
+  const courierSelect = shipDialog.locator('select').nth(1)
+  const internalCourierValue = await courierSelect
+    .locator('option')
+    .filter({ hasText: 'Armada Internal' })
+    .first()
+    .getAttribute('value')
+  expect(internalCourierValue).toBeTruthy()
+  await courierSelect.selectOption(internalCourierValue as string)
+  await expect(shipDialog.getByPlaceholder('Terisi dari armada internal')).toHaveValue(/.+/)
+  await shipDialog.locator('input[type="number"]').nth(1).fill(String(TRANSFER_SHIPPING_COST))
+  await shipDialog.getByRole('button', { name: 'Simpan & Berangkatkan' }).click()
+
+  const shipSuccess = page.getByRole('dialog').filter({ hasText: 'Surat Jalan Berhasil Dibuat' }).last()
+  await expect(shipSuccess).toBeVisible({ timeout: 15_000 })
+  await expect(shipSuccess.getByRole('link', { name: 'Lihat Surat Jalan' })).toBeVisible()
+  await expect(shipSuccess.getByRole('link', { name: 'Lihat Alur Dokumen' })).toBeVisible()
+  await shipSuccess.getByRole('button', { name: 'Tutup', exact: true }).click()
   await expect(detail.getByText('Dalam Pengiriman', { exact: true })).toBeVisible()
 
   expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = '${transferId}';`)).toBe('IN_TRANSIT')
   expect(
-    psql(`SELECT shipping_cost::text FROM inventory.stock_transfer_shipments
-           WHERE stock_transfer_id = '${transferId}';`),
-  ).toBe(`${TRANSFER_SHIPPING_COST}.0000`)
+    Number(
+      psql(`SELECT COALESCE(SUM(fc.amount * fc.exchange_rate), 0)::text
+             FROM delivery.freight_costs fc
+             JOIN delivery.shipments s ON s.id = fc.shipment_id
+            WHERE s.reference_type = 'STOCK_TRANSFER' AND s.reference_id = '${transferId}';`),
+    ),
+  ).toBe(TRANSFER_SHIPPING_COST)
   expect(
     Number(
       psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text

@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Ban, ChevronDown, ChevronUp, ClipboardCheck, PackageCheck, Plus, Search } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatRupiah } from '../catalog/format'
 import {
@@ -55,6 +57,30 @@ interface ReceiptConfirmCopy {
   tone: ConfirmActionTone
 }
 
+function purchaseOrderToOption(order: PurchaseOrderRow): DocumentSelectOption<PurchaseOrderRow> {
+  const statusTone =
+    order.status === 'RECEIVED' || order.status === 'CLOSED'
+      ? 'success'
+      : order.status === 'PARTIALLY_RECEIVED'
+        ? 'warning'
+        : order.status === 'CANCELLED'
+          ? 'danger'
+          : 'info'
+  return {
+    id: order.id,
+    documentNumber: order.purchase_order_number,
+    documentTypeLabel: 'Pesanan Pembelian',
+    documentTypeTone: 'info',
+    statusLabel: order.status_label ?? order.status.replaceAll('_', ' '),
+    statusTone,
+    partyOrRoute: [order.vendor_name, order.outlet_name].filter(Boolean).join(' · '),
+    documentDate: order.created_at,
+    itemCount: order.item_count ?? order.items?.length ?? null,
+    totalAmount: order.total_amount,
+    raw: order,
+  }
+}
+
 function confirmCopy(action: ReceiptAction, row: GoodsReceiptRow): ReceiptConfirmCopy {
   const number = row.goods_receipt_number
   if (action === 'post') {
@@ -87,6 +113,9 @@ function GoodsReceiptsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const initialOrderId = searchParams.get('purchase_order_id') ?? ''
+  const initialShipmentId = searchParams.get('shipment_id') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [method, setMethod] = useState('')
@@ -100,6 +129,14 @@ function GoodsReceiptsContent() {
   const [formOpen, setFormOpen] = useState(false)
   const [detail, setDetail] = useState<GoodsReceiptRow | null>(null)
   const [confirm, setConfirm] = useState<{ action: ReceiptAction; row: GoodsReceiptRow } | null>(null)
+
+  // Tombol pintas "Lanjut Buat Penerimaan Barang" dari Surat Jalan membuka
+  // modal GRN otomatis dengan PO dan shipment POD yang sudah dipilih.
+  useEffect(() => {
+    if (initialOrderId) {
+      setFormOpen(true)
+    }
+  }, [initialOrderId])
 
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
@@ -402,9 +439,17 @@ function GoodsReceiptsContent() {
         <ReceiptFormModal
           outletId={activeOutletId}
           options={options}
-          onClose={() => setFormOpen(false)}
+          initialOrderId={initialOrderId}
+          initialShipmentId={initialShipmentId}
+          onClose={() => {
+            setFormOpen(false)
+            if (initialOrderId || initialShipmentId) {
+              setSearchParams({}, { replace: true })
+            }
+          }}
           onSaved={(text) => {
             setFormOpen(false)
+            setSearchParams({}, { replace: true })
             toast.success(text)
             invalidate()
           }}
@@ -563,15 +608,20 @@ interface ReceiptLine {
 function ReceiptFormModal({
   outletId,
   options,
+  initialOrderId = '',
+  initialShipmentId = '',
   onClose,
   onSaved,
 }: {
   outletId: number | null
   options: import('./types').PurchasingOptions | undefined
+  initialOrderId?: string
+  initialShipmentId?: string
   onClose: () => void
   onSaved: (message: string) => void
 }) {
-  const [orderId, setOrderId] = useState('')
+  const [orderId, setOrderId] = useState(initialOrderId)
+  const [selectedOption, setSelectedOption] = useState<DocumentSelectOption<PurchaseOrderRow> | null>(null)
   const [shippingCost, setShippingCost] = useState('0')
   const [paidBy, setPaidBy] = useState('BUYER')
   const [method, setMethod] = useState('BY_VALUE')
@@ -580,35 +630,93 @@ function ReceiptFormModal({
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<ReceiptLine[]>([])
   const [error, setError] = useState<string | null>(null)
-
-  const availableQuery = useQuery({
-    queryKey: ['purchasing-available-orders', outletId],
-    queryFn: () => purchasingApi.availableOrders(outletId),
-  })
-  const orders = availableQuery.data ?? []
+  const loadedOrderRef = useRef('')
 
   const orderQuery = useQuery({
     queryKey: ['purchasing-order', orderId],
     queryFn: () => purchasingApi.getOrder(orderId),
     enabled: Boolean(orderId),
   })
-  const order: PurchaseOrderRow | null = orderQuery.data ?? orders.find((item) => item.id === orderId) ?? null
+  const order: PurchaseOrderRow | null =
+    (orderQuery.data && orderQuery.data.id === orderId ? orderQuery.data : null) ?? selectedOption?.raw ?? null
+  const hasDeliveryFreight = order?.has_delivery_freight === true
+  const linkedShipments = order?.linked_shipments ?? []
 
-  const loadOrderLines = (selected: PurchaseOrderRow) => {
+  const loadOrderLines = (selected: PurchaseOrderRow, preferredShipmentId = '') => {
+    const pod =
+      (selected.linked_shipments ?? []).find((shipment) => shipment.id === preferredShipmentId) ??
+      (selected.linked_shipments ?? [])[0]
+    const podItems = new Map(
+      (pod?.items ?? []).map((item) => [
+        `${item.item_type}:${item.product_id ?? 0}:${item.ingredient_id ?? 0}:${item.unit_id}`,
+        item,
+      ]),
+    )
     setLines(
       (selected.items ?? [])
         .filter((item) => toNumber(item.remaining_quantity) > 0)
-        .map((item) => ({
-          key: item.id,
-          orderItem: item,
-          quantityReceived: String(toNumber(item.remaining_quantity)),
-          quantityAccepted: String(toNumber(item.remaining_quantity)),
-          quantityRejected: '0',
-          batchNumber: '',
-          expiryDate: '',
-          rejectionReason: '',
-        })),
+        .map((item) => {
+          const remaining = toNumber(item.remaining_quantity)
+          const podItem = podItems.get(
+            `${item.item_type}:${item.product_id ?? 0}:${item.ingredient_id ?? 0}:${item.unit_id}`,
+          )
+          let received = remaining
+          let accepted = remaining
+          let rejected = 0
+          let rejectionReason = ''
+          if (podItem) {
+            const damaged = toNumber(podItem.quantity_damaged)
+            const good = toNumber(podItem.quantity_received)
+            received = Math.min(remaining, good + damaged)
+            accepted = Math.min(received, good)
+            rejected = Math.max(0, received - accepted)
+            if (rejected > 0) {
+              rejectionReason = `Barang rusak tercatat pada bukti terima ${pod?.shipment_number ?? 'Surat Jalan'}`
+            }
+          }
+          return {
+            key: item.id,
+            orderItem: item,
+            quantityReceived: String(received),
+            quantityAccepted: String(accepted),
+            quantityRejected: String(rejected),
+            batchNumber: '',
+            expiryDate: '',
+            rejectionReason,
+          }
+        }),
     )
+  }
+
+  // Detail PO memuat tautan POD dari modul delivery; muat sekali per dokumen
+  // agar isian pengguna tidak tertimpa saat query melakukan refetch.
+  useEffect(() => {
+    const selected = orderQuery.data
+    if (!selected || loadedOrderRef.current === selected.id) return
+    loadedOrderRef.current = selected.id
+    setOrderId(selected.id)
+    setSelectedOption(purchaseOrderToOption(selected))
+    if (selected.has_delivery_freight) setShippingCost('0')
+    loadOrderLines(selected, initialShipmentId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderQuery.data, initialShipmentId])
+
+  useEffect(() => {
+    if (hasDeliveryFreight) setShippingCost('0')
+  }, [hasDeliveryFreight])
+
+  const fetchOrders = async (query: string) => {
+    const rows = await purchasingApi.availableOrders(outletId, query, 15)
+    return rows.map(purchaseOrderToOption)
+  }
+
+  const handleSelectOrder = (option: DocumentSelectOption<PurchaseOrderRow> | null) => {
+    setSelectedOption(option)
+    setLines([])
+    loadedOrderRef.current = ''
+    setOrderId(option?.raw.id ?? '')
+    if (option?.raw.has_delivery_freight) setShippingCost('0')
+    if (option?.raw.items?.length) loadOrderLines(option.raw, initialShipmentId)
   }
 
   const buildPayload = (): GoodsReceiptPayload => {
@@ -722,23 +830,16 @@ function ReceiptFormModal({
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Pesanan Pembelian" required>
-            <SelectInput
-              value={orderId}
-              onChange={(event) => {
-                const id = event.target.value
-                setOrderId(id)
-                const selected = orders.find((item) => item.id === id)
-                if (selected) loadOrderLines(selected)
-                else setLines([])
-              }}
-            >
-              <option value="">Pilih PO yang disetujui</option>
-              {orders.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.purchase_order_number} · {item.vendor_name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedDocumentSelect
+              value={selectedOption}
+              onChange={handleSelectOrder}
+              fetcher={fetchOrders}
+              queryKeyPrefix={['purchasing-available-orders', outletId]}
+              placeholder="Cari nomor PO, pemasok, atau cabang..."
+              ariaLabel="Cari pesanan pembelian"
+              emptyTitle="Pesanan pembelian tidak ditemukan"
+              emptyDescription="Hanya PO disetujui atau diterima sebagian yang dapat dipilih."
+            />
           </Field>
           <Field label="Kurir">
             <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value)}>
@@ -754,7 +855,15 @@ function ReceiptFormModal({
             <TextInput value={tracking} onChange={(event) => setTracking(event.target.value)} placeholder="Opsional" />
           </Field>
           <Field label="Ongkos Kirim">
-            <TextInput type="number" min="0" step="any" value={shippingCost} onChange={(event) => setShippingCost(event.target.value)} />
+            <TextInput
+              type="number"
+              min="0"
+              step="any"
+              value={hasDeliveryFreight ? '0' : shippingCost}
+              disabled={hasDeliveryFreight}
+              aria-label="Ongkos kirim penerimaan"
+              onChange={(event) => setShippingCost(event.target.value)}
+            />
           </Field>
           <Field label="Penanggung Ongkir">
             <SelectInput value={paidBy} onChange={(event) => setPaidBy(event.target.value)}>
@@ -780,6 +889,22 @@ function ReceiptFormModal({
             </Field>
           </div>
         </div>
+
+        {hasDeliveryFreight && (
+          <Alert tone="info">
+            <span className="block space-y-1">
+              <span className="block font-semibold">
+                Ongkos kirim sudah tercatat pada modul pengiriman sebesar {formatRupiah(toNumber(order?.delivery_freight_total))}.
+              </span>
+              <span className="block text-xs">
+                {linkedShipments.length > 0
+                  ? `Surat jalan terkait: ${linkedShipments.map((shipment) => shipment.shipment_number).join(', ')}. `
+                  : ''}
+                Input ongkos kirim GRN dikunci ke Rp 0 agar HPP tidak terbebani ganda.
+              </span>
+            </span>
+          </Alert>
+        )}
 
         {dimensionWarning && (
           <Alert tone="warning">
@@ -812,6 +937,7 @@ function ReceiptFormModal({
                       min="0"
                       step="any"
                       value={line.quantityReceived}
+                      aria-label={`Kuantitas diterima ${line.orderItem.item_name}`}
                       onChange={(event) => {
                         const received = event.target.value
                         const rejectedNumber = Number(received || 0) - Number(line.quantityAccepted || 0)
@@ -829,6 +955,7 @@ function ReceiptFormModal({
                       min="0"
                       step="any"
                       value={line.quantityAccepted}
+                      aria-label={`Kuantitas baik ${line.orderItem.item_name}`}
                       onChange={(event) => {
                         const accepted = event.target.value
                         const rejectedNumber = Number(line.quantityReceived || 0) - Number(accepted || 0)
@@ -846,6 +973,7 @@ function ReceiptFormModal({
                       min="0"
                       step="any"
                       value={line.quantityRejected}
+                      aria-label={`Kuantitas ditolak ${line.orderItem.item_name}`}
                       onChange={(event) => {
                         const rejected = event.target.value
                         const acceptedNumber = Number(line.quantityReceived || 0) - Number(rejected || 0)
@@ -878,6 +1006,7 @@ function ReceiptFormModal({
                   <Field label="Alasan Tolak">
                     <TextInput
                       value={line.rejectionReason}
+                      aria-label={`Alasan tolak ${line.orderItem.item_name}`}
                       onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, rejectionReason: event.target.value } : row)))}
                       placeholder="Wajib bila ada barang ditolak"
                     />

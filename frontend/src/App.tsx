@@ -603,6 +603,16 @@ export function App() {
                 }
               />
               <Route
+                path="/delivery/shipments"
+                element={
+                  <ProtectedRoute permission="delivery:shipment:read">
+                    <DashboardLayout>
+                      <DeliveryShipmentsPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/logistics/audit-logs"
                 element={
                   <ProtectedRoute permission="delivery:audit:read">

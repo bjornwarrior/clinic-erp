@@ -46,6 +46,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 
 	// --- Goods Receipts ------------------------------------------------------
 	g.GET("/receipts", h.ListGoodsReceipts, mw.RequirePermission("purchasing:receipt:read"))
+	g.GET("/receipts/returnable", h.ReturnableGoodsReceipts, mw.RequirePermission("purchasing:return:create"))
 	g.GET("/receipts/:id", h.GetGoodsReceipt, mw.RequirePermission("purchasing:receipt:read"))
 	g.POST("/receipts/preview-allocation", h.PreviewGoodsReceiptAllocation, mw.RequirePermission("purchasing:receipt:create"))
 	g.POST("/receipts", h.CreateGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))

@@ -6,6 +6,8 @@ import type {
   DeliveryAuditFilter,
   DeliveryAuditRow,
   DeliveryOptions,
+  DeliveryReferenceDetail,
+  DeliveryReferenceOption,
   FreightCostInput,
   ShipmentFilter,
   ShipmentInput,
@@ -42,6 +44,18 @@ function cleanParams(params: Record<string, unknown>): Record<string, string | n
 export const deliveryApi = {
   options: async () => {
     const res = await apiClient.get<ApiEnvelope<DeliveryOptions>>('/delivery/options')
+    return res.data.data
+  },
+  searchReferences: async (scope: string, query: string, limit = 20) => {
+    const res = await apiClient.get<ApiEnvelope<DeliveryReferenceOption[]>>('/delivery/references/search', {
+      params: cleanParams({ scope, q: query, limit }),
+    })
+    return res.data.data
+  },
+  getReferenceDetail: async (referenceType: string, referenceId: string) => {
+    const res = await apiClient.get<ApiEnvelope<DeliveryReferenceDetail>>(
+      `/delivery/references/${referenceType}/${referenceId}`,
+    )
     return res.data.data
   },
   listShipments: async (filter: ShipmentFilter = {}) => {

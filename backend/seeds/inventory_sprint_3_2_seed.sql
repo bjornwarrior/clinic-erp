@@ -17,13 +17,21 @@ BEGIN;
 -- -----------------------------------------------------------------------------
 -- 1. KURIR
 -- -----------------------------------------------------------------------------
-INSERT INTO master.couriers (code, name, courier_type, is_active)
+INSERT INTO master.couriers
+    (code, name, courier_type, driver_name, driver_phone, vehicle_plate_number, vehicle_type, outlet_id, is_active)
 VALUES
-    ('CR-JNE', 'JNE Express', 'EXPRESS', true),
-    ('CR-INTERNAL', 'Kurir Internal Klinik', 'INTERNAL', true)
+    ('CR-JNE', 'JNE Express', 'EXTERNAL', NULL, NULL, NULL, NULL, NULL, true),
+    ('CR-INTERNAL', 'Armada Internal Klinik', 'INTERNAL', 'Sutrisno', '0812-1000-8801', 'B 9021 KCD', 'Motor Box', (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), true),
+    ('CR-INT-JKT', 'Armada Internal Jabodetabek', 'INTERNAL', 'Budi Santoso', '0812-1000-8802', 'B 9124 KLA', 'Box Truck', (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'), true),
+    ('CR-INT-BTM', 'Armada Internal Batam', 'INTERNAL', 'Rahmat Hidayat', '0812-1000-8803', 'BP 8410 ZD', 'Pickup', NULL, true)
 ON CONFLICT (code) DO UPDATE SET
     name = EXCLUDED.name,
     courier_type = EXCLUDED.courier_type,
+    driver_name = EXCLUDED.driver_name,
+    driver_phone = EXCLUDED.driver_phone,
+    vehicle_plate_number = EXCLUDED.vehicle_plate_number,
+    vehicle_type = EXCLUDED.vehicle_type,
+    outlet_id = EXCLUDED.outlet_id,
     is_active = true,
     updated_at = CURRENT_TIMESTAMP;
 
@@ -170,12 +178,42 @@ BEGIN
         VALUES
             (v_transfer, 'INGREDIENT', v_syringe, v_syringe_batch, 10, 10, 100);
 
-        INSERT INTO inventory.stock_transfer_shipments
-            (stock_transfer_id, courier_id, tracking_number, shipped_at, estimated_arrival, notes)
-        VALUES
-            (v_transfer, (SELECT id FROM master.couriers WHERE code = 'CR-INTERNAL' LIMIT 1),
-             'INT-S32-0001', NOW() - INTERVAL '6 hours', CURRENT_DATE + 1,
-             'Pengiriman internal pagi');
+        INSERT INTO delivery.shipments
+            (shipment_number, tracking_number, company_id, reference_type, reference_id, shipment_scope,
+             courier_id, driver_name, driver_phone, vehicle_plate_number, vehicle_type,
+             source_outlet_id, target_outlet_id, origin_address, destination_address,
+             status, shipped_at, estimated_arrival_at, total_weight_gram, total_volume_cubic_centimeter,
+             total_packages, notes, created_by_user_id, created_at, updated_at)
+        SELECT
+            'SEED-SHP-S32-002', 'INT-S32-0001', o.company_id, 'STOCK_TRANSFER', v_transfer, 'INTERNAL_TRANSFER',
+            c.id, c.driver_name, c.driver_phone, c.vehicle_plate_number, c.vehicle_type,
+            st.source_outlet_id, st.target_outlet_id, src.address, dst.address,
+            'IN_TRANSIT', NOW() - INTERVAL '6 hours', CURRENT_DATE + 1, 0, 0,
+            1, 'Pengiriman internal pagi', v_actor, NOW() - INTERVAL '6 hours', NOW() - INTERVAL '6 hours'
+        FROM master.couriers c
+        JOIN inventory.stock_transfers st ON st.id = v_transfer
+        JOIN master.outlets src ON src.id = st.source_outlet_id
+        JOIN master.outlets dst ON dst.id = st.target_outlet_id
+        JOIN master.outlets o ON o.id = st.source_outlet_id
+        WHERE c.code = 'CR-INTERNAL'
+        ON CONFLICT (shipment_number) DO NOTHING;
+
+        INSERT INTO delivery.shipment_items
+            (shipment_id, item_type, product_id, ingredient_id, unit_id, batch_id,
+             quantity_shipped, unit_value_amount, weight_gram, volume_cubic_centimeter, stock_transfer_item_id)
+        SELECT s.id, 'INGREDIENT', NULL, v_syringe,
+               (SELECT unit_id FROM master.ingredients WHERE id = v_syringe),
+               v_syringe_batch, 10, 100, 0, 0, sti.id
+        FROM delivery.shipments s
+        JOIN inventory.stock_transfer_items sti ON sti.stock_transfer_id = v_transfer
+        WHERE s.shipment_number = 'SEED-SHP-S32-002'
+          AND NOT EXISTS (
+              SELECT 1 FROM delivery.shipment_items existing WHERE existing.shipment_id = s.id
+          );
+
+        UPDATE inventory.stock_transfers
+           SET shipment_id = (SELECT id FROM delivery.shipments WHERE shipment_number = 'SEED-SHP-S32-002')
+         WHERE id = v_transfer;
 
         INSERT INTO inventory.stock_movements
             (movement_number, outlet_id, movement_type, source_document_type, source_document_id,

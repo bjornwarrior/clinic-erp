@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileText,
+  PackageCheck,
   PackageSearch,
   Plus,
   Search,
@@ -12,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -646,6 +648,40 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {order.notes}
           </p>
+        )}
+
+        {(order.linked_shipments ?? []).length > 0 && (
+          <section>
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Surat Jalan Terkait</h3>
+            <div className="space-y-2">
+              {(order.linked_shipments ?? []).map((shipment) => (
+                <div
+                  key={shipment.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 px-3 py-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-[var(--text-primary)]">{shipment.shipment_number}</span>
+                    <Badge tone={shipment.status === 'DELIVERED' ? 'success' : shipment.status === 'CANCELLED' ? 'danger' : 'info'}>
+                      {shipment.status_label || shipment.status.replaceAll('_', ' ')}
+                    </Badge>
+                    <span className="text-[var(--text-secondary)]">
+                      {shipment.courier_name}
+                      {shipment.received_by_name ? ` · Diterima ${shipment.received_by_name}` : ''}
+                    </span>
+                  </div>
+                  {shipment.status === 'DELIVERED' && (
+                    <Link
+                      to={`/purchasing/receipts?purchase_order_id=${order.id}&shipment_id=${shipment.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--primary)]/30 bg-[var(--primary-soft-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:border-[var(--primary)]"
+                    >
+                      <PackageCheck className="h-3.5 w-3.5" />
+                      Lanjut Buat Penerimaan Barang (GRN)
+                    </Link>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
         )}
 
         {detailQuery.isLoading ? (

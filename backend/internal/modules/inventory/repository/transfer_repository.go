@@ -204,7 +204,8 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	srows, err := exec.Query(ctx, `SELECT s.reference_id::text, s.id::text, s.courier_id, c.name, s.tracking_number,
+	srows, err := exec.Query(ctx, `SELECT s.reference_id::text, s.id::text, s.shipment_number, s.shipment_scope, s.status,
+		s.courier_id, c.name, s.driver_name, s.vehicle_plate_number, s.tracking_number,
 		s.shipped_at::text, s.estimated_arrival_at::text, s.delivered_at::text,
 		COALESCE((SELECT SUM(fc.amount * fc.exchange_rate) FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id), 0)::float8,
 		s.notes
@@ -221,7 +222,8 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 	for srows.Next() {
 		var parent string
 		var sh domain.TransferShipment
-		if err := srows.Scan(&parent, &sh.ID, &sh.CourierID, &sh.CourierName, &sh.TrackingNumber,
+		if err := srows.Scan(&parent, &sh.ID, &sh.ShipmentNumber, &sh.ShipmentScope, &sh.ShipmentStatus,
+			&sh.CourierID, &sh.CourierName, &sh.DriverName, &sh.VehiclePlateNumber, &sh.TrackingNumber,
 			&sh.ShippedAt, &sh.EstimatedArrival, &sh.ReceivedAt, &sh.ShippingCost, &sh.Notes); err != nil {
 			return err
 		}
@@ -359,7 +361,9 @@ func (r *Repository) InsertTransferFreightAdjustment(ctx context.Context, exec D
 // ---------------------------------------------------------------------------
 
 func (r *Repository) ListCouriers(ctx context.Context) ([]domain.CourierOption, error) {
-	rows, err := r.db.Query(ctx, `SELECT id, code, name FROM master.couriers WHERE is_active = true ORDER BY name`)
+	rows, err := r.db.Query(ctx, `SELECT id, code, name, courier_type,
+		driver_name, driver_phone, vehicle_plate_number, vehicle_type, outlet_id
+		FROM master.couriers WHERE is_active = true ORDER BY courier_type, name`)
 	if err != nil {
 		return nil, fmt.Errorf("daftar kurir: %w", err)
 	}
@@ -367,7 +371,8 @@ func (r *Repository) ListCouriers(ctx context.Context) ([]domain.CourierOption, 
 	out := make([]domain.CourierOption, 0)
 	for rows.Next() {
 		var c domain.CourierOption
-		if err := rows.Scan(&c.ID, &c.Code, &c.Name); err != nil {
+		if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.CourierType,
+			&c.DriverName, &c.DriverPhone, &c.VehiclePlateNumber, &c.VehicleType, &c.OutletID); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

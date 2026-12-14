@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
 var purchaseOrderSortColumns = map[string]string{
@@ -273,7 +274,163 @@ func (r *Repository) GetPurchaseOrder(ctx context.Context, exec DBTX, id string)
 	if err != nil {
 		return nil, err
 	}
+	if err := r.hydrateOrderDeliveryInfo(ctx, exec, row); err != nil {
+		return nil, err
+	}
+	row.StatusLabel = purchaseOrderStatusLabel(row.Status)
 	return row, nil
+}
+
+func purchaseOrderStatusLabel(status string) string {
+	switch status {
+	case "DRAFT":
+		return "Draf"
+	case "SUBMITTED":
+		return "Menunggu Persetujuan"
+	case "APPROVED":
+		return "Disetujui"
+	case "PARTIALLY_RECEIVED":
+		return "Diterima Sebagian"
+	case "RECEIVED":
+		return "Diterima Penuh"
+	case "CLOSED":
+		return "Ditutup"
+	case "CANCELLED":
+		return "Dibatalkan"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
+}
+
+func shipmentStatusLabelID(status string) string {
+	switch status {
+	case "DRAFT":
+		return "Draf"
+	case "MANIFESTED":
+		return "Siap Kirim"
+	case "IN_TRANSIT":
+		return "Dalam Perjalanan"
+	case "DELIVERED":
+		return "Terkirim (POD)"
+	case "RETURNED":
+		return "Dikembalikan"
+	case "CANCELLED":
+		return "Dibatalkan"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
+}
+
+// CheckPurchaseOrderDeliveryFreight reports whether any non-cancelled delivery
+// shipment tied to this PO already recorded positive shipping/freight costs.
+func (r *Repository) CheckPurchaseOrderDeliveryFreight(ctx context.Context, exec DBTX, orderID string) (bool, decimal.Decimal, []string, error) {
+	rows, err := exec.Query(ctx, `
+		SELECT s.shipment_number,
+		       COALESCE(SUM(fc.amount * fc.exchange_rate), 0)::text
+		FROM delivery.shipments s
+		JOIN delivery.freight_costs fc ON fc.shipment_id = s.id
+		WHERE s.reference_type = 'PURCHASE_ORDER'
+		  AND s.reference_id = $1::uuid
+		  AND s.status <> 'CANCELLED'
+		  AND fc.amount > 0
+		GROUP BY s.id, s.shipment_number
+		ORDER BY s.created_at ASC
+	`, orderID)
+	if err != nil {
+		return false, decimal.Zero, nil, fmt.Errorf("periksa ongkos kirim modul pengiriman: %w", err)
+	}
+	defer rows.Close()
+	total := decimal.Zero
+	numbers := make([]string, 0)
+	for rows.Next() {
+		var num, amt string
+		if err := rows.Scan(&num, &amt); err != nil {
+			return false, decimal.Zero, nil, err
+		}
+		numbers = append(numbers, num)
+		total = total.Add(dec(amt))
+	}
+	if err := rows.Err(); err != nil {
+		return false, decimal.Zero, nil, err
+	}
+	return len(numbers) > 0 && total.GreaterThan(decimal.Zero), total, numbers, nil
+}
+
+func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, row *domain.PurchaseOrderRow) error {
+	hasFreight, freightTotal, _, err := r.CheckPurchaseOrderDeliveryFreight(ctx, exec, row.ID)
+	if err != nil {
+		return err
+	}
+	row.HasDeliveryFreight = hasFreight
+	row.DeliveryFreightTotal = freightTotal
+
+	sRows, err := exec.Query(ctx, `
+		SELECT s.id::text, s.shipment_number, s.status, s.courier_id, c.name,
+		       s.tracking_number, s.delivered_at,
+		       (SELECT pod.received_by_name FROM delivery.proof_of_deliveries pod
+		        WHERE pod.shipment_id = s.id ORDER BY pod.received_at DESC LIMIT 1),
+		       COALESCE((SELECT SUM(fc.amount * fc.exchange_rate) FROM delivery.freight_costs fc
+		                 WHERE fc.shipment_id = s.id AND fc.amount > 0), 0)::text
+		FROM delivery.shipments s
+		JOIN master.couriers c ON c.id = s.courier_id
+		WHERE s.reference_type = 'PURCHASE_ORDER'
+		  AND s.reference_id = $1::uuid
+		  AND s.status = 'DELIVERED'
+		ORDER BY s.delivered_at DESC NULLS LAST, s.created_at DESC
+	`, row.ID)
+	if err != nil {
+		return fmt.Errorf("ambil surat jalan POD terkait PO: %w", err)
+	}
+	shipments := make([]domain.LinkedDeliveryShipment, 0)
+	for sRows.Next() {
+		var sh domain.LinkedDeliveryShipment
+		var ft string
+		if err := sRows.Scan(&sh.ID, &sh.ShipmentNumber, &sh.Status, &sh.CourierID, &sh.CourierName,
+			&sh.TrackingNumber, &sh.DeliveredAt, &sh.ReceivedByName, &ft); err != nil {
+			sRows.Close()
+			return err
+		}
+		sh.StatusLabel = shipmentStatusLabelID(sh.Status)
+		sh.FreightTotal = dec(ft)
+		shipments = append(shipments, sh)
+	}
+	if err := sRows.Err(); err != nil {
+		sRows.Close()
+		return err
+	}
+	sRows.Close()
+
+	for i := range shipments {
+		iRows, err := exec.Query(ctx, `
+			SELECT si.item_type, si.product_id, si.ingredient_id, si.unit_id,
+			       si.quantity_shipped::text, si.quantity_received::text, si.quantity_damaged::text
+			FROM delivery.shipment_items si
+			WHERE si.shipment_id = $1::uuid
+			ORDER BY si.created_at ASC
+		`, shipments[i].ID)
+		if err != nil {
+			return fmt.Errorf("ambil rincian item surat jalan POD: %w", err)
+		}
+		for iRows.Next() {
+			var it domain.LinkedDeliveryShipmentItem
+			var qs, qr, qd string
+			if err := iRows.Scan(&it.ItemType, &it.ProductID, &it.IngredientID, &it.UnitID, &qs, &qr, &qd); err != nil {
+				iRows.Close()
+				return err
+			}
+			it.QuantityShipped = dec(qs)
+			it.QuantityReceived = dec(qr)
+			it.QuantityDamaged = dec(qd)
+			shipments[i].Items = append(shipments[i].Items, it)
+		}
+		if err := iRows.Err(); err != nil {
+			iRows.Close()
+			return err
+		}
+		iRows.Close()
+	}
+	row.LinkedShipments = shipments
+	return nil
 }
 
 func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID string) ([]domain.PurchaseOrderItemRow, error) {
@@ -540,13 +697,39 @@ func (r *Repository) LockPurchaseOrderStatus(ctx context.Context, exec DBTX, id 
 	return status, nil
 }
 
-func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int) ([]domain.PurchaseOrderRow, error) {
-	where := "WHERE po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')"
-	args := []any{}
-	if outletScope != nil {
-		where += " AND po.destination_outlet_id = $1"
-		args = append(args, *outletScope)
+func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int, search string, limit int) ([]domain.PurchaseOrderRow, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 15
 	}
+	conditions := []string{"po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')"}
+	args := []any{}
+	idx := 1
+	if outletScope != nil {
+		conditions = append(conditions, fmt.Sprintf("po.destination_outlet_id = $%d", idx))
+		args = append(args, *outletScope)
+		idx++
+	}
+	if trimmed := strings.TrimSpace(search); trimmed != "" {
+		escaped := queryutil.EscapeLikePattern(trimmed)
+		pattern := "%" + escaped + "%"
+		conditions = append(conditions, fmt.Sprintf(`(
+			po.purchase_order_number ILIKE $%d ESCAPE '\'
+			OR v.name ILIKE $%d ESCAPE '\'
+			OR o.name ILIKE $%d ESCAPE '\'
+			OR EXISTS (
+				SELECT 1 FROM purchasing.purchase_order_items poi
+				JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+				JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
+				WHERE poi.purchase_order_id = po.id AND pr.purchase_request_number ILIKE $%d ESCAPE '\'
+			)
+		)`, idx, idx, idx, idx))
+		args = append(args, pattern)
+		idx++
+	}
+	where := "WHERE " + strings.Join(conditions, " AND ")
+	args = append(args, limit)
+	limitPlaceholder := fmt.Sprintf("$%d", idx)
+
 	rows, err := r.db.Query(ctx, `SELECT po.id::text, po.purchase_order_number, po.vendor_id, v.name, po.buyer_company_id, c.name,
 		po.destination_outlet_id, o.name, po.purchase_request_id::text, ARRAY[]::varchar[],
 		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
@@ -586,7 +769,7 @@ func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int)
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		po.created_at, po.updated_at
-		`+purchaseOrderBase+` `+where+` ORDER BY po.created_at DESC LIMIT 100`, args...)
+		`+purchaseOrderBase+` `+where+` ORDER BY po.created_at DESC LIMIT `+limitPlaceholder, args...)
 	if err != nil {
 		return nil, fmt.Errorf("daftar PO siap terima: %w", err)
 	}
@@ -597,12 +780,23 @@ func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int)
 		if err != nil {
 			return nil, err
 		}
-		items, err := r.purchaseOrderItems(ctx, r.db, row.ID)
+		out = append(out, *row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+
+	for i := range out {
+		items, err := r.purchaseOrderItems(ctx, r.db, out[i].ID)
 		if err != nil {
 			return nil, err
 		}
-		row.Items = items
-		out = append(out, *row)
+		out[i].Items = items
+		out[i].StatusLabel = purchaseOrderStatusLabel(out[i].Status)
+		if err := r.hydrateOrderDeliveryInfo(ctx, r.db, &out[i]); err != nil {
+			return nil, err
+		}
 	}
-	return out, rows.Err()
+	return out, nil
 }

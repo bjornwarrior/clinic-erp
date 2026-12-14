@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/delivery/domain"
 	"github.com/username/project-erp/backend/internal/modules/delivery/repository"
@@ -63,7 +64,27 @@ func round4(value decimal.Decimal) decimal.Decimal { return value.Round(4) }
 
 var validReferenceTypes = map[string]bool{
 	"PURCHASE_ORDER": true, "GOODS_RECEIPT": true, "SALES_ORDER": true,
-	"STOCK_TRANSFER": true, "FULFILLMENT_ORDER": true,
+	"STOCK_TRANSFER": true, "FULFILLMENT_ORDER": true, "DEBIT_NOTE": true, "MANUAL": true,
+}
+
+var validScopes = map[string]bool{
+	"INTERNAL_TRANSFER": true, "EXTERNAL_INBOUND": true, "EXTERNAL_OUTBOUND": true,
+}
+
+// deriveScope maps a reference document to its default shipping scope.
+func deriveScope(referenceType string) string {
+	switch strings.ToUpper(strings.TrimSpace(referenceType)) {
+	case "STOCK_TRANSFER":
+		return "INTERNAL_TRANSFER"
+	case "PURCHASE_ORDER", "GOODS_RECEIPT":
+		return "EXTERNAL_INBOUND"
+	default:
+		return "EXTERNAL_OUTBOUND"
+	}
+}
+
+func blankPtr(value *string) bool {
+	return value == nil || strings.TrimSpace(*value) == ""
 }
 
 var validFreightTypes = map[string]bool{
@@ -91,6 +112,165 @@ func (s *Service) GetShipment(ctx context.Context, id string) (*domain.ShipmentR
 }
 
 func (s *Service) Options(ctx context.Context) (*domain.Options, error) { return s.repo.Options(ctx) }
+
+// SearchReferences powers the AJAX reference picker across all shippable documents
+// (when scope is empty or ALL) or filtered to one explicit shipment scope.
+func (s *Service) SearchReferences(ctx context.Context, f domain.ReferenceSearchFilter) ([]domain.ReferenceOption, error) {
+	f.Scope = strings.ToUpper(strings.TrimSpace(f.Scope))
+	if f.Scope == "" || f.Scope == "ALL" {
+		f.Scope = "ALL"
+	} else if !validScopes[f.Scope] {
+		return nil, fmt.Errorf("%w: cakupan referensi pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	if f.Limit <= 0 {
+		f.Limit = 15
+	}
+	return s.repo.SearchReferences(ctx, f)
+}
+
+// GetReferenceDetail exposes one reference document with its item lines.
+func (s *Service) GetReferenceDetail(ctx context.Context, referenceType, referenceID string) (*domain.ReferenceDetail, error) {
+	referenceType = strings.ToUpper(strings.TrimSpace(referenceType))
+	if !validReferenceTypes[referenceType] {
+		return nil, fmt.Errorf("%w: jenis referensi pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	if strings.TrimSpace(referenceID) == "" {
+		return nil, fmt.Errorf("%w: dokumen referensi wajib dipilih", ErrInvalidInput)
+	}
+	return s.repo.GetReferenceDetail(ctx, referenceType, referenceID)
+}
+
+var scopeReferenceTypes = map[string]bool{
+	"PURCHASE_ORDER": true, "GOODS_RECEIPT": true, "STOCK_TRANSFER": true, "DEBIT_NOTE": true,
+}
+
+// prepareShipment normalizes the scope, backfills outlets/vendor/partner data
+// from the selected reference, and auto-fills the driver/vehicle from an
+// internal courier fleet. Source/target outlets are never trusted from input
+// when a reference document already defines them.
+func (s *Service) prepareShipment(ctx context.Context, input *domain.ShipmentInput, outletScope *int) error {
+	input.ReferenceType = strings.ToUpper(strings.TrimSpace(input.ReferenceType))
+	if !validReferenceTypes[input.ReferenceType] {
+		return fmt.Errorf("%w: jenis referensi pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	input.ShipmentScope = strings.ToUpper(strings.TrimSpace(input.ShipmentScope))
+	if input.ShipmentScope == "" {
+		input.ShipmentScope = deriveScope(input.ReferenceType)
+	}
+	if !validScopes[input.ShipmentScope] {
+		return fmt.Errorf("%w: cakupan pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	if input.ReferenceType == "MANUAL" && strings.TrimSpace(input.ReferenceID) == "" {
+		input.ReferenceID = uuid.NewString()
+	}
+	if strings.TrimSpace(input.ReferenceID) != "" && scopeReferenceTypes[input.ReferenceType] {
+		detail, err := s.repo.GetReferenceDetail(ctx, input.ReferenceType, input.ReferenceID)
+		if err != nil {
+			return err
+		}
+		switch input.ShipmentScope {
+		case "INTERNAL_TRANSFER":
+			if input.SourceOutletID == nil {
+				input.SourceOutletID = detail.SourceOutletID
+			}
+			if input.TargetOutletID == nil {
+				input.TargetOutletID = detail.TargetOutletID
+			}
+		case "EXTERNAL_INBOUND":
+			if input.TargetOutletID == nil {
+				input.TargetOutletID = detail.TargetOutletID
+			}
+			if input.VendorID == nil {
+				input.VendorID = detail.VendorID
+			}
+			if blankPtr(input.ExternalPartyName) {
+				input.ExternalPartyName = detail.PartnerName
+			}
+			if blankPtr(input.ExternalPartyAddress) {
+				input.ExternalPartyAddress = detail.PartnerAddress
+			}
+			if blankPtr(input.ExternalPartyPhone) {
+				input.ExternalPartyPhone = detail.PartnerPhone
+			}
+		case "EXTERNAL_OUTBOUND":
+			if input.SourceOutletID == nil {
+				input.SourceOutletID = detail.SourceOutletID
+			}
+			if input.VendorID == nil {
+				input.VendorID = detail.VendorID
+			}
+			if blankPtr(input.ExternalPartyName) {
+				input.ExternalPartyName = detail.PartnerName
+			}
+			if blankPtr(input.ExternalPartyAddress) {
+				input.ExternalPartyAddress = detail.PartnerAddress
+			}
+			if blankPtr(input.ExternalPartyPhone) {
+				input.ExternalPartyPhone = detail.PartnerPhone
+			}
+		}
+	}
+	if outletScope != nil && input.ShipmentScope != "EXTERNAL_INBOUND" && input.SourceOutletID == nil {
+		input.SourceOutletID = outletScope
+	}
+	switch input.ShipmentScope {
+	case "EXTERNAL_INBOUND":
+		input.SourceOutletID = nil
+	case "EXTERNAL_OUTBOUND":
+		input.TargetOutletID = nil
+	}
+	if input.CourierID > 0 {
+		fleet, err := s.repo.CourierFleet(ctx, s.repo.DB(), input.CourierID)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(fleet.CourierType, "INTERNAL") {
+			if blankPtr(input.DriverName) {
+				input.DriverName = fleet.DriverName
+			}
+			if blankPtr(input.DriverPhone) {
+				input.DriverPhone = fleet.DriverPhone
+			}
+			if blankPtr(input.VehiclePlateNumber) {
+				input.VehiclePlateNumber = fleet.VehiclePlateNumber
+			}
+			if blankPtr(input.VehicleType) {
+				input.VehicleType = fleet.VehicleType
+			}
+		}
+	}
+	return nil
+}
+
+func validateScopeOutlets(input *domain.ShipmentInput) error {
+	switch input.ShipmentScope {
+	case "INTERNAL_TRANSFER":
+		if input.SourceOutletID == nil || input.TargetOutletID == nil {
+			return fmt.Errorf("%w: transfer internal wajib memiliki cabang asal dan tujuan", ErrInvalidInput)
+		}
+		if *input.SourceOutletID == *input.TargetOutletID {
+			return fmt.Errorf("%w: cabang asal dan tujuan transfer tidak boleh sama", ErrInvalidInput)
+		}
+	case "EXTERNAL_INBOUND":
+		if input.TargetOutletID == nil {
+			return fmt.Errorf("%w: pengiriman masuk wajib memiliki cabang tujuan", ErrInvalidInput)
+		}
+		if input.VendorID == nil || *input.VendorID <= 0 {
+			return fmt.Errorf("%w: pengiriman masuk wajib memiliki vendor asal", ErrInvalidInput)
+		}
+	case "EXTERNAL_OUTBOUND":
+		if input.SourceOutletID == nil {
+			return fmt.Errorf("%w: pengiriman keluar wajib memiliki cabang asal", ErrInvalidInput)
+		}
+		if blankPtr(input.ExternalPartyName) {
+			return fmt.Errorf("%w: nama penerima eksternal wajib diisi", ErrInvalidInput)
+		}
+		if blankPtr(input.ExternalPartyAddress) {
+			return fmt.Errorf("%w: alamat penerima eksternal wajib diisi", ErrInvalidInput)
+		}
+	}
+	return nil
+}
 
 func (s *Service) ListAuditLogs(ctx context.Context, f domain.AuditFilter, outletScope *int) (*PageResult[domain.AuditLogRow], error) {
 	f.Page, f.Limit = normalizePage(f.Page, f.Limit)
@@ -124,6 +304,16 @@ func (s *Service) validateInput(input *domain.ShipmentInput) (decimal.Decimal, d
 	}
 	if strings.TrimSpace(input.ReferenceID) == "" {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: dokumen referensi wajib dipilih", ErrInvalidInput)
+	}
+	input.ShipmentScope = strings.ToUpper(strings.TrimSpace(input.ShipmentScope))
+	if input.ShipmentScope == "" {
+		input.ShipmentScope = deriveScope(input.ReferenceType)
+	}
+	if !validScopes[input.ShipmentScope] {
+		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: cakupan pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	if err := validateScopeOutlets(input); err != nil {
+		return decimal.Zero, decimal.Zero, err
 	}
 	if input.CourierID <= 0 || input.CompanyID <= 0 {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: perusahaan dan kurir wajib dipilih", ErrInvalidInput)
@@ -178,12 +368,12 @@ func (s *Service) validateInput(input *domain.ShipmentInput) (decimal.Decimal, d
 }
 
 func (s *Service) CreateShipment(ctx context.Context, input domain.ShipmentInput, actorID string, outletScope *int) (string, error) {
+	if err := s.prepareShipment(ctx, &input, outletScope); err != nil {
+		return "", err
+	}
 	totalWeight, totalVolume, err := s.validateInput(&input)
 	if err != nil {
 		return "", err
-	}
-	if outletScope != nil && input.ReferenceType == "STOCK_TRANSFER" {
-		input.SourceOutletID = outletScope
 	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
@@ -314,12 +504,20 @@ func (s *Service) dispatchTransfer(ctx context.Context, shipment *domain.Shipmen
 			QuantitySent: item.QuantityShipped.InexactFloat64(),
 		})
 	}
+	shippingCost := decimal.Zero
+	for _, cost := range shipment.FreightCosts {
+		amount := cost.Amount
+		if cost.ExchangeRate.GreaterThan(decimal.Zero) {
+			amount = amount.Mul(cost.ExchangeRate)
+		}
+		shippingCost = shippingCost.Add(amount)
+	}
 	_, err = s.transfers.ShipTransfer(ctx, transfer.ID, inventorydomain.TransferShipRequest{
 		CourierID:        &shipment.CourierID,
 		TrackingNumber:   shipment.TrackingNumber,
 		EstimatedArrival: nil,
 		Notes:            shipment.Notes,
-		ShippingCost:     0,
+		ShippingCost:     shippingCost.InexactFloat64(),
 		Items:            items,
 	}, actorID)
 	return err

@@ -62,8 +62,23 @@ export const REFERENCE_TYPE_LABELS: Record<string, string> = {
   PURCHASE_ORDER: 'Pesanan Pembelian',
   GOODS_RECEIPT: 'Penerimaan Barang',
   STOCK_TRANSFER: 'Transfer Antar-Cabang',
+  DEBIT_NOTE: 'Nota Retur Vendor',
+  SALES_ORDER: 'Pesanan Penjualan',
+  FULFILLMENT_ORDER: 'Pesanan Fulfillment',
+  MANUAL: 'Pengiriman Manual',
   ITEM_REQUEST: 'Permintaan Barang',
   OUTBOUND_SALES: 'Penjualan Keluar',
+}
+
+export const SHIPMENT_SCOPE_LABELS: Record<string, string> = {
+  INTERNAL_TRANSFER: 'Transfer Internal',
+  EXTERNAL_INBOUND: 'Masuk dari Vendor',
+  EXTERNAL_OUTBOUND: 'Keluar ke Pihak Eksternal',
+}
+
+export const COURIER_TYPE_LABELS: Record<string, string> = {
+  INTERNAL: 'Armada Internal',
+  EXTERNAL: 'Ekspedisi Eksternal',
 }
 
 export const COST_TYPE_LABELS: Record<string, string> = {

@@ -44,8 +44,9 @@ erDiagram
     master_outlets ||--o{ stock_transfers : "cabang asal"
     master_outlets ||--o{ stock_transfers : "cabang tujuan"
     stock_transfers ||--o{ stock_transfer_items : "baris transfer"
-    stock_transfers ||--o{ stock_transfer_shipments : "pengiriman"
-    master_couriers ||--o{ stock_transfer_shipments : "kurir"
+    stock_transfers ||--o| delivery_shipments : "surat jalan"
+    delivery_shipments ||--o{ delivery_shipment_items : "baris surat jalan"
+    master_couriers ||--o{ delivery_shipments : "kurir"
 
     master_outlets ||--o{ stock_counts : "sesi opname"
     stock_counts ||--o{ stock_count_items : "baris hitung"
@@ -114,7 +115,8 @@ sequenceDiagram
     Sistem-->>Asal: Dokumen transfer
     Asal->>Sistem: POST /transfers/:id/approve
     Sistem->>Sistem: Reservasi stok 48 jam + audit APPROVED
-    Asal->>Sistem: POST /transfers/:id/ship (kurir, resi, qty kirim)
+    Asal->>Sistem: Proses Pengiriman (Surat Jalan) via delivery.shipments
+    Sistem->>Sistem: Kirim → dispatcher memanggil ShipTransfer (qty + ongkir)
     Sistem->>Sistem: Potong batch FEFO + movement TRANSFER_OUT + rilis reservasi
     Sistem-->>Tujuan: Status IN_TRANSIT
     Tujuan->>Sistem: POST /transfers/:id/receive (baik vs rusak)
@@ -127,7 +129,7 @@ Catatan:
 
 - **FEFO** dipilih di service (`expiry_date ASC NULLS LAST, created_at ASC`), bukan trigger database.
 - Batch & tanggal kedaluwarsa **diwarisi** ke cabang tujuan saat penerimaan; lapisan valuasi baru dibuat dengan `unit_cost` dari baris transfer.
-- **Ongkos kirim otomatis:** `shipping_cost` pada `stock_transfer_shipments` dibagi proporsional ke baris yang diterima (bobot `quantity_received × unit_cost`, fallback `quantity_received`), lalu ditambahkan ke `valuation_layers.unit_cost` cabang tujuan dan dicatat sebagai `cost_adjustments` (`FREIGHT`, `source_document_type = 'STOCK_TRANSFER'`).
+- **Ongkos kirim otomatis:** total `delivery.freight_costs` (`amount × exchange_rate`) milik surat jalan referensi `STOCK_TRANSFER` dibaca saat keberangkatan lalu diteruskan ke `ShipTransfer`, kemudian dibagi proporsional ke baris yang diterima (bobot `quantity_received × unit_cost`, fallback `quantity_received`), ditambahkan ke `valuation_layers.unit_cost` cabang tujuan, dan dicatat sebagai `cost_adjustments` (`FREIGHT`, `source_document_type = 'STOCK_TRANSFER'`).
 - Distribusi ongkos kirim idempoten: bila `cost_adjustments` untuk transfer tersebut sudah ada, penerimaan ulang tidak membebankan biaya lagi.
 - `WASTE` hanya bersifat informasi (tidak mengurangi saldo tujuan) — kerusakan sudah tidak pernah masuk stok.
 - Pembatalan (`cancel`) hanya diizinkan pada status `REQUESTED`/`APPROVED` dan melepas reservasi terkait.
@@ -233,7 +235,7 @@ stateDiagram-v2
 | Halaman | Fitur utama |
 | --- | --- |
 | `/inventory/stocks` | Kolom **Tersedia** menampilkan **Real ATP**, indikator klikable **`N VIAL Terkunci`** dan **`M VIAL Karantina/ED`**, modal **Kunci Stok Aktif** dengan tombol **Lepas Kunci** dan rincian dokumen sumber. |
-| `/inventory/transfers` | 3 KPI card yang mengikuti cabang aktif + filter (menunggu persetujuan, dalam pengiriman, selesai bulan ini), grid filter 12 kolom dengan rentang tanggal + **Reset Filter**, header sortable, modal pengajuan dengan `DebouncedItemSelect` + input multi-satuan, modal detail dengan **Ongkos Kirim** saat mengirim, serta aksi **Setujui**, **Input Kurir & Kirim**, **Verifikasi Penerimaan** (baik vs rusak), dan **Batalkan**. |
+| `/inventory/transfers` | 3 KPI card yang mengikuti cabang aktif + filter (menunggu persetujuan, dalam pengiriman, selesai bulan ini), grid filter 12 kolom dengan rentang tanggal + **Reset Filter**, header sortable, modal pengajuan dengan `DebouncedItemSelect` + input multi-satuan, modal detail dengan **Ongkos Kirim** saat mengirim, serta aksi **Setujui**, **Proses Pengiriman (Surat Jalan)** (modal terpadu di halaman: cakupan `INTERNAL_TRANSFER` terisi otomatis, cabang asal/tujuan *read-only*, armada internal mengisi pengemudi & nomor polisi, rincian barang informatif, ongkir awal opsional, aksi **Simpan Draf**/**Simpan & Siap Kirim**/**Simpan & Berangkatkan**; setelah tersimpan muncul badge **SHP** + tautan **Lihat Surat Jalan** dan **Lihat Alur Dokumen**), **Verifikasi Penerimaan** (baik vs rusak), dan **Batalkan**. |
 | `/inventory/opname` | 4 KPI card (total sesi, sedang dihitung, ditemukan selisih, total selisih nilai), grid filter 12 kolom + rentang tanggal + **Reset Filter** pada kedua tab, kolom **Selisih Satuan** di samping **Selisih Nilai**, header sortable, kertas kerja hitung fisik, tombol **Setujui & Finalisasi Opname** dan **Setujui & Posting Penyesuaian**. |
 | `/inventory/valuation` | KPI total nilai aset, total item tervaluasi, dan **Landed Cost** dengan pemilih periode (`1w`–`1y`/kustom) yang membaca `landed_cost_period_total`; tabel valuasi dengan ekspansi lapisan FIFO/Moving Average; modal **Catat Landed Cost** dengan dropdown **Batch (Opsional)**; riwayat landed cost dengan filter 12 kolom, pencarian debounce, sorting, dan pagination. |
 | `/inventory/batches` | Tab **Batch & Kedaluwarsa** menampilkan **`Sisa / Awal`** per cabang (dengan tooltip **Total lot global**), grid filter 12 kolom + **Reset Filter** yang mengembalikan cabang ke cabang aktif; tab **Nomor Seri & Garansi** untuk registrasi perangkat, pencarian, dan perubahan status/garansi. |
@@ -263,7 +265,7 @@ Hasil terakhir:
 - `npm run -s build` — **PASS** tanpa error TypeScript.
 - Playwright `inventory-module.spec.ts` — **19/19 PASS**, termasuk:
   1. Real ATP, indikator kunci, dan pelepasan kunci memulihkan ketersediaan.
-  2. Transfer end-to-end: pengajuan → setujui → kirim FEFO dengan kurir/resi + **ongkos kirim** → terima dengan barang rusak (`WASTE`), lalu verifikasi landed cost otomatis (`Transfer Antar-Cabang`).
+  2. Transfer end-to-end: pengajuan → setujui → **Proses Pengiriman (Surat Jalan)** dari modal terpadu (armada internal → pengemudi/plat otomatis) → kirim FEFO dengan ongkos kirim → terima dengan barang rusak (`WASTE`), lalu verifikasi landed cost otomatis (`Transfer Antar-Cabang`).
   3. Stock opname: 4 KPI card, kolom **Selisih Satuan**, sorting server-side, selisih fisik → submit `DIFFERENCE_FOUND` → posting penyesuaian menurunkan saldo.
   4. Valuasi: ekspansi lapisan FIFO, landed cost proporsional, dan **landed cost spesifik batch** yang hanya menaikkan lapisan batch terpilih.
   5. Nomor seri: registrasi perangkat lalu ubah status menjadi `SOLD`.
@@ -276,7 +278,7 @@ Hasil terakhir:
 ## 11. Panduan Operasional Singkat
 
 1. **Mengunci stok manual (mis. pesanan tertunda):** buka **Saldo Stok**, cari item, klik indikator **Terkunci** untuk melihat dokumen pengunci, lalu **Lepas Kunci** bila sudah tidak diperlukan.
-2. **Mengirim stok ke cabang lain:** buka **Transfer Antar-Cabang** → **Buat Pengajuan Transfer** → pilih cabang asal/tujuan, tambahkan item (satuan dapat berbeda dari satuan dasar) → simpan. Manajer menyetujui, cabang asal mencatat kurir, resi, **ongkos kirim**, lalu cabang tujuan memverifikasi jumlah baik dan rusak. Ongkos kirim otomatis menjadi landed cost cabang tujuan saat penerimaan.
+2. **Mengirim stok ke cabang lain:** buka **Transfer Antar-Cabang** → **Buat Pengajuan Transfer** → pilih cabang asal/tujuan, tambahkan item (satuan dapat berbeda dari satuan dasar) → simpan. Manajer menyetujui, lalu cabang asal membuka **Proses Pengiriman (Surat Jalan)**: pilih armada internal (pengemudi, nomor polisi, dan telepon terisi otomatis), periksa rincian barang, isi ongkir awal bila ada, lalu **Simpan & Berangkatkan**. Surat jalan tersimpan di modul Delivery (tautan **Lihat Surat Jalan**/**Lihat Alur Dokumen**), stok terpotong FEFO, dan status transfer menjadi **Dalam Pengiriman**. Cabang tujuan memverifikasi jumlah baik dan rusak; ongkos kirim otomatis menjadi landed cost cabang tujuan saat penerimaan.
 3. **Stock opname:** buka **Stock Opname** → **Mulai Sesi** (saldo sistem dibekukan) → isi hitung fisik pada kertas kerja → **Setujui & Finalisasi Opname**. Jika ada selisih, berita acara penyesuaian dibuat otomatis; buka tab **Berita Acara Penyesuaian** lalu **Setujui & Posting Penyesuaian**. Kolom **Selisih Satuan** menampilkan surplus/defisit per satuan dasar.
 4. **Mencatat landed cost:** buka **Valuasi & HPP** → **Catat Landed Cost** → pilih item & cabang, tentukan jenis biaya dan nominal → simpan. Untuk membebankan biaya hanya ke satu lot, pilih **Batch (Opsional)**; biarkan kosong untuk distribusi proporsional ke semua batch aktif. Nilai aset persediaan dan HPP per unit langsung menyesuaikan.
 5. **Registrasi perangkat bergaransi:** buka **Batch & Kedaluwarsa** → tab **Nomor Seri & Garansi** → **Registrasi** → isi nomor seri dan masa garansi. Status dapat diubah menjadi **Terjual/Dikembalikan/Rusak**.

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
 var vendorBillSortColumns = map[string]string{
@@ -413,24 +414,51 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 	return out, rows.Err()
 }
 
-func (r *Repository) ListBillingOrders(ctx context.Context, outletScope *int) ([]domain.BillingOrderOption, error) {
-	where := "WHERE po.status IN ('APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED')"
-	args := []any{}
-	if outletScope != nil {
-		where += " AND po.destination_outlet_id = $1"
-		args = append(args, *outletScope)
+func (r *Repository) ListBillingOrders(ctx context.Context, outletScope *int, search string, limit int) ([]domain.BillingOrderOption, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 15
 	}
+	conditions := []string{"po.status IN ('APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED')"}
+	args := []any{}
+	idx := 1
+	if outletScope != nil {
+		conditions = append(conditions, fmt.Sprintf("po.destination_outlet_id = $%d", idx))
+		args = append(args, *outletScope)
+		idx++
+	}
+	if trimmed := strings.TrimSpace(search); trimmed != "" {
+		escaped := queryutil.EscapeLikePattern(trimmed)
+		pattern := "%" + escaped + "%"
+		conditions = append(conditions, fmt.Sprintf(`(
+			po.purchase_order_number ILIKE $%d ESCAPE '\'
+			OR v.name ILIKE $%d ESCAPE '\'
+			OR o.name ILIKE $%d ESCAPE '\'
+			OR EXISTS (
+				SELECT 1 FROM purchasing.goods_receipts gr
+				WHERE gr.purchase_order_id = po.id AND gr.goods_receipt_number ILIKE $%d ESCAPE '\'
+			)
+		)`, idx, idx, idx, idx))
+		args = append(args, pattern)
+		idx++
+	}
+	where := "WHERE " + strings.Join(conditions, " AND ")
+	args = append(args, limit)
+	limitPlaceholder := fmt.Sprintf("$%d", idx)
+
 	rows, err := r.db.Query(ctx, `SELECT po.id::text, po.purchase_order_number, po.vendor_id, v.name,
 		po.buyer_company_id, c.name, po.destination_outlet_id, o.name, po.status,
+		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		po.subtotal_amount::text, po.tax_amount::text, po.total_amount::text,
 		(SELECT COUNT(*)::int FROM purchasing.goods_receipts gr
 			WHERE gr.purchase_order_id = po.id
-			  AND gr.status IN ('RECEIVED', 'INSPECTED', 'RETURNED_PARTIAL'))
+			  AND gr.status IN ('RECEIVED', 'INSPECTED', 'RETURNED_PARTIAL')),
+		po.payment_terms, po.normal_payment_term_days, po.discount_payment_term_days,
+		po.early_payment_discount_percentage::text, po.created_at
 		FROM purchasing.purchase_orders po
 		JOIN master.vendors v ON v.id = po.vendor_id
 		JOIN master.companies c ON c.id = po.buyer_company_id
 		JOIN master.outlets o ON o.id = po.destination_outlet_id
-		`+where+` ORDER BY po.created_at DESC LIMIT 100`, args...)
+		`+where+` ORDER BY po.created_at DESC LIMIT `+limitPlaceholder, args...)
 	if err != nil {
 		return nil, fmt.Errorf("daftar pesanan siap ditagih: %w", err)
 	}
@@ -438,15 +466,20 @@ func (r *Repository) ListBillingOrders(ctx context.Context, outletScope *int) ([
 	out := make([]domain.BillingOrderOption, 0)
 	for rows.Next() {
 		var row domain.BillingOrderOption
-		var subtotal, tax, total string
+		var subtotal, tax, total, earlyPct string
 		if err := rows.Scan(&row.PurchaseOrderID, &row.PurchaseOrderNumber, &row.VendorID, &row.VendorName,
 			&row.BuyerCompanyID, &row.CompanyName, &row.DestinationOutletID, &row.OutletName, &row.Status,
-			&subtotal, &tax, &total, &row.GoodsReceiptCount); err != nil {
+			&row.ItemCount, &subtotal, &tax, &total, &row.GoodsReceiptCount,
+			&row.PaymentTerms, &row.NormalPaymentTermDays, &row.DiscountPaymentTermDays,
+			&earlyPct, &row.CreatedAt); err != nil {
 			return nil, err
 		}
+		row.StatusLabel = purchaseOrderStatusLabel(row.Status)
+		row.GRNCount = row.GoodsReceiptCount
 		row.SubtotalAmount = dec(subtotal)
 		row.TaxAmount = dec(tax)
 		row.TotalAmount = dec(total)
+		row.EarlyPaymentDiscountPercentage = dec(earlyPct)
 		out = append(out, row)
 	}
 	return out, rows.Err()

@@ -3,6 +3,7 @@ import { BadgeCheck, FileText, Plus, RotateCcw, Search, Send, Undo2 } from 'luci
 import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatRupiah } from '../catalog/format'
 import {
@@ -40,12 +41,32 @@ import type {
   GoodsReceiptItem,
   GoodsReceiptRow,
   ItemType,
+  ReturnableGoodsReceiptOption,
   VendorBillRow,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 
 const PAGE_SIZE = 20
 const RETURN_REASONS = ['DAMAGED_GOODS', 'WRONG_ITEM', 'OVER_BILLED', 'EXPIRED', 'OTHER']
+
+function returnableReceiptToOption(
+  row: ReturnableGoodsReceiptOption,
+): DocumentSelectOption<ReturnableGoodsReceiptOption> {
+  return {
+    id: row.id,
+    documentNumber: row.goods_receipt_number,
+    documentTypeLabel: 'Penerimaan Barang',
+    documentTypeTone: 'success',
+    statusLabel: row.status_label,
+    statusTone: row.status === 'RETURNED_PARTIAL' ? 'warning' : 'success',
+    partyOrRoute: [row.vendor_name, row.outlet_name].filter(Boolean).join(' · '),
+    documentDate: row.received_at,
+    itemCount: row.item_count,
+    totalAmount: row.total_amount,
+    subtitleNote: row.purchase_order_number,
+    raw: row,
+  }
+}
 
 type DebitNoteAction = 'issue' | 'accept'
 
@@ -659,6 +680,8 @@ function DebitNoteFormModal({
   onSaved: (message: string) => void
 }) {
   const [receiptId, setReceiptId] = useState('')
+  const [selectedReceiptOption, setSelectedReceiptOption] =
+    useState<DocumentSelectOption<ReturnableGoodsReceiptOption> | null>(null)
   const [billId, setBillId] = useState('')
   const [reason, setReason] = useState('DAMAGED_GOODS')
   const [tax, setTax] = useState('0')
@@ -666,13 +689,10 @@ function DebitNoteFormModal({
   const [lines, setLines] = useState<DraftLine[]>([])
   const [error, setError] = useState<string | null>(null)
 
-  const receiptsQuery = useQuery({
-    queryKey: ['purchasing-return-receipts', outletId],
-    queryFn: () => purchasingApi.listReceipts({ outlet_id: outletId ?? '', limit: 100 }),
-  })
-  const receipts = (receiptsQuery.data?.data ?? []).filter((row) =>
-    ['RECEIVED', 'INSPECTED', 'RETURNED_PARTIAL'].includes(row.status),
-  )
+  const fetchReceipts = async (query: string) => {
+    const rows = await purchasingApi.returnableReceipts(outletId, query, 15)
+    return rows.map(returnableReceiptToOption)
+  }
 
   const billsQuery = useQuery({
     queryKey: ['purchasing-return-bills', outletId],
@@ -691,7 +711,8 @@ function DebitNoteFormModal({
     enabled: billId !== '',
   })
 
-  const selectedReceipt: GoodsReceiptRow | undefined = receipts.find((row) => row.id === receiptId)
+  const selectedReceipt: GoodsReceiptRow | undefined =
+    receiptQuery.data ?? (selectedReceiptOption ? (selectedReceiptOption.raw as unknown as GoodsReceiptRow) : undefined)
   const selectedBill: VendorBillRow | undefined = bills.find((row) => row.id === billId)
 
   useEffect(() => {
@@ -699,22 +720,31 @@ function DebitNoteFormModal({
     if (!detail) return
     const next: DraftLine[] = (detail.items ?? [])
       .filter((item: GoodsReceiptItem) => item.batch_id && toNumber(item.quantity_accepted) > 0)
-      .map((item: GoodsReceiptItem, index: number) => ({
-        key: `grn-${item.id}-${index}`,
-        item_type: item.item_type,
-        product_id: item.product_id,
-        ingredient_id: item.ingredient_id,
-        item_code: item.item_code,
-        item_name: item.item_name,
-        unit_id: item.unit_id,
-        unit_name: item.unit_name,
-        batch_id: item.batch_id,
-        batch_number: item.batch_number,
-        max_quantity: toNumber(item.quantity_accepted),
-        quantity: String(toNumber(item.quantity_accepted)),
-        unit_price: String(toNumber(item.unit_price)),
-        selected: false,
-      }))
+      .map((item: GoodsReceiptItem, index: number) => {
+        const accepted = toNumber(item.quantity_accepted)
+        const available =
+          item.available_batch_quantity !== undefined && item.available_batch_quantity !== null
+            ? toNumber(item.available_batch_quantity)
+            : accepted
+        const maxQuantity = Math.max(0, Math.min(accepted, available))
+        return {
+          key: `grn-${item.id}-${index}`,
+          item_type: item.item_type,
+          product_id: item.product_id,
+          ingredient_id: item.ingredient_id,
+          item_code: item.item_code,
+          item_name: item.item_name,
+          unit_id: item.unit_id,
+          unit_name: item.unit_name,
+          batch_id: item.batch_id,
+          batch_number: item.batch_number,
+          max_quantity: maxQuantity,
+          quantity: String(maxQuantity),
+          unit_price: String(toNumber(item.unit_price)),
+          selected: false,
+        }
+      })
+      .filter((line) => line.max_quantity > 0)
     setLines(next)
     setError(null)
   }, [receiptQuery.data])
@@ -745,13 +775,19 @@ function DebitNoteFormModal({
     setError(null)
   }, [billQuery.data, receiptId])
 
-  const selectReceipt = (id: string) => {
+  const selectReceipt = (option: DocumentSelectOption<ReturnableGoodsReceiptOption> | null) => {
+    setSelectedReceiptOption(option)
+    const id = option?.id ?? ''
     setReceiptId(id)
     if (!id) {
       setLines([])
     }
-    const row = receipts.find((item) => item.id === id)
+    const row = option?.raw
     if (row && !billId) {
+      if (row.vendor_bill_id) {
+        setBillId(row.vendor_bill_id)
+        return
+      }
       const bill = bills.find((item) => item.purchase_order_id === row.purchase_order_id)
       if (bill) setBillId(bill.id)
     }
@@ -849,14 +885,16 @@ function DebitNoteFormModal({
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
           <Field label="Penerimaan Barang (GRN)">
-            <SelectInput value={receiptId} onChange={(event) => selectReceipt(event.target.value)} aria-label="Pilih penerimaan barang">
-              <option value="">Tanpa penerimaan / retur finansial</option>
-              {receipts.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.goods_receipt_number} · {row.vendor_name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedDocumentSelect
+              value={selectedReceiptOption}
+              onChange={selectReceipt}
+              fetcher={fetchReceipts}
+              queryKeyPrefix={['purchasing-return-receipts', outletId]}
+              placeholder="Cari nomor GRN, PO, pemasok, atau cabang..."
+              ariaLabel="Cari penerimaan barang yang dapat diretur"
+              emptyTitle="Penerimaan barang tidak ditemukan"
+              emptyDescription="Hanya GRN terposting dengan stok batch tersisa yang dapat diretur."
+            />
           </Field>
           <Field label="Faktur Pemasok">
             <SelectInput value={billId} onChange={(event) => selectBill(event.target.value)} aria-label="Pilih faktur pemasok">

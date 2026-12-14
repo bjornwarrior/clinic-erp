@@ -23,15 +23,20 @@ type TransferItem struct {
 }
 
 type TransferShipment struct {
-	ID               string  `json:"id"`
-	CourierID        *int    `json:"courier_id"`
-	CourierName      *string `json:"courier_name"`
-	TrackingNumber   *string `json:"tracking_number"`
-	ShippedAt        *string `json:"shipped_at"`
-	EstimatedArrival *string `json:"estimated_arrival"`
-	ReceivedAt       *string `json:"received_at"`
-	ShippingCost     float64 `json:"shipping_cost"`
-	Notes            *string `json:"notes"`
+	ID                 string  `json:"id"`
+	ShipmentNumber     string  `json:"shipment_number"`
+	ShipmentScope      string  `json:"shipment_scope"`
+	ShipmentStatus     string  `json:"shipment_status"`
+	CourierID          *int    `json:"courier_id"`
+	CourierName        *string `json:"courier_name"`
+	DriverName         *string `json:"driver_name"`
+	VehiclePlateNumber *string `json:"vehicle_plate_number"`
+	TrackingNumber     *string `json:"tracking_number"`
+	ShippedAt          *string `json:"shipped_at"`
+	EstimatedArrival   *string `json:"estimated_arrival"`
+	ReceivedAt         *string `json:"received_at"`
+	ShippingCost       float64 `json:"shipping_cost"`
+	Notes              *string `json:"notes"`
 }
 
 type TransferRow struct {
@@ -123,7 +128,13 @@ type TransferSummary struct {
 
 // CourierOption powers the shipment form dropdown.
 type CourierOption struct {
-	ID   int    `json:"id"`
-	Code string `json:"code"`
-	Name string `json:"name"`
+	ID                 int     `json:"id"`
+	Code               string  `json:"code"`
+	Name               string  `json:"name"`
+	CourierType        string  `json:"courier_type"`
+	DriverName         *string `json:"driver_name"`
+	DriverPhone        *string `json:"driver_phone"`
+	VehiclePlateNumber *string `json:"vehicle_plate_number"`
+	VehicleType        *string `json:"vehicle_type"`
+	OutletID           *int    `json:"outlet_id"`
 }

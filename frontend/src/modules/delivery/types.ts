@@ -18,19 +18,88 @@ export interface DeliveryOutletOption {
   is_central_warehouse: boolean
 }
 
+export interface DeliveryCourierOption {
+  id: number
+  code: string
+  name: string
+  courier_type: string
+  driver_name: string | null
+  driver_phone: string | null
+  vehicle_plate_number: string | null
+  vehicle_type: string | null
+  outlet_id: number | null
+}
+
 export interface DeliveryReferenceOption {
   id: string
   number: string
+  document_number?: string
   reference_type: string
+  reference_type_label?: string
+  inferred_shipment_scope?: string
   status: string
+  status_label?: string
+  document_date?: string | null
+  item_count?: number
+  total_amount?: number | null
   outlet_id: number
   outlet_name: string
+  source_outlet_id: number | null
+  source_outlet_name: string | null
+  target_outlet_id: number | null
+  target_outlet_name: string | null
+  destination_outlet_id?: number | null
+  destination_outlet_name?: string | null
+  vendor_id: number | null
+  vendor_name: string | null
+  partner_name: string | null
+  partner_address: string | null
+  partner_phone: string | null
+}
+
+export interface DeliveryReferenceItem {
+  id: string
+  item_type: string
+  product_id: number | null
+  ingredient_id: number | null
+  item_code: string
+  item_name: string
+  unit_id: number
+  unit_code: string
+  batch_id: string | null
+  batch_number: string | null
+  expiry_date: string | null
+  quantity_reference: DecimalValue
+  quantity_shipped: DecimalValue
+  remaining_quantity: DecimalValue
+  unit_value_amount: DecimalValue
+  weight_gram: DecimalValue
+  volume_cubic_centimeter: DecimalValue
+}
+
+export interface DeliveryReferenceDetail {
+  reference_type: string
+  reference_id: string
+  number: string
+  status: string
+  scope: string
+  source_outlet_id: number | null
+  source_outlet_name: string | null
+  target_outlet_id: number | null
+  target_outlet_name: string | null
+  vendor_id: number | null
+  vendor_name: string | null
+  partner_name: string | null
+  partner_address: string | null
+  partner_phone: string | null
+  items: DeliveryReferenceItem[]
 }
 
 export interface DeliveryOptions {
   companies: DeliveryOptionItem[]
   outlets: DeliveryOutletOption[]
-  couriers: DeliveryOptionItem[]
+  couriers: DeliveryCourierOption[]
+  vendors: DeliveryOptionItem[]
   references: DeliveryReferenceOption[]
   central_warehouse: DeliveryOutletOption | null
 }
@@ -111,14 +180,23 @@ export interface ShipmentRow {
   reference_type: string
   reference_id: string
   reference_number: string
+  shipment_scope: string
   courier_id: number
   courier_name: string
+  courier_type: string
   driver_name: string | null
+  driver_phone: string | null
   vehicle_plate_number: string | null
+  vehicle_type: string | null
   source_outlet_id: number | null
   source_outlet_name: string | null
   target_outlet_id: number | null
   target_outlet_name: string | null
+  vendor_id: number | null
+  vendor_name: string | null
+  external_party_name: string | null
+  external_party_address: string | null
+  external_party_phone: string | null
   origin_address: string
   origin_city: string | null
   destination_address: string
@@ -156,6 +234,7 @@ export interface ShipmentFilter {
   source_outlet_id?: number | ''
   target_outlet_id?: number | ''
   reference_type?: string
+  shipment_scope?: string
   courier_id?: number | ''
   status?: string
   date_from?: string
@@ -190,12 +269,19 @@ export interface FreightCostInput {
 export interface ShipmentInput {
   reference_type: string
   reference_id: string
+  shipment_scope: string
   courier_id: number
   driver_name: string | null
+  driver_phone: string | null
   vehicle_plate_number: string | null
+  vehicle_type: string | null
   company_id: number
   source_outlet_id: number | null
   target_outlet_id: number | null
+  vendor_id: number | null
+  external_party_name: string | null
+  external_party_address: string | null
+  external_party_phone: string | null
   origin_address: string
   origin_city: string | null
   destination_address: string

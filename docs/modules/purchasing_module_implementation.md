@@ -699,3 +699,54 @@ Bahasa Indonesia tanpa underscore, UUID, atau JSON mentah.
 - `TestPurchaseOrderSortChronologyIsDescending` — memastikan `NULLS LAST` + urutan menurun.
 - Playwright `purchasing-module.spec.ts` **7/7 PASS**, termasuk modal konversi PR
   tanpa 500, kolom **Dibuat**/**Diajukan**/**Disetujui**, dan siklus sorting.
+
+## 12. Combobox Dokumen AJAX & Anti-Dobel Ongkir (Desember 2026)
+
+### 12.1 Endpoint Opsi Dokumen
+
+| Endpoint | Pencarian (`q`) | Metadata hasil |
+| --- | --- | --- |
+| `GET /purchasing/orders/available?q=...&limit=15` | nomor PO, vendor, cabang tujuan, nomor PR | `status_label`, `item_count`, `total_amount`, `linked_shipments[]` (`DELIVERED`: `items[]` dengan `quantity_received`, `quantity_damaged`), `has_delivery_freight`, `delivery_freight_total` |
+| `GET /purchasing/bills/options?q=...&limit=15` | nomor PO, vendor, cabang tujuan, nomor GRN | `item_count`, `total_amount`, `grn_count`, `payment_terms`, `received_value`, `expected_tax` |
+| `GET /purchasing/receipts/returnable?q=...&limit=15` | nomor GRN, PO, vendor, cabang | `item_count`, `total_amount`, `received_at`, `status_label`, vendor/outlet, `vendor_bill_id` |
+
+`GET /purchasing/receipts/:id` menambahkan `available_batch_quantity` per item
+sehingga batas retur memakai sisa stok batch riil di cabang.
+
+### 12.2 Validasi Anti-Dobel Ongkos Kirim
+
+`POST /purchasing/receipts` dan `POST /purchasing/receipts/:id/post` memanggil
+`CheckPurchaseOrderDeliveryFreight`. Bila terdapat surat jalan non-batal untuk PO
+yang sama dengan total `freight_costs > 0`, maka `shipping_cost > 0` pada GRN
+ditolak **HTTP 400** dengan pesan Bahasa Indonesia:
+
+> *"Ongkos kirim sudah tercatat pada modul pengiriman … Input ongkos kirim GRN dikunci ke Rp 0 agar HPP tidak terbebani ganda."*
+
+Frontend menyamakan perilaku ini: field **Ongkos Kirim** dinonaktifkan pada
+nilai `0` dan menampilkan banner berisi nomor surat jalan terkait.
+
+### 12.3 Integrasi Form
+
+- **Buat Penerimaan Barang** (`GoodsReceiptsPage.tsx`): combobox PO AJAX →
+  `/purchasing/orders/available`; mendukung query `purchase_order_id` dan
+  `shipment_id` (auto-buka modal saat datang dari tautan POD), prefill kuantitas
+  diterima/baik/ditolak dari POD beserta alasan barang rusak, dan kunci ongkir.
+- **Catat Faktur Pemasok** (`VendorBillsPage.tsx`): combobox PO AJAX →
+  `/purchasing/bills/options`; otomatis mengisi vendor, PT pembayar, jatuh tempo
+  sesuai termin, nilai diterima, estimasi pajak, dan tabel item PO.
+- **Buat Nota Debit & Retur** (`DebitNotesPage.tsx`): combobox GRN AJAX →
+  `/purchasing/receipts/returnable`; otomatis memilih faktur PO terkait, vendor,
+  cabang, dan baris batch retur dengan kuantitas maksimum sisa stok.
+- **Pesanan Pembelian** (`PurchaseOrdersPage.tsx`): modal detail menampilkan
+  **Surat Jalan Terkait** dan tombol **Lanjut Buat Penerimaan Barang (GRN)** untuk
+  setiap surat jalan berstatus `DELIVERED`.
+
+### 12.4 Hasil Pengujian
+
+- `TestPurchaseOrderDocumentOptionsPODPrefillAndFreightGuard` PASS — pencarian PO
+  via nomor PO/pemasok/cabang/PR, metadata POD & ongkir, penolakan ongkir ganda.
+- `TestBillingOptionsAndReturnableGRNSearch` PASS — opsi faktur via nomor GRN,
+  metadata tagihan, pencarian GRN layak retur + kuantitas batch tersedia.
+- Playwright `purchasing-module.spec.ts` **9/9 PASS** — termasuk alur
+  `PO → Surat Jalan POD → Lanjut GRN` dengan ongkir terkunci dan validasi
+  combobox pada tiga form (GRN, Faktur Pemasok, Nota Debit).

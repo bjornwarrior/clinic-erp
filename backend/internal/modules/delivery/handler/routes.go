@@ -22,6 +22,8 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g := v1.Group("/delivery", mw.Authenticate)
 
 	g.GET("/options", h.Options, mw.RequirePermission("delivery:shipment:read"))
+	g.GET("/references/search", h.SearchReferences, mw.RequirePermission("delivery:shipment:read"))
+	g.GET("/references/:reference_type/:reference_id", h.GetReferenceDetail, mw.RequirePermission("delivery:shipment:read"))
 	g.GET("/shipments", h.ListShipments, mw.RequirePermission("delivery:shipment:read"))
 	g.GET("/shipments/:id", h.GetShipment, mw.RequirePermission("delivery:shipment:read"))
 	g.POST("/shipments", h.CreateShipment, mw.RequirePermission("delivery:shipment:create"))

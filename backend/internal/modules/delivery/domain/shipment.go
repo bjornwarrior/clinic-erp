@@ -16,14 +16,23 @@ type ShipmentRow struct {
 	ReferenceType             string          `json:"reference_type"`
 	ReferenceID               string          `json:"reference_id"`
 	ReferenceNumber           string          `json:"reference_number"`
+	ShipmentScope             string          `json:"shipment_scope"`
 	CourierID                 int             `json:"courier_id"`
 	CourierName               string          `json:"courier_name"`
+	CourierType               string          `json:"courier_type"`
 	DriverName                *string         `json:"driver_name"`
+	DriverPhone               *string         `json:"driver_phone"`
 	VehiclePlateNumber        *string         `json:"vehicle_plate_number"`
+	VehicleType               *string         `json:"vehicle_type"`
 	SourceOutletID            *int            `json:"source_outlet_id"`
 	SourceOutletName          *string         `json:"source_outlet_name"`
 	TargetOutletID            *int            `json:"target_outlet_id"`
 	TargetOutletName          *string         `json:"target_outlet_name"`
+	VendorID                  *int            `json:"vendor_id"`
+	VendorName                *string         `json:"vendor_name"`
+	ExternalPartyName         *string         `json:"external_party_name"`
+	ExternalPartyAddress      *string         `json:"external_party_address"`
+	ExternalPartyPhone        *string         `json:"external_party_phone"`
 	OriginAddress             string          `json:"origin_address"`
 	OriginCity                *string         `json:"origin_city"`
 	DestinationAddress        string          `json:"destination_address"`
@@ -124,6 +133,7 @@ type ShipmentFilter struct {
 	SourceOutletID *int   `query:"source_outlet_id"`
 	TargetOutletID *int   `query:"target_outlet_id"`
 	ReferenceType  string `query:"reference_type"`
+	ShipmentScope  string `query:"shipment_scope"`
 	CourierID      *int   `query:"courier_id"`
 	Status         string `query:"status"`
 	DateFrom       string `query:"date_from"`
@@ -165,12 +175,19 @@ type FreightCostInput struct {
 type ShipmentInput struct {
 	ReferenceType          string             `json:"reference_type"`
 	ReferenceID            string             `json:"reference_id"`
+	ShipmentScope          string             `json:"shipment_scope"`
 	CourierID              int                `json:"courier_id"`
 	DriverName             *string            `json:"driver_name"`
+	DriverPhone            *string            `json:"driver_phone"`
 	VehiclePlateNumber     *string            `json:"vehicle_plate_number"`
+	VehicleType            *string            `json:"vehicle_type"`
 	CompanyID              int                `json:"company_id"`
 	SourceOutletID         *int               `json:"source_outlet_id"`
 	TargetOutletID         *int               `json:"target_outlet_id"`
+	VendorID               *int               `json:"vendor_id"`
+	ExternalPartyName      *string            `json:"external_party_name"`
+	ExternalPartyAddress   *string            `json:"external_party_address"`
+	ExternalPartyPhone     *string            `json:"external_party_phone"`
 	OriginAddress          string             `json:"origin_address"`
 	OriginCity             *string            `json:"origin_city"`
 	DestinationAddress     string             `json:"destination_address"`
@@ -234,9 +251,87 @@ type AllocationRequest struct {
 type Options struct {
 	Companies []OptionItem `json:"companies"`
 	Outlets   []OutletOption `json:"outlets"`
-	Couriers  []OptionItem `json:"couriers"`
+	Couriers  []CourierOption `json:"couriers"`
+	Vendors   []OptionItem `json:"vendors"`
 	References []ReferenceOption `json:"references"`
 	CentralWarehouse *OutletOption `json:"central_warehouse"`
+}
+
+type CourierOption struct {
+	ID                 int     `json:"id"`
+	Code               string  `json:"code"`
+	Name               string  `json:"name"`
+	CourierType        string  `json:"courier_type"`
+	DriverName         *string `json:"driver_name"`
+	DriverPhone        *string `json:"driver_phone"`
+	VehiclePlateNumber *string `json:"vehicle_plate_number"`
+	VehicleType        *string `json:"vehicle_type"`
+	OutletID           *int    `json:"outlet_id"`
+}
+
+type CourierFleet struct {
+	ID                 int
+	Name               string
+	CourierType        string
+	DriverName         *string
+	DriverPhone        *string
+	VehiclePlateNumber *string
+	VehicleType        *string
+	OutletID           *int
+}
+
+type VendorSnapshot struct {
+	ID      int
+	Name    string
+	Address string
+	Phone   *string
+}
+
+// ReferenceSearchFilter is the query contract for the AJAX reference picker.
+type ReferenceSearchFilter struct {
+	Scope  string `query:"scope"`
+	Search string `query:"q"`
+	Limit  int    `query:"limit"`
+}
+
+type ReferenceItem struct {
+	ID                    string  `json:"id"`
+	ItemType              string  `json:"item_type"`
+	ProductID             *int    `json:"product_id"`
+	IngredientID          *int    `json:"ingredient_id"`
+	ItemCode              string  `json:"item_code"`
+	ItemName              string  `json:"item_name"`
+	UnitID                int     `json:"unit_id"`
+	UnitCode              string  `json:"unit_code"`
+	BatchID               *string `json:"batch_id"`
+	BatchNumber           *string `json:"batch_number"`
+	ExpiryDate            *string `json:"expiry_date"`
+	QuantityReference     float64 `json:"quantity_reference"`
+	QuantityShipped       float64 `json:"quantity_shipped"`
+	RemainingQuantity     float64 `json:"remaining_quantity"`
+	UnitValueAmount       float64 `json:"unit_value_amount"`
+	WeightGram            float64 `json:"weight_gram"`
+	VolumeCubicCentimeter float64 `json:"volume_cubic_centimeter"`
+}
+
+// ReferenceDetail enriches a selected document so the shipping form can show
+// item identity, batch, shelf life, and remaining quantity in one call.
+type ReferenceDetail struct {
+	ReferenceType       string          `json:"reference_type"`
+	ReferenceID         string          `json:"reference_id"`
+	Number              string          `json:"number"`
+	Status              string          `json:"status"`
+	Scope               string          `json:"scope"`
+	SourceOutletID      *int            `json:"source_outlet_id"`
+	SourceOutletName    *string         `json:"source_outlet_name"`
+	TargetOutletID      *int            `json:"target_outlet_id"`
+	TargetOutletName    *string         `json:"target_outlet_name"`
+	VendorID            *int            `json:"vendor_id"`
+	VendorName          *string         `json:"vendor_name"`
+	PartnerName         *string         `json:"partner_name"`
+	PartnerAddress      *string         `json:"partner_address"`
+	PartnerPhone        *string         `json:"partner_phone"`
+	Items               []ReferenceItem `json:"items"`
 }
 
 type OptionItem struct {
@@ -255,12 +350,31 @@ type OutletOption struct {
 }
 
 type ReferenceOption struct {
-	ID            string `json:"id"`
-	Number        string `json:"number"`
-	ReferenceType string `json:"reference_type"`
-	Status        string `json:"status"`
-	OutletID      int    `json:"outlet_id"`
-	OutletName    string `json:"outlet_name"`
+	ID                    string   `json:"id"`
+	ReferenceID           string   `json:"reference_id"`
+	Number                string   `json:"number"`
+	DocumentNumber        string   `json:"document_number"`
+	ReferenceType         string   `json:"reference_type"`
+	ReferenceTypeLabel    string   `json:"reference_type_label"`
+	InferredShipmentScope string   `json:"inferred_shipment_scope"`
+	Status                string   `json:"status"`
+	StatusLabel           string   `json:"status_label"`
+	OutletID              int      `json:"outlet_id"`
+	OutletName            string   `json:"outlet_name"`
+	SourceOutletID        *int     `json:"source_outlet_id"`
+	SourceOutletName      *string  `json:"source_outlet_name"`
+	TargetOutletID        *int     `json:"target_outlet_id"`
+	TargetOutletName      *string  `json:"target_outlet_name"`
+	DestinationOutletID   *int     `json:"destination_outlet_id"`
+	DestinationOutletName *string  `json:"destination_outlet_name"`
+	VendorID              *int     `json:"vendor_id"`
+	VendorName            *string  `json:"vendor_name"`
+	PartnerName           *string  `json:"partner_name"`
+	PartnerAddress        *string  `json:"partner_address"`
+	PartnerPhone          *string  `json:"partner_phone"`
+	DocumentDate          string   `json:"document_date"`
+	ItemCount             int      `json:"item_count"`
+	TotalAmount           *float64 `json:"total_amount"`
 }
 
 type AuditLogRow struct {

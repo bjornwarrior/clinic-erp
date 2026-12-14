@@ -77,6 +77,18 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsRece
 	if outletScope != nil && order.DestinationOutletID != *outletScope {
 		return "", ErrNotFound
 	}
+	// Anti-dobel ongkos kirim: bila modul delivery sudah mencatat freight cost
+	// aktif pada PO ini, GRN wajib mengirim shipping_cost = 0 agar HPP tidak terbebani ganda.
+	if hasDeliveryFreight, deliveryFreightTotal, shipmentNumbers, err := s.repo.CheckPurchaseOrderDeliveryFreight(ctx, tx, order.ID); err != nil {
+		return "", err
+	} else if hasDeliveryFreight && input.ShippingCost.GreaterThan(decimal.Zero) {
+		return "", fmt.Errorf(
+			"%w: ongkos kirim sudah tercatat pada modul pengiriman (%s sebesar Rp %s). Kosongkan ongkos kirim pada GRN agar HPP tidak terbebani ganda",
+			ErrInvalidInput,
+			strings.Join(shipmentNumbers, ", "),
+			deliveryFreightTotal.StringFixed(0),
+		)
+	}
 	orderItems := make(map[string]domain.PurchaseOrderItemRow, len(order.Items))
 	for _, item := range order.Items {
 		orderItems[item.ID] = item
@@ -346,6 +358,18 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 	}
 	if order.Status != "APPROVED" && order.Status != "PARTIALLY_RECEIVED" {
 		return fmt.Errorf("%w: status PO tidak mengizinkan penerimaan", ErrInvalidState)
+	}
+	if receipt.ShippingCost.GreaterThan(decimal.Zero) {
+		if hasDeliveryFreight, deliveryFreightTotal, shipmentNumbers, err := s.repo.CheckPurchaseOrderDeliveryFreight(ctx, tx, order.ID); err != nil {
+			return err
+		} else if hasDeliveryFreight {
+			return fmt.Errorf(
+				"%w: ongkos kirim sudah tercatat pada modul pengiriman (%s sebesar Rp %s). Batalkan draf dan buat ulang dengan ongkos kirim Rp 0 agar HPP tidak terbebani ganda",
+				ErrInvalidInput,
+				strings.Join(shipmentNumbers, ", "),
+				deliveryFreightTotal.StringFixed(0),
+			)
+		}
 	}
 	orderItems := make(map[string]domain.PurchaseOrderItemRow, len(order.Items))
 	for _, item := range order.Items {

@@ -26,6 +26,10 @@ func (s *Service) GetDebitNote(ctx context.Context, id string) (*domain.DebitNot
 	return s.repo.GetDebitNote(ctx, s.repo.DB(), id)
 }
 
+func (s *Service) ReturnableGoodsReceipts(ctx context.Context, outletScope *int, search string, limit int) ([]domain.ReturnableGoodsReceiptOption, error) {
+	return s.repo.ListReturnableGoodsReceipts(ctx, outletScope, search, limit)
+}
+
 func normalizeOptionalID(value *string) *string {
 	if value == nil {
 		return nil

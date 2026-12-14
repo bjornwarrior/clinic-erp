@@ -158,6 +158,30 @@ export interface PurchaseOrderItem {
   updated_at: string
 }
 
+export interface LinkedDeliveryShipmentItem {
+  item_type: string
+  product_id: number | null
+  ingredient_id: number | null
+  unit_id: number
+  quantity_shipped: DecimalValue
+  quantity_received: DecimalValue
+  quantity_damaged: DecimalValue
+}
+
+export interface LinkedDeliveryShipment {
+  id: string
+  shipment_number: string
+  status: string
+  status_label: string
+  courier_id: number
+  courier_name: string
+  tracking_number: string | null
+  delivered_at: string | null
+  received_by_name: string | null
+  freight_total: DecimalValue
+  items: LinkedDeliveryShipmentItem[]
+}
+
 export interface PurchaseOrderRow {
   id: string
   purchase_order_number: string
@@ -176,6 +200,10 @@ export interface PurchaseOrderRow {
   tax_amount: DecimalValue
   total_amount: DecimalValue
   status: string
+  status_label?: string
+  has_delivery_freight?: boolean
+  delivery_freight_total?: DecimalValue
+  linked_shipments?: LinkedDeliveryShipment[]
   expected_delivery_date: string | null
   payment_terms: string | null
   notes: string | null
@@ -276,6 +304,7 @@ export interface GoodsReceiptItem {
   expiry_date: string | null
   rejection_reason: string | null
   serial_numbers: string[] | null
+  available_batch_quantity?: DecimalValue | null
   conversion_factor: DecimalValue
   base_quantity_accepted: DecimalValue
   weight_gram: DecimalValue
@@ -522,6 +551,8 @@ export interface BillingOrderOption {
   destination_outlet_id: number
   outlet_name: string
   status: string
+  status_label?: string
+  item_count?: number
   subtotal_amount: DecimalValue
   tax_amount: DecimalValue
   total_amount: DecimalValue
@@ -530,6 +561,33 @@ export interface BillingOrderOption {
   received_value: DecimalValue
   expected_tax: DecimalValue
   goods_receipt_count: number
+  grn_count?: number
+  payment_terms?: string | null
+  normal_payment_term_days?: number
+  discount_payment_term_days?: number
+  early_payment_discount_percentage?: DecimalValue
+  created_at?: string
+}
+
+export interface ReturnableGoodsReceiptOption {
+  id: string
+  goods_receipt_number: string
+  purchase_order_id: string
+  purchase_order_number: string
+  vendor_id: number
+  vendor_name: string
+  receiver_company_id: number
+  company_name: string
+  outlet_id: number
+  outlet_name: string
+  destination_outlet_id: number
+  status: string
+  status_label: string
+  received_at: string
+  item_count: number
+  total_amount: DecimalValue
+  vendor_bill_id: string | null
+  vendor_bill_number: string | null
 }
 
 // --- Debit Note / Purchase Returns -----------------------------------------

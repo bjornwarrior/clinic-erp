@@ -434,8 +434,13 @@ export interface TransferItem {
 
 export interface TransferShipment {
   id: string
+  shipment_number: string
+  shipment_scope: string
+  shipment_status: string
   courier_id: number | null
   courier_name: string | null
+  driver_name: string | null
+  vehicle_plate_number: string | null
   tracking_number: string | null
   shipped_at: string | null
   estimated_arrival: string | null
@@ -799,6 +804,12 @@ export interface CourierOption {
   id: number
   code: string
   name: string
+  courier_type: string
+  driver_name: string | null
+  driver_phone: string | null
+  vehicle_plate_number: string | null
+  vehicle_type: string | null
+  outlet_id: number | null
 }
 
 // --- Sprint 3.3: Permintaan Barang (Item Request) & Triage ------------------

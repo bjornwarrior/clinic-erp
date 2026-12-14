@@ -805,3 +805,359 @@ test.describe.serial('Aturan Diskon Vendor Pengadaan — Empat Kategori', () => 
     expect(errors).toEqual([])
   })
 })
+
+/**
+ * Gelombang Penyempurnaan UX — Combobox Dokumen AJAX & Anti-Dobel Ongkir.
+ *
+ * Memverifikasi jembatan otomatis dari Pesanan Pembelian → Surat Jalan (POD)
+ * → Penerimaan Barang, penguncian ongkos kirim agar HPP tidak terbebani ganda,
+ * serta pencarian dokumen satu kolom (DebouncedDocumentSelect) pada form GRN,
+ * Faktur Pemasok, dan Nota Debit.
+ */
+test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-Dobel Ongkir', () => {
+  const ajaxStamp = Date.now().toString().slice(-8)
+  const prNote = `Permintaan E2E kombinasi dokumen ${ajaxStamp}.`
+  const poNote = `PO E2E kombinasi dokumen ${ajaxStamp}.`
+  const batchNumber = `E2E-DN-AJAX-${ajaxStamp}`
+  const invoiceNumber = `INV-E2E-AJAX-${ajaxStamp}`
+  const shipmentNotePrefix = `E2E-AJAX-SHP-${ajaxStamp}`
+
+  let purchaseRequestId = ''
+  let purchaseOrderId = ''
+  let purchaseOrderNumber = ''
+  let shipmentId = ''
+  let shipmentNumber = ''
+  let goodsReceiptNumber = ''
+
+  function purgeAjaxShipments(): void {
+    psql(`
+      UPDATE purchasing.purchase_orders SET shipment_id = NULL
+       WHERE shipment_id IN (SELECT id FROM delivery.shipments WHERE notes LIKE '${shipmentNotePrefix}%');
+      DELETE FROM delivery.delivery_audit_logs
+       WHERE entity_id IN (SELECT id FROM delivery.shipments WHERE notes LIKE '${shipmentNotePrefix}%');
+      DELETE FROM delivery.shipments WHERE notes LIKE '${shipmentNotePrefix}%';
+    `)
+  }
+
+  function cleanupAll(): void {
+    purgeAjaxShipments()
+    purgeE2EData()
+    psql(`DELETE FROM inventory.item_batches WHERE batch_number = '${batchNumber}';`)
+  }
+
+  test.beforeAll(async ({ request }) => {
+    cleanupAll()
+    const response = await request.post(`${API_BASE_URL}/auth/login`, {
+      data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+    })
+    expect(response.ok()).toBeTruthy()
+    const body = await response.json()
+    token = body?.data?.access_token
+    expect(token).toBeTruthy()
+  })
+
+  test.afterAll(() => {
+    cleanupAll()
+  })
+
+  test('PO → Surat Jalan POD → Lanjut GRN mengunci ongkir dan memprefill kuantitas POD', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    // 1) Siapkan PR → PO disetujui (5 box) melalui API.
+    const createdRequest = await api<IdResponse>(page.request, 'POST', '/purchasing/requests', {
+      requesting_department_id: DEPARTMENT_ID,
+      destination_outlet_id: OUTLET_ID,
+      buyer_company_id: COMPANY_ID,
+      purpose: 'STOCK_REPLENISHMENT',
+      urgency: 'NORMAL',
+      priority: 'MEDIUM',
+      notes: prNote,
+      items: [
+        {
+          item_type: 'PRODUCT',
+          product_id: PRODUCT_ID,
+          ingredient_id: null,
+          unit_id: BOX_UNIT_ID,
+          quantity_requested: 5,
+          buyer_company_id: COMPANY_ID,
+          notes: null,
+        },
+      ],
+    })
+    purchaseRequestId = createdRequest.id
+    await api(page.request, 'POST', `/purchasing/requests/${purchaseRequestId}/submit`)
+    await api(page.request, 'POST', `/purchasing/requests/${purchaseRequestId}/approve-level-1`)
+    await api(page.request, 'POST', `/purchasing/requests/${purchaseRequestId}/approve-level-2`)
+    const requestDetail = await api<AnyRecord>(
+      page.request,
+      'GET',
+      `/purchasing/requests/${purchaseRequestId}`,
+    )
+    const requestItemId = requestDetail.items[0].id
+
+    const createdOrder = await api<IdResponse>(page.request, 'POST', '/purchasing/orders', {
+      vendor_id: VENDOR_ID,
+      buyer_company_id: COMPANY_ID,
+      destination_outlet_id: OUTLET_ID,
+      purchase_request_ids: [purchaseRequestId],
+      currency_code: 'IDR',
+      exchange_rate: 1,
+      expected_delivery_date: today(7),
+      payment_terms: 'NET 14',
+      notes: poNote,
+      items: [
+        {
+          purchase_request_item_id: requestItemId,
+          item_type: 'PRODUCT',
+          product_id: PRODUCT_ID,
+          ingredient_id: null,
+          unit_id: BOX_UNIT_ID,
+          quantity_ordered: 5,
+          unit_price: BOX_PRICE,
+          discount_amount: 0,
+          tax_rate: 0,
+          tax_amount: 0,
+          subtotal_amount: BOX_PRICE * 5,
+          buyer_company_id: COMPANY_ID,
+        },
+      ],
+    })
+    purchaseOrderId = createdOrder.id
+    await api(page.request, 'POST', `/purchasing/orders/${purchaseOrderId}/submit`)
+    await api(page.request, 'POST', `/purchasing/orders/${purchaseOrderId}/approve`)
+    const orderDetail = await api<AnyRecord>(page.request, 'GET', `/purchasing/orders/${purchaseOrderId}`)
+    purchaseOrderNumber = orderDetail.purchase_order_number
+
+    // 2) Buat Surat Jalan EXTERNAL_INBOUND tertaut PO lalu catat POD sebagian
+    //    (4 box baik, 1 box rusak) dan ongkos kirim modul pengiriman.
+    const deliveryOptions = await api<AnyRecord>(page.request, 'GET', '/delivery/options')
+    const internalCourier = (deliveryOptions.couriers ?? []).find(
+      (courier: AnyRecord) => courier.courier_type === 'INTERNAL',
+    )
+    expect(internalCourier, 'butuh minimal satu armada internal').toBeTruthy()
+    const referenceDetail = await api<AnyRecord>(
+      page.request,
+      'GET',
+      `/delivery/references/PURCHASE_ORDER/${purchaseOrderId}`,
+    )
+    expect(referenceDetail.items?.length ?? 0).toBeGreaterThan(0)
+
+    const createdShipment = await api<IdResponse>(page.request, 'POST', '/delivery/shipments', {
+      reference_type: 'PURCHASE_ORDER',
+      reference_id: purchaseOrderId,
+      shipment_scope: 'EXTERNAL_INBOUND',
+      courier_id: internalCourier.id,
+      company_id: COMPANY_ID,
+      source_outlet_id: null,
+      target_outlet_id: OUTLET_ID,
+      vendor_id: VENDOR_ID,
+      origin_address: 'Gudang Pemasok E2E',
+      destination_address: 'Glory Clinic Kemang',
+      total_packages: 1,
+      notes: shipmentNotePrefix,
+      items: referenceDetail.items.map((item: AnyRecord) => ({
+        item_type: item.item_type,
+        product_id: item.product_id,
+        ingredient_id: item.ingredient_id,
+        unit_id: item.unit_id,
+        batch_id: item.batch_id,
+        quantity_shipped: Number(item.remaining_quantity || item.quantity_reference),
+        unit_value_amount: Number(item.unit_value_amount || 0),
+        weight_gram: Number(item.weight_gram || 0),
+        volume_cubic_centimeter: Number(item.volume_cubic_centimeter || 0),
+      })),
+      freight_costs: [
+        {
+          cost_type: 'BASE_FREIGHT',
+          amount: 35_000,
+          currency_code: 'IDR',
+          exchange_rate: 1,
+          payment_bearer: 'BUYER',
+          notes: null,
+        },
+      ],
+    })
+    shipmentId = createdShipment.id
+    await api(page.request, 'POST', `/delivery/shipments/${shipmentId}/manifest`)
+    await api(page.request, 'POST', `/delivery/shipments/${shipmentId}/dispatch`)
+    const shipmentDetail = await api<AnyRecord>(page.request, 'GET', `/delivery/shipments/${shipmentId}`)
+    shipmentNumber = shipmentDetail.shipment_number
+    const deliverItems = (shipmentDetail.items ?? []).map((item: AnyRecord, index: number) => ({
+      id: item.id,
+      quantity_received: index === 0 ? 4 : Number(item.quantity_shipped),
+      quantity_damaged: index === 0 ? 1 : 0,
+    }))
+    await api(page.request, 'POST', `/delivery/shipments/${shipmentId}/deliver`, {
+      received_by_name: 'Petugas Gudang E2E',
+      items: deliverItems,
+    })
+
+    const orderWithDelivery = await api<AnyRecord>(
+      page.request,
+      'GET',
+      `/purchasing/orders/${purchaseOrderId}`,
+    )
+    expect(orderWithDelivery.has_delivery_freight).toBe(true)
+    expect(Number(orderWithDelivery.delivery_freight_total)).toBe(35_000)
+    expect(orderWithDelivery.linked_shipments?.[0]?.status).toBe('DELIVERED')
+    expect(orderWithDelivery.linked_shipments?.[0]?.shipment_number).toBe(shipmentNumber)
+
+    // 3) Dari modal detail PO, klik tautan Lanjut Buat Penerimaan Barang (GRN).
+    await page.goto('/purchasing/orders')
+    await expect(page.getByRole('heading', { name: 'Pesanan Pembelian' })).toBeVisible()
+    const orderRow = page.getByRole('row', { name: new RegExp(purchaseOrderNumber) })
+    await expect(orderRow).toBeVisible({ timeout: 15_000 })
+    await orderRow.getByRole('button', { name: 'Detail' }).click()
+    const orderDialog = page.getByRole('dialog').filter({ hasText: purchaseOrderNumber }).last()
+    await expect(orderDialog).toBeVisible()
+    await expect(orderDialog.getByText('Surat Jalan Terkait', { exact: true })).toBeVisible()
+    await expect(orderDialog.getByText(shipmentNumber, { exact: true }).first()).toBeVisible()
+    const grnLink = orderDialog.getByRole('link', { name: /Lanjut Buat Penerimaan Barang \(GRN\)/ })
+    await expect(grnLink).toBeVisible()
+    await grnLink.click()
+
+    await expect(page).toHaveURL(
+      new RegExp(`/purchasing/receipts\\?purchase_order_id=${purchaseOrderId}&shipment_id=${shipmentId}`),
+    )
+    const receiptDialog = page.getByRole('dialog').filter({ hasText: 'Buat Penerimaan Barang' }).last()
+    await expect(receiptDialog).toBeVisible({ timeout: 15_000 })
+
+    // Combobox PO menampilkan dokumen terpilih satu kolom.
+    await expect(
+      receiptDialog.getByRole('combobox', { name: 'Cari pesanan pembelian' }),
+    ).toContainText(purchaseOrderNumber, { timeout: 15_000 })
+
+    // Banner nomor surat jalan + total ongkir modul pengiriman + field terkunci.
+    await expect(receiptDialog.getByText(/Ongkos kirim sudah tercatat pada modul pengiriman/)).toBeVisible()
+    await expect(
+      receiptDialog.getByText(new RegExp(`Surat jalan terkait: ${shipmentNumber}`)),
+    ).toBeVisible()
+    const lockedShipping = receiptDialog.getByRole('spinbutton', { name: 'Ongkos kirim penerimaan' })
+    await expect(lockedShipping).toBeDisabled()
+    await expect(lockedShipping).toHaveValue('0')
+
+    // Prefill kuantitas dari POD: diterima 5, baik 4, ditolak 1 dengan alasan.
+    const receivedInput = receiptDialog.getByRole('spinbutton', { name: /Kuantitas diterima Eudora/ })
+    const acceptedInput = receiptDialog.getByRole('spinbutton', { name: /Kuantitas baik Eudora/ })
+    const rejectedInput = receiptDialog.getByRole('spinbutton', { name: /Kuantitas ditolak Eudora/ })
+    await expect(receivedInput).toHaveValue('5')
+    await expect(acceptedInput).toHaveValue('4')
+    await expect(rejectedInput).toHaveValue('1')
+    await expect(
+      receiptDialog.getByRole('textbox', { name: /Alasan tolak Eudora/ }),
+    ).toHaveValue(new RegExp(`Barang rusak tercatat pada bukti terima ${shipmentNumber}`))
+
+    await receiptDialog.getByPlaceholder('Otomatis bila kosong').fill(batchNumber)
+    await receiptDialog.locator('input[type="date"]').first().fill(today(365))
+    await receiptDialog.getByRole('button', { name: 'Simpan Draf Penerimaan' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Penerimaan barang berhasil disimpan sebagai draf' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(receiptDialog).toHaveCount(0)
+
+    goodsReceiptNumber = psql(
+      `SELECT goods_receipt_number FROM purchasing.goods_receipts WHERE purchase_order_id = '${purchaseOrderId}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(goodsReceiptNumber).toBeTruthy()
+    const draftReceipt = await api<AnyRecord>(
+      page.request,
+      'GET',
+      `/purchasing/receipts/${psql(`SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = '${goodsReceiptNumber}' LIMIT 1;`)}`,
+    )
+    expect(Number(draftReceipt.shipping_cost)).toBe(0)
+    expect(Number(draftReceipt.total_rejected)).toBe(1)
+
+    // 4) Posting GRN dari daftar agar stok batch dan opsi faktur/retur tersedia.
+    await page.getByLabel('Cari penerimaan barang').fill(goodsReceiptNumber)
+    const receiptRow = page.getByRole('row', { name: new RegExp(goodsReceiptNumber) })
+    await expect(receiptRow).toBeVisible({ timeout: 15_000 })
+    await receiptRow.getByRole('button', { name: 'Posting', exact: true }).click()
+    await confirmAction(page, 'Posting Penerimaan')
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: `Penerimaan ${goodsReceiptNumber} berhasil diposting` }),
+    ).toBeVisible({ timeout: 15_000 })
+    expect(errors).toEqual([])
+  })
+
+  test('Combobox AJAX Faktur Pemasok dan Nota Debit mengisi metadata otomatis', async ({ page }) => {
+    expect(purchaseOrderNumber).toBeTruthy()
+    expect(goodsReceiptNumber).toBeTruthy()
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    // --- Form Catat Faktur Pemasok -----------------------------------------
+    await page.goto('/purchasing/bills')
+    await expect(page.getByRole('heading', { name: 'Faktur Pemasok' })).toBeVisible()
+    await page.getByRole('button', { name: 'Catat Faktur', exact: true }).first().click()
+    const billDialog = page.getByRole('dialog').filter({ hasText: 'Catat Faktur Pemasok' }).last()
+    await expect(billDialog).toBeVisible()
+
+    const billCombo = billDialog.getByRole('combobox', {
+      name: 'Cari pesanan pembelian yang dapat ditagih',
+    })
+    await billCombo.click()
+    await billCombo.fill(purchaseOrderNumber)
+    const billOption = page
+      .getByRole('option')
+      .filter({ hasText: purchaseOrderNumber })
+      .first()
+    await expect(billOption).toBeVisible({ timeout: 15_000 })
+    await billOption.click()
+
+    await expect(
+      billDialog.getByRole('combobox', { name: 'Cari pesanan pembelian yang dapat ditagih' }),
+    ).toContainText(purchaseOrderNumber)
+    await expect(billDialog.getByText('Syarat Pembayaran', { exact: true })).toBeVisible()
+    await expect(billDialog.getByText('PT Medika Distribusi Nusantara').first()).toBeVisible()
+    await expect(billDialog.getByText('Jumlah Item', { exact: true })).toBeVisible()
+    await expect(billDialog.getByText('GRN Terposting', { exact: true })).toBeVisible()
+    // Nilai tagihan ditarik dari barang diterima: 4 box × Rp 1.200.000.
+    await expect(billDialog.getByLabel('Subtotal faktur')).toHaveValue('4800000')
+
+    await billDialog.getByLabel('Nomor faktur asli pemasok').fill(invoiceNumber)
+    await billDialog.getByRole('button', { name: 'Simpan & Jalankan Three-Way Matching' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Faktur pemasok berhasil dicatat' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(billDialog).toHaveCount(0)
+
+    // --- Form Buat Nota Debit & Retur --------------------------------------
+    await page.goto('/purchasing/returns')
+    await expect(page.getByRole('heading', { name: 'Nota Debit & Retur Pembelian' })).toBeVisible()
+    await page.getByRole('button', { name: 'Buat Nota Debit', exact: true }).first().click()
+    const noteDialog = page.getByRole('dialog').filter({ hasText: 'Buat Nota Debit / Retur Pembelian' }).last()
+    await expect(noteDialog).toBeVisible()
+
+    const receiptCombo = noteDialog.getByRole('combobox', {
+      name: 'Cari penerimaan barang yang dapat diretur',
+    })
+    await receiptCombo.click()
+    await receiptCombo.fill(goodsReceiptNumber)
+    const receiptOption = page
+      .getByRole('option')
+      .filter({ hasText: goodsReceiptNumber })
+      .first()
+    await expect(receiptOption).toBeVisible({ timeout: 15_000 })
+    await receiptOption.click()
+
+    await expect(
+      noteDialog.getByRole('combobox', { name: 'Cari penerimaan barang yang dapat diretur' }),
+    ).toContainText(goodsReceiptNumber)
+    await expect(noteDialog.getByText('Status Penerimaan', { exact: true })).toBeVisible()
+    await expect(noteDialog.getByText('PT Medika Distribusi Nusantara').first()).toBeVisible()
+    // Baris batch retur tersedia dengan sisa stok 4 box baik.
+    const returnQuantity = noteDialog.getByRole('spinbutton', { name: /Kuantitas retur Eudora/ })
+    await expect(returnQuantity).toHaveValue('4')
+    await noteDialog.getByRole('checkbox', { name: /Pilih item Eudora/ }).check()
+    await noteDialog.getByLabel('Catatan retur').fill('Satu box rusak dari POD dikembalikan ke pemasok.')
+    await noteDialog.getByRole('button', { name: 'Simpan Draf Nota Debit' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Nota debit berhasil disimpan sebagai draf' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(noteDialog).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+})

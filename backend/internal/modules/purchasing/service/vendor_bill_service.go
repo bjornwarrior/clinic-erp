@@ -25,8 +25,8 @@ func (s *Service) GetVendorBill(ctx context.Context, id string) (*domain.VendorB
 	return s.repo.GetVendorBill(ctx, s.repo.DB(), id)
 }
 
-func (s *Service) BillingOptions(ctx context.Context, outletScope *int) ([]domain.BillingOrderOption, error) {
-	orders, err := s.repo.ListBillingOrders(ctx, outletScope)
+func (s *Service) BillingOptions(ctx context.Context, outletScope *int, search string, limit int) ([]domain.BillingOrderOption, error) {
+	orders, err := s.repo.ListBillingOrders(ctx, outletScope, search, limit)
 	if err != nil {
 		return nil, err
 	}

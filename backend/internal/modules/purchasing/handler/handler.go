@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -374,9 +375,23 @@ func (h *Handler) ClosePurchaseOrder(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "pesanan pembelian ditutup", nil)
 }
 
+func effectiveOptionOutletScope(c echo.Context, headerScope *int) *int {
+	if headerScope != nil {
+		return headerScope
+	}
+	if raw := c.QueryParam("outlet_id"); raw != "" {
+		if val, err := strconv.Atoi(raw); err == nil && val > 0 {
+			return &val
+		}
+	}
+	return nil
+}
+
 func (h *Handler) AvailablePurchaseOrders(c echo.Context) error {
-	_, scope := h.actor(c)
-	res, err := h.service.PurchaseOrderOptions(c.Request().Context(), scope)
+	_, headerScope := h.actor(c)
+	scope := effectiveOptionOutletScope(c, headerScope)
+	limit, _ := strconv.Atoi(c.QueryParam("limit"))
+	res, err := h.service.PurchaseOrderOptions(c.Request().Context(), scope, c.QueryParam("q"), limit)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal memuat PO siap terima")
 	}
@@ -483,8 +498,10 @@ func (h *Handler) GetVendorBill(c echo.Context) error {
 }
 
 func (h *Handler) BillingOptions(c echo.Context) error {
-	_, scope := h.actor(c)
-	res, err := h.service.BillingOptions(c.Request().Context(), scope)
+	_, headerScope := h.actor(c)
+	scope := effectiveOptionOutletScope(c, headerScope)
+	limit, _ := strconv.Atoi(c.QueryParam("limit"))
+	res, err := h.service.BillingOptions(c.Request().Context(), scope, c.QueryParam("q"), limit)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal memuat pesanan siap ditagih")
 	}

@@ -81,13 +81,30 @@ ON CONFLICT (vendor_code) DO UPDATE SET
 -- -----------------------------------------------------------------------------
 -- 4. MASTER KURIR (3PL + ARMADA INTERNAL)
 -- -----------------------------------------------------------------------------
-INSERT INTO master.couriers (code, name, courier_type, contact_person_name, phone_number, email_address, is_active) VALUES
-    ('CR-JNE',      'JNE Express',              '3PL_EXPRESS',     'Layanan Pengiriman JNE',  '021-5550999', 'cs@jne.co.id',           true),
-    ('CR-JNT',      'J&T Cargo',                '3PL_EXPRESS',     'Layanan Pengiriman J&T',  '021-5550888', 'cs@jntcargo.co.id',      true),
-    ('CR-INTERNAL', 'Armada Internal Klinik',   'INTERNAL_DRIVER', 'Tim Logistik Internal',   '021-5550777', 'logistik@gloryclinic.id', true)
+INSERT INTO master.couriers
+    (code, name, courier_type, driver_name, driver_phone, vehicle_plate_number, vehicle_type, outlet_id, contact_person_name, phone_number, email_address, is_active)
+VALUES
+    ('CR-JNE',      'JNE Express',              'EXTERNAL', NULL, NULL, NULL, NULL, NULL,
+     'Layanan Pengiriman JNE',  '021-5550999', 'cs@jne.co.id',           true),
+    ('CR-JNT',      'J&T Cargo',                'EXTERNAL', NULL, NULL, NULL, NULL, NULL,
+     'Layanan Pengiriman J&T',  '021-5550888', 'cs@jntcargo.co.id',      true),
+    ('CR-INTERNAL', 'Armada Internal Klinik',   'INTERNAL', 'Sutrisno', '0812-1000-8801', 'B 9021 KCD', 'Motor Box',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'),
+     'Tim Logistik Internal',   '021-5550777', 'logistik@gloryclinic.id', true),
+    ('CR-INT-JKT',  'Armada Internal Jabodetabek', 'INTERNAL', 'Budi Santoso', '0812-1000-8802', 'B 9124 KLA', 'Box Truck',
+     (SELECT id FROM master.outlets WHERE code = 'OUT-JKT-01'),
+     'Tim Logistik Jabodetabek', '021-5550771', 'logistik.jkt@gloryclinic.id', true),
+    ('CR-INT-BTM',  'Armada Internal Batam',    'INTERNAL', 'Rahmat Hidayat', '0812-1000-8803', 'BP 8410 ZD', 'Pickup',
+     NULL,
+     'Tim Logistik Batam',      '0778-555772', 'logistik.btm@gloryclinic.id', true)
 ON CONFLICT (code) DO UPDATE SET
     name = EXCLUDED.name,
     courier_type = EXCLUDED.courier_type,
+    driver_name = EXCLUDED.driver_name,
+    driver_phone = EXCLUDED.driver_phone,
+    vehicle_plate_number = EXCLUDED.vehicle_plate_number,
+    vehicle_type = EXCLUDED.vehicle_type,
+    outlet_id = EXCLUDED.outlet_id,
     contact_person_name = EXCLUDED.contact_person_name,
     phone_number = EXCLUDED.phone_number,
     email_address = EXCLUDED.email_address,

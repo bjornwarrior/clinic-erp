@@ -13,6 +13,8 @@ function cleanParams(params: ListCourierFilter): Record<string, string | number 
   if (params.sort_by) clean.sort_by = params.sort_by
   if (params.sort_order) clean.sort_order = params.sort_order
   if (params.is_active === true || params.is_active === false) clean.is_active = params.is_active
+  if (params.courier_type?.trim()) clean.courier_type = params.courier_type.trim()
+  if (params.outlet_id !== undefined && params.outlet_id !== '') clean.outlet_id = params.outlet_id
   return clean
 }
 

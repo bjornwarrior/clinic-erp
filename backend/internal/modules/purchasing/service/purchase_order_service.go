@@ -439,6 +439,6 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, id, actorID string) 
 	return tx.Commit(ctx)
 }
 
-func (s *Service) PurchaseOrderOptions(ctx context.Context, outletScope *int) ([]domain.PurchaseOrderRow, error) {
-	return s.repo.PurchaseOrderOptions(ctx, outletScope)
+func (s *Service) PurchaseOrderOptions(ctx context.Context, outletScope *int, search string, limit int) ([]domain.PurchaseOrderRow, error) {
+	return s.repo.PurchaseOrderOptions(ctx, outletScope, search, limit)
 }

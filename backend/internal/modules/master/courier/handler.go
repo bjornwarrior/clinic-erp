@@ -66,6 +66,9 @@ func (h *Handler) Create(c echo.Context) error {
 		if errors.Is(err, ErrDuplicate) {
 			return response.JSON(c, http.StatusConflict, err.Error(), nil)
 		}
+		if errors.Is(err, ErrInvalidInput) {
+			return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+		}
 		return response.JSON(c, http.StatusInternalServerError, "gagal membuat data courier", nil)
 	}
 
@@ -134,6 +137,9 @@ func (h *Handler) Update(c echo.Context) error {
 		}
 		if errors.Is(err, ErrDuplicate) {
 			return response.JSON(c, http.StatusConflict, err.Error(), nil)
+		}
+		if errors.Is(err, ErrInvalidInput) {
+			return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
 		}
 		return response.JSON(c, http.StatusInternalServerError, "gagal memperbarui courier", nil)
 	}

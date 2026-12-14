@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/delivery/domain"
+	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
 var (
@@ -56,24 +57,28 @@ JOIN master.companies c ON c.id = s.company_id
 JOIN master.couriers cr ON cr.id = s.courier_id
 LEFT JOIN master.outlets so ON so.id = s.source_outlet_id
 LEFT JOIN master.outlets to2 ON to2.id = s.target_outlet_id
+LEFT JOIN master.vendors v ON v.id = s.vendor_id
 LEFT JOIN iam.users cu ON cu.id = s.created_by_user_id
 LEFT JOIN inventory.stock_transfers st ON s.reference_type = 'STOCK_TRANSFER' AND st.id = s.reference_id
 LEFT JOIN purchasing.purchase_orders po ON s.reference_type = 'PURCHASE_ORDER' AND po.id = s.reference_id
-LEFT JOIN purchasing.goods_receipts gr ON s.reference_type = 'GOODS_RECEIPT' AND gr.id = s.reference_id`
+LEFT JOIN purchasing.goods_receipts gr ON s.reference_type = 'GOODS_RECEIPT' AND gr.id = s.reference_id
+LEFT JOIN purchasing.debit_notes dn ON s.reference_type = 'DEBIT_NOTE' AND dn.id = s.reference_id`
 
 const shipmentReferenceExpr = `CASE s.reference_type
 	WHEN 'STOCK_TRANSFER' THEN COALESCE(st.transfer_number, s.reference_id::text)
 	WHEN 'PURCHASE_ORDER' THEN COALESCE(po.purchase_order_number, s.reference_id::text)
 	WHEN 'GOODS_RECEIPT' THEN COALESCE(gr.goods_receipt_number, s.reference_id::text)
+	WHEN 'DEBIT_NOTE' THEN COALESCE(dn.debit_note_number, s.reference_id::text)
 	ELSE s.reference_id::text END`
 
 const shipmentFreightExpr = `COALESCE((SELECT SUM(fc.amount * fc.exchange_rate)
 	FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id AND fc.payment_bearer = 'BUYER'), 0)::text`
 
 const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number, s.company_id, c.name,
-	s.reference_type, s.reference_id::text, ` + shipmentReferenceExpr + `,
-	s.courier_id, cr.name, s.driver_name, s.vehicle_plate_number,
+	s.reference_type, s.reference_id::text, ` + shipmentReferenceExpr + `, s.shipment_scope,
+	s.courier_id, cr.name, cr.courier_type, s.driver_name, s.driver_phone, s.vehicle_plate_number, s.vehicle_type,
 	s.source_outlet_id, so.name, s.target_outlet_id, to2.name,
+	s.vendor_id, v.name, s.external_party_name, s.external_party_address, s.external_party_phone,
 	s.origin_address, s.origin_city, s.destination_address, s.destination_city,
 	s.status, s.shipped_at, s.estimated_arrival_at, s.delivered_at,
 	s.total_weight_gram::text, s.total_volume_cubic_centimeter::text, s.total_packages,
@@ -85,9 +90,12 @@ const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number,
 var shipmentSortColumns = map[string]string{
 	"shipment_number":     "s.shipment_number",
 	"reference_number":    shipmentReferenceExpr,
+	"shipment_scope":      "s.shipment_scope",
 	"courier_name":        "cr.name",
 	"origin_city":         "s.origin_city",
 	"destination_city":    "s.destination_city",
+	"vendor_name":         "v.name",
+	"external_party_name": "s.external_party_name",
 	"total_shipping_cost": shipmentFreightExpr,
 	"status":              "s.status",
 	"shipped_at":          "s.shipped_at",
@@ -123,6 +131,9 @@ func shipmentConditions(f domain.ShipmentFilter, outletScope *int) (string, []an
 	if v := strings.ToUpper(strings.TrimSpace(f.ReferenceType)); v != "" {
 		add("s.reference_type = %s", v)
 	}
+	if v := strings.ToUpper(strings.TrimSpace(f.ShipmentScope)); v != "" {
+		add("s.shipment_scope = %s", v)
+	}
 	if f.CourierID != nil {
 		add("s.courier_id = %s", *f.CourierID)
 	}
@@ -141,8 +152,10 @@ func shipmentConditions(f domain.ShipmentFilter, outletScope *int) (string, []an
 			`(s.shipment_number ILIKE '%%' || %s || '%%' OR COALESCE(s.tracking_number,'') ILIKE '%%' || %s || '%%'
 			  OR COALESCE(s.vehicle_plate_number,'') ILIKE '%%' || %s || '%%'
 			  OR COALESCE(s.driver_name,'') ILIKE '%%' || %s || '%%'
+			  OR COALESCE(s.external_party_name,'') ILIKE '%%' || %s || '%%'
+			  OR COALESCE(v.name,'') ILIKE '%%' || %s || '%%'
 			  OR `+shipmentReferenceExpr+` ILIKE '%%' || %s || '%%')`,
-			p, p, p, p, p))
+			p, p, p, p, p, p, p))
 		args = append(args, v)
 		idx++
 	}
@@ -165,9 +178,10 @@ func scanShipment(row pgx.Row) (*domain.ShipmentRow, error) {
 	var s domain.ShipmentRow
 	var weight, volume, freight string
 	if err := row.Scan(&s.ID, &s.ShipmentNumber, &s.TrackingNumber, &s.CompanyID, &s.CompanyName,
-		&s.ReferenceType, &s.ReferenceID, &s.ReferenceNumber,
-		&s.CourierID, &s.CourierName, &s.DriverName, &s.VehiclePlateNumber,
+		&s.ReferenceType, &s.ReferenceID, &s.ReferenceNumber, &s.ShipmentScope,
+		&s.CourierID, &s.CourierName, &s.CourierType, &s.DriverName, &s.DriverPhone, &s.VehiclePlateNumber, &s.VehicleType,
 		&s.SourceOutletID, &s.SourceOutletName, &s.TargetOutletID, &s.TargetOutletName,
+		&s.VendorID, &s.VendorName, &s.ExternalPartyName, &s.ExternalPartyAddress, &s.ExternalPartyPhone,
 		&s.OriginAddress, &s.OriginCity, &s.DestinationAddress, &s.DestinationCity,
 		&s.Status, &s.ShippedAt, &s.EstimatedArrivalAt, &s.DeliveredAt,
 		&weight, &volume, &s.TotalPackages, &s.Notes, &s.CreatedByUserID, &s.CreatedByName,
@@ -372,16 +386,20 @@ func (r *Repository) CreateShipment(ctx context.Context, exec DBTX, input domain
 	totalWeight, totalVolume decimal.Decimal) (string, error) {
 	var id string
 	if err := exec.QueryRow(ctx, `INSERT INTO delivery.shipments
-		(shipment_number, tracking_number, company_id, reference_type, reference_id, courier_id,
-		 driver_name, vehicle_plate_number, source_outlet_id, target_outlet_id,
+		(shipment_number, tracking_number, company_id, reference_type, reference_id, shipment_scope, courier_id,
+		 driver_name, driver_phone, vehicle_plate_number, vehicle_type,
+		 source_outlet_id, target_outlet_id, vendor_id,
+		 external_party_name, external_party_address, external_party_phone,
 		 origin_address, origin_city, destination_address, destination_city,
 		 status, estimated_arrival_at, total_weight_gram, total_volume_cubic_centimeter,
 		 total_packages, notes, created_by_user_id)
-		VALUES ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-		 'DRAFT', NULLIF($15, '')::timestamptz, $16, $17, $18, $19, $20::uuid)
+		VALUES ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+			$18, $19, $20, $21, 'DRAFT', NULLIF($22, '')::timestamptz, $23, $24, $25, $26, $27::uuid)
 		RETURNING id::text`,
 		number, input.TrackingNumber, input.CompanyID, input.ReferenceType, input.ReferenceID,
-		input.CourierID, input.DriverName, input.VehiclePlateNumber, input.SourceOutletID, input.TargetOutletID,
+		input.ShipmentScope, input.CourierID, input.DriverName, input.DriverPhone, input.VehiclePlateNumber, input.VehicleType,
+		input.SourceOutletID, input.TargetOutletID, input.VendorID,
+		input.ExternalPartyName, input.ExternalPartyAddress, input.ExternalPartyPhone,
 		input.OriginAddress, input.OriginCity, input.DestinationAddress, input.DestinationCity,
 		stringPtrValue(input.EstimatedArrivalAt), totalWeight, totalVolume, input.TotalPackages,
 		input.Notes, actorID).Scan(&id); err != nil {
@@ -667,7 +685,7 @@ func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
 	}
 	rows.Close()
 
-	rows, err = r.db.Query(ctx, `SELECT id, COALESCE(code,''), name FROM master.couriers ORDER BY name`)
+	rows, err = r.db.Query(ctx, `SELECT id, vendor_code, name FROM master.vendors WHERE is_active = true ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -677,36 +695,397 @@ func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
 			rows.Close()
 			return nil, err
 		}
-		out.Couriers = append(out.Couriers, it)
+		out.Vendors = append(out.Vendors, it)
 	}
 	rows.Close()
 
-	rows, err = r.db.Query(ctx, `
-		SELECT st.id::text, st.transfer_number, 'STOCK_TRANSFER', st.status, st.source_outlet_id, o.name
-		FROM inventory.stock_transfers st JOIN master.outlets o ON o.id = st.source_outlet_id
-		WHERE st.status IN ('APPROVED','IN_TRANSIT')
-		UNION ALL
-		SELECT po.id::text, po.purchase_order_number, 'PURCHASE_ORDER', po.status, po.destination_outlet_id, o.name
-		FROM purchasing.purchase_orders po JOIN master.outlets o ON o.id = po.destination_outlet_id
-		WHERE po.status IN ('APPROVED','PARTIALLY_RECEIVED')
-		UNION ALL
-		SELECT gr.id::text, gr.goods_receipt_number, 'GOODS_RECEIPT', gr.status, gr.destination_outlet_id, o.name
-		FROM purchasing.goods_receipts gr JOIN master.outlets o ON o.id = gr.destination_outlet_id
-		WHERE gr.status IN ('RECEIVED','INSPECTED')
-		ORDER BY 2 DESC LIMIT 200`)
+	rows, err = r.db.Query(ctx, `SELECT id, COALESCE(code,''), name, courier_type,
+		driver_name, driver_phone, vehicle_plate_number, vehicle_type, outlet_id
+		FROM master.couriers WHERE is_active = true ORDER BY courier_type, name`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var it domain.ReferenceOption
-		if err := rows.Scan(&it.ID, &it.Number, &it.ReferenceType, &it.Status, &it.OutletID, &it.OutletName); err != nil {
+		var it domain.CourierOption
+		if err := rows.Scan(&it.ID, &it.Code, &it.Name, &it.CourierType,
+			&it.DriverName, &it.DriverPhone, &it.VehiclePlateNumber, &it.VehicleType, &it.OutletID); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		out.References = append(out.References, it)
+		out.Couriers = append(out.Couriers, it)
 	}
 	rows.Close()
-	return out, rows.Err()
+
+	refs, err := r.SearchReferences(ctx, domain.ReferenceSearchFilter{Scope: "ALL", Limit: 50})
+	if err != nil {
+		return nil, err
+	}
+	out.References = refs
+	return out, nil
+}
+
+// CourierFleet loads the internal fleet attributes for one active courier so the
+// shipment service can auto-fill driver, phone, plate and vehicle type.
+func (r *Repository) CourierFleet(ctx context.Context, exec DBTX, courierID int) (*domain.CourierFleet, error) {
+	var f domain.CourierFleet
+	err := exec.QueryRow(ctx, `SELECT id, name, courier_type, driver_name, driver_phone,
+		vehicle_plate_number, vehicle_type, outlet_id
+		FROM master.couriers WHERE id = $1 AND is_active = true`, courierID).
+		Scan(&f.ID, &f.Name, &f.CourierType, &f.DriverName, &f.DriverPhone,
+			&f.VehiclePlateNumber, &f.VehicleType, &f.OutletID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: kurir tidak ditemukan atau sudah nonaktif", ErrInvalidInput)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+func referenceTypeLabel(refType string) string {
+	switch refType {
+	case "STOCK_TRANSFER":
+		return "Transfer Stok"
+	case "PURCHASE_ORDER":
+		return "Pesanan Pembelian"
+	case "GOODS_RECEIPT":
+		return "Penerimaan Barang"
+	case "DEBIT_NOTE":
+		return "Nota Debit / Retur"
+	default:
+		return "Input Manual"
+	}
+}
+
+func referenceStatusLabel(status string) string {
+	switch status {
+	case "APPROVED":
+		return "Disetujui"
+	case "PARTIALLY_RECEIVED":
+		return "Diterima Sebagian"
+	case "RECEIVED":
+		return "Diterima"
+	case "INSPECTED":
+		return "Diperiksa"
+	case "ISSUED_TO_VENDOR":
+		return "Diterbitkan ke Pemasok"
+	case "ACCEPTED_BY_VENDOR":
+		return "Disetujui Pemasok"
+	case "IN_TRANSIT":
+		return "Dalam Perjalanan"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
+}
+
+// SearchReferences powers the AJAX reference picker across all shippable documents
+// (or scoped to one explicit shipment scope) with ILIKE wildcard escaping.
+func (r *Repository) SearchReferences(ctx context.Context, filter domain.ReferenceSearchFilter) ([]domain.ReferenceOption, error) {
+	scope := strings.ToUpper(strings.TrimSpace(filter.Scope))
+	if scope == "" {
+		scope = "ALL"
+	}
+	search := queryutil.EscapeLikePattern(strings.TrimSpace(filter.Search))
+	limit := filter.Limit
+	if limit <= 0 || limit > 50 {
+		limit = 15
+	}
+	pattern := "%"
+	if search != "" {
+		pattern = "%" + search + "%"
+	}
+
+	const unifiedRefs = `
+		SELECT d.id::text, d.number, d.reference_type, d.inferred_scope, d.status,
+			d.outlet_id, d.outlet_name,
+			d.source_outlet_id, d.source_outlet_name,
+			d.target_outlet_id, d.target_outlet_name,
+			d.vendor_id, d.vendor_name, d.partner_name, d.partner_address, d.partner_phone,
+			d.document_date, d.item_count, d.total_amount
+		FROM (
+			SELECT st.id, st.transfer_number AS number, 'STOCK_TRANSFER'::varchar AS reference_type,
+				'INTERNAL_TRANSFER'::varchar AS inferred_scope, st.status,
+				st.source_outlet_id AS outlet_id, so.name AS outlet_name,
+				st.source_outlet_id, so.name AS source_outlet_name,
+				st.target_outlet_id, to2.name AS target_outlet_name,
+				NULL::int AS vendor_id, NULL::varchar AS vendor_name,
+				NULL::varchar AS partner_name, NULL::text AS partner_address, NULL::varchar AS partner_phone,
+				st.requested_at::text AS document_date,
+				(SELECT COUNT(*)::int FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = st.id) AS item_count,
+				(SELECT NULLIF(SUM(sti.quantity_requested * COALESCE(sti.unit_cost, 0)), 0)::float8
+					FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = st.id) AS total_amount,
+				st.requested_at AS sort_at
+			FROM inventory.stock_transfers st
+			JOIN master.outlets so ON so.id = st.source_outlet_id
+			JOIN master.outlets to2 ON to2.id = st.target_outlet_id
+			WHERE st.status = 'APPROVED'
+			UNION ALL
+			SELECT po.id, po.purchase_order_number, 'PURCHASE_ORDER'::varchar,
+				'EXTERNAL_INBOUND'::varchar, po.status,
+				po.destination_outlet_id, o.name,
+				NULL::int, NULL::varchar,
+				po.destination_outlet_id, o.name,
+				po.vendor_id, v.name, v.name, v.address, v.phone,
+				po.created_at::text,
+				(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+				po.total_amount::float8,
+				po.created_at
+			FROM purchasing.purchase_orders po
+			JOIN master.outlets o ON o.id = po.destination_outlet_id
+			LEFT JOIN master.vendors v ON v.id = po.vendor_id
+			WHERE po.status IN ('APPROVED', 'PARTIALLY_RECEIVED')
+			UNION ALL
+			SELECT gr.id, gr.goods_receipt_number, 'GOODS_RECEIPT'::varchar,
+				'EXTERNAL_INBOUND'::varchar, gr.status,
+				gr.destination_outlet_id, o.name,
+				NULL::int, NULL::varchar,
+				gr.destination_outlet_id, o.name,
+				po.vendor_id, v.name, v.name, v.address, v.phone,
+				gr.received_at::text,
+				(SELECT COUNT(*)::int FROM purchasing.goods_receipt_items gri WHERE gri.goods_receipt_id = gr.id),
+				(SELECT COALESCE(SUM(gri.quantity_accepted * COALESCE(poi.unit_price, 0)), 0)::float8
+					FROM purchasing.goods_receipt_items gri
+					LEFT JOIN purchasing.purchase_order_items poi ON poi.id = gri.purchase_order_item_id
+					WHERE gri.goods_receipt_id = gr.id),
+				gr.received_at
+			FROM purchasing.goods_receipts gr
+			JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
+			JOIN master.outlets o ON o.id = gr.destination_outlet_id
+			LEFT JOIN master.vendors v ON v.id = po.vendor_id
+			WHERE gr.status IN ('RECEIVED', 'INSPECTED')
+			UNION ALL
+			SELECT dn.id, dn.debit_note_number, 'DEBIT_NOTE'::varchar,
+				'EXTERNAL_OUTBOUND'::varchar, dn.status,
+				dn.outlet_id, o.name,
+				dn.outlet_id, o.name,
+				NULL::int, NULL::varchar,
+				dn.vendor_id, v.name, v.name, v.address, v.phone,
+				dn.created_at::text,
+				(SELECT COUNT(*)::int FROM purchasing.debit_note_items dni WHERE dni.debit_note_id = dn.id),
+				dn.total_amount::float8,
+				dn.created_at
+			FROM purchasing.debit_notes dn
+			JOIN master.outlets o ON o.id = dn.outlet_id
+			LEFT JOIN master.vendors v ON v.id = dn.vendor_id
+			WHERE dn.status IN ('ISSUED_TO_VENDOR', 'ACCEPTED_BY_VENDOR')
+		) d
+		WHERE ($1::text = 'ALL' OR d.inferred_scope = $1::text)
+		  AND (d.number ILIKE $2 ESCAPE '\'
+		       OR COALESCE(d.vendor_name, '') ILIKE $2 ESCAPE '\'
+		       OR COALESCE(d.source_outlet_name, '') ILIKE $2 ESCAPE '\'
+		       OR COALESCE(d.target_outlet_name, '') ILIKE $2 ESCAPE '\'
+		       OR COALESCE(d.outlet_name, '') ILIKE $2 ESCAPE '\')
+		ORDER BY d.sort_at DESC
+		LIMIT $3
+	`
+
+	switch scope {
+	case "ALL", "INTERNAL_TRANSFER", "EXTERNAL_INBOUND", "EXTERNAL_OUTBOUND":
+	default:
+		return nil, fmt.Errorf("%w: cakupan referensi pengiriman tidak dikenal", ErrInvalidInput)
+	}
+
+	rows, err := r.db.Query(ctx, unifiedRefs, scope, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]domain.ReferenceOption, 0)
+	for rows.Next() {
+		var it domain.ReferenceOption
+		if err := rows.Scan(&it.ID, &it.Number, &it.ReferenceType, &it.InferredShipmentScope, &it.Status,
+			&it.OutletID, &it.OutletName,
+			&it.SourceOutletID, &it.SourceOutletName, &it.TargetOutletID, &it.TargetOutletName,
+			&it.VendorID, &it.VendorName, &it.PartnerName, &it.PartnerAddress, &it.PartnerPhone,
+			&it.DocumentDate, &it.ItemCount, &it.TotalAmount); err != nil {
+			return nil, err
+		}
+		it.ReferenceID = it.ID
+		it.DocumentNumber = it.Number
+		it.ReferenceTypeLabel = referenceTypeLabel(it.ReferenceType)
+		it.StatusLabel = referenceStatusLabel(it.Status)
+		it.DestinationOutletID = it.TargetOutletID
+		it.DestinationOutletName = it.TargetOutletName
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+// GetReferenceDetail returns the header + item lines of a shipping reference so
+// the form can show product identity, batch, shelf life, remaining quantity and
+// unit value without extra round-trips.
+func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, referenceID string) (*domain.ReferenceDetail, error) {
+	refType := strings.ToUpper(strings.TrimSpace(referenceType))
+	detail := &domain.ReferenceDetail{ReferenceType: refType, ReferenceID: referenceID}
+	var itemQuery string
+	switch refType {
+	case "PURCHASE_ORDER":
+		detail.Scope = "EXTERNAL_INBOUND"
+		var vendorID *int
+		var vendorName, vendorAddress, vendorPhone *string
+		var outletID int
+		var outletName string
+		err := r.db.QueryRow(ctx, `SELECT po.purchase_order_number, po.status,
+			po.vendor_id, v.name, v.address, v.phone, po.destination_outlet_id, o.name
+			FROM purchasing.purchase_orders po
+			JOIN master.outlets o ON o.id = po.destination_outlet_id
+			LEFT JOIN master.vendors v ON v.id = po.vendor_id
+			WHERE po.id = $1::uuid`, referenceID).
+			Scan(&detail.Number, &detail.Status, &vendorID, &vendorName, &vendorAddress, &vendorPhone, &outletID, &outletName)
+		if err != nil {
+			return nil, mapReferenceError(err)
+		}
+		detail.VendorID, detail.VendorName = vendorID, vendorName
+		detail.PartnerName, detail.PartnerAddress, detail.PartnerPhone = vendorName, vendorAddress, vendorPhone
+		detail.TargetOutletID, detail.TargetOutletName = &outletID, &outletName
+		itemQuery = `SELECT poi.id::text, poi.item_type, poi.product_id, poi.ingredient_id,
+			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
+			poi.unit_id, COALESCE(u.code, ''),
+			NULL::text, NULL::varchar, NULL::text,
+			poi.quantity_ordered::float8, poi.quantity_received::float8,
+			GREATEST(poi.quantity_ordered - poi.quantity_received, 0)::float8,
+			poi.unit_price::float8,
+			COALESCE(p.weight_gram, i.weight_gram, 0)::float8,
+			COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::float8
+			FROM purchasing.purchase_order_items poi
+			LEFT JOIN master.products p ON p.id = poi.product_id
+			LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
+			LEFT JOIN master.units u ON u.id = poi.unit_id
+			WHERE poi.purchase_order_id = $1::uuid
+			ORDER BY poi.created_at ASC, poi.id ASC`
+	case "GOODS_RECEIPT":
+		detail.Scope = "EXTERNAL_INBOUND"
+		var vendorID *int
+		var vendorName, vendorAddress, vendorPhone *string
+		var outletID int
+		var outletName string
+		err := r.db.QueryRow(ctx, `SELECT gr.goods_receipt_number, gr.status,
+			po.vendor_id, v.name, v.address, v.phone, gr.destination_outlet_id, o.name
+			FROM purchasing.goods_receipts gr
+			JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
+			JOIN master.outlets o ON o.id = gr.destination_outlet_id
+			LEFT JOIN master.vendors v ON v.id = po.vendor_id
+			WHERE gr.id = $1::uuid`, referenceID).
+			Scan(&detail.Number, &detail.Status, &vendorID, &vendorName, &vendorAddress, &vendorPhone, &outletID, &outletName)
+		if err != nil {
+			return nil, mapReferenceError(err)
+		}
+		detail.VendorID, detail.VendorName = vendorID, vendorName
+		detail.PartnerName, detail.PartnerAddress, detail.PartnerPhone = vendorName, vendorAddress, vendorPhone
+		detail.TargetOutletID, detail.TargetOutletName = &outletID, &outletName
+		itemQuery = `SELECT gri.id::text, gri.item_type, gri.product_id, gri.ingredient_id,
+			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
+			gri.unit_id, COALESCE(u.code, ''),
+			gri.batch_id::text, gri.batch_number, gri.expiry_date::text,
+			gri.quantity_received::float8, gri.quantity_accepted::float8,
+			GREATEST(gri.quantity_received - gri.quantity_accepted, 0)::float8,
+			COALESCE(poi.unit_price, 0)::float8,
+			COALESCE(p.weight_gram, i.weight_gram, 0)::float8,
+			COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::float8
+			FROM purchasing.goods_receipt_items gri
+			LEFT JOIN purchasing.purchase_order_items poi ON poi.id = gri.purchase_order_item_id
+			LEFT JOIN master.products p ON p.id = gri.product_id
+			LEFT JOIN master.ingredients i ON i.id = gri.ingredient_id
+			LEFT JOIN master.units u ON u.id = gri.unit_id
+			WHERE gri.goods_receipt_id = $1::uuid
+			ORDER BY gri.created_at ASC, gri.id ASC`
+	case "STOCK_TRANSFER":
+		detail.Scope = "INTERNAL_TRANSFER"
+		var sourceID, targetID int
+		var sourceName, targetName string
+		err := r.db.QueryRow(ctx, `SELECT st.transfer_number, st.status,
+			st.source_outlet_id, so.name, st.target_outlet_id, to2.name
+			FROM inventory.stock_transfers st
+			JOIN master.outlets so ON so.id = st.source_outlet_id
+			JOIN master.outlets to2 ON to2.id = st.target_outlet_id
+			WHERE st.id = $1::uuid`, referenceID).
+			Scan(&detail.Number, &detail.Status, &sourceID, &sourceName, &targetID, &targetName)
+		if err != nil {
+			return nil, mapReferenceError(err)
+		}
+		detail.SourceOutletID, detail.SourceOutletName = &sourceID, &sourceName
+		detail.TargetOutletID, detail.TargetOutletName = &targetID, &targetName
+		itemQuery = `SELECT sti.id::text, sti.item_type, sti.product_id, sti.ingredient_id,
+			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
+			COALESCE(p.unit_id, i.unit_id), COALESCE(u.code, ''),
+			sti.batch_id::text, b.batch_number, b.expiry_date::text,
+			sti.quantity_requested::float8, sti.quantity_sent::float8,
+			GREATEST(sti.quantity_requested - sti.quantity_sent, 0)::float8,
+			COALESCE(sti.unit_cost, 0)::float8,
+			COALESCE(p.weight_gram, i.weight_gram, 0)::float8,
+			COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::float8
+			FROM inventory.stock_transfer_items sti
+			LEFT JOIN master.products p ON p.id = sti.product_id
+			LEFT JOIN master.ingredients i ON i.id = sti.ingredient_id
+			LEFT JOIN inventory.item_batches b ON b.id = sti.batch_id
+			LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
+			WHERE sti.stock_transfer_id = $1::uuid
+			ORDER BY sti.created_at ASC, sti.id ASC`
+	case "DEBIT_NOTE":
+		detail.Scope = "EXTERNAL_OUTBOUND"
+		var vendorID *int
+		var vendorName, vendorAddress, vendorPhone *string
+		var outletID int
+		var outletName string
+		err := r.db.QueryRow(ctx, `SELECT dn.debit_note_number, dn.status,
+			dn.vendor_id, v.name, v.address, v.phone, dn.outlet_id, o.name
+			FROM purchasing.debit_notes dn
+			JOIN master.outlets o ON o.id = dn.outlet_id
+			LEFT JOIN master.vendors v ON v.id = dn.vendor_id
+			WHERE dn.id = $1::uuid`, referenceID).
+			Scan(&detail.Number, &detail.Status, &vendorID, &vendorName, &vendorAddress, &vendorPhone, &outletID, &outletName)
+		if err != nil {
+			return nil, mapReferenceError(err)
+		}
+		detail.VendorID, detail.VendorName = vendorID, vendorName
+		detail.PartnerName, detail.PartnerAddress, detail.PartnerPhone = vendorName, vendorAddress, vendorPhone
+		detail.SourceOutletID, detail.SourceOutletName = &outletID, &outletName
+		itemQuery = `SELECT dni.id::text, dni.item_type, dni.product_id, dni.ingredient_id,
+			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
+			dni.unit_id, COALESCE(u.code, ''),
+			dni.batch_id::text, COALESCE(dni.batch_number, b.batch_number), b.expiry_date::text,
+			dni.quantity_returned::float8, 0::float8, dni.quantity_returned::float8,
+			dni.unit_price::float8,
+			COALESCE(p.weight_gram, i.weight_gram, 0)::float8,
+			COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::float8
+			FROM purchasing.debit_note_items dni
+			LEFT JOIN inventory.item_batches b ON b.id = dni.batch_id
+			LEFT JOIN master.products p ON p.id = dni.product_id
+			LEFT JOIN master.ingredients i ON i.id = dni.ingredient_id
+			LEFT JOIN master.units u ON u.id = dni.unit_id
+			WHERE dni.debit_note_id = $1::uuid
+			ORDER BY dni.created_at ASC, dni.id ASC`
+	default:
+		return nil, fmt.Errorf("%w: jenis referensi pengiriman tidak dikenal", ErrInvalidInput)
+	}
+	rows, err := r.db.Query(ctx, itemQuery, referenceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	detail.Items = make([]domain.ReferenceItem, 0)
+	for rows.Next() {
+		var it domain.ReferenceItem
+		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode,
+			&it.BatchID, &it.BatchNumber, &it.ExpiryDate,
+			&it.QuantityReference, &it.QuantityShipped, &it.RemainingQuantity,
+			&it.UnitValueAmount, &it.WeightGram, &it.VolumeCubicCentimeter); err != nil {
+			return nil, err
+		}
+		detail.Items = append(detail.Items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return detail, nil
+}
+
+func mapReferenceError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: dokumen referensi tidak ditemukan", ErrNotFound)
+	}
+	return err
 }
 
 // --- Landed cost allocation persistence ------------------------------------

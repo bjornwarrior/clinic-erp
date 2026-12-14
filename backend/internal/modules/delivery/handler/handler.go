@@ -111,6 +111,26 @@ func (h *Handler) Options(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "pilihan pengiriman berhasil dimuat", data)
 }
 
+func (h *Handler) SearchReferences(c echo.Context) error {
+	var f domain.ReferenceSearchFilter
+	if err := c.Bind(&f); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "parameter pencarian referensi tidak valid", nil)
+	}
+	items, err := h.service.SearchReferences(c.Request().Context(), f)
+	if err != nil {
+		return h.writeError(c, err, "gagal mencari dokumen referensi")
+	}
+	return response.JSON(c, http.StatusOK, "dokumen referensi berhasil dimuat", items)
+}
+
+func (h *Handler) GetReferenceDetail(c echo.Context) error {
+	detail, err := h.service.GetReferenceDetail(c.Request().Context(), c.Param("reference_type"), c.Param("reference_id"))
+	if err != nil {
+		return h.writeError(c, err, "gagal memuat detail dokumen referensi")
+	}
+	return response.JSON(c, http.StatusOK, "detail dokumen referensi berhasil dimuat", detail)
+}
+
 func (h *Handler) CreateShipment(c echo.Context) error {
 	var input domain.ShipmentInput
 	if err := c.Bind(&input); err != nil {

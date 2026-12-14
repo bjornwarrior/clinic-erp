@@ -19,16 +19,18 @@ export function CourierListPage() {
   const [deleteTarget, setDeleteTarget] = useState<Courier | null>(null)
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [filterIsActive, setFilterIsActive] = useState<'true' | 'false' | ''>('')
+  const [filterCourierType, setFilterCourierType] = useState('')
 
   const filterParams: ListCourierFilter = {
     search,
     page,
     limit: 10,
     is_active: filterIsActive === '' ? '' : filterIsActive === 'true',
+    courier_type: filterCourierType,
   }
 
   const listQuery = useQuery({
-    queryKey: ['master-couriers', search, page, filterIsActive],
+    queryKey: ['master-couriers', search, page, filterIsActive, filterCourierType],
     queryFn: () => courierApi.list(filterParams),
   })
 
@@ -52,8 +54,8 @@ export function CourierListPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Couriers & Logistics</h1>
-          <p className="text-sm text-[var(--text-secondary)]">Kelola data master courier lengkap dengan relasi antar entitas.</p>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Kurir & Logistik</h1>
+          <p className="text-sm text-[var(--text-secondary)]">Kelola armada internal dan ekspedisi eksternal beserta data pengemudi.</p>
         </div>
 
         <PermissionGuard permission="master:courier:create">
@@ -66,7 +68,7 @@ export function CourierListPage() {
             className="inline-flex items-center gap-2 self-start rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--primary-hover)]"
           >
             <Plus className="h-4 w-4" />
-            <span>Tambah Couriers & Logistics</span>
+            <span>Tambah Kurir</span>
           </button>
         </PermissionGuard>
       </div>
@@ -90,14 +92,27 @@ export function CourierListPage() {
               setSearch(e.target.value)
               setPage(1)
             }}
-            placeholder="Cari data courier..."
+            placeholder="Cari kode, nama, pengemudi, atau nomor polisi..."
             className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-2 pl-10 pr-4 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="Filter Is Active"
+            aria-label="Filter Tipe Kurir"
+            value={filterCourierType}
+            onChange={(e) => {
+              setFilterCourierType(e.target.value)
+              setPage(1)
+            }}
+            className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+          >
+            <option value="">Tipe: Semua</option>
+            <option value="INTERNAL">Armada Internal</option>
+            <option value="EXTERNAL">Ekspedisi Eksternal</option>
+          </select>
+          <select
+            aria-label="Filter Status Aktif"
             value={filterIsActive}
             onChange={(e) => {
               setFilterIsActive(e.target.value as 'true' | 'false' | '')
@@ -105,7 +120,7 @@ export function CourierListPage() {
             }}
             className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
           >
-            <option value="">Is Active: Semua</option>
+            <option value="">Status: Semua</option>
             <option value="true">Aktif</option>
             <option value="false">Nonaktif</option>
           </select>
@@ -117,10 +132,11 @@ export function CourierListPage() {
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                <th className="px-5 py-3.5">Code</th>
-                <th className="px-5 py-3.5">Name</th>
-                <th className="px-5 py-3.5">Courier Type</th>
-                <th className="px-5 py-3.5">Is Active</th>
+                <th className="px-5 py-3.5">Kode</th>
+                <th className="px-5 py-3.5">Nama Kurir</th>
+                <th className="px-5 py-3.5">Tipe Kurir</th>
+                <th className="px-5 py-3.5">Armada</th>
+                <th className="px-5 py-3.5">Status</th>
                 <th className="px-5 py-3.5 text-right">Aksi</th>
               </tr>
             </thead>
@@ -144,7 +160,22 @@ export function CourierListPage() {
                     <span className="line-clamp-2 max-w-[28ch] text-sm text-[var(--text-primary)]" title={item.name ? String(item.name) : ''}>{item.name ? String(item.name) : '-'}</span>
                   </td>
                   <td className="px-5 py-4 align-top">
-                    <span className="line-clamp-2 max-w-[28ch] text-sm text-[var(--text-primary)]" title={item.courier_type ? String(item.courier_type) : ''}>{item.courier_type ? String(item.courier_type) : '-'}</span>
+                    {item.courier_type === 'INTERNAL' ? (
+                      <span className="inline-flex rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-400">Armada Internal</span>
+                    ) : (
+                      <span className="inline-flex rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-400">Ekspedisi Eksternal</span>
+                    )}
+                  </td>
+                  <td className="px-5 py-4 align-top">
+                    {item.courier_type === 'INTERNAL' && item.vehicle_plate_number ? (
+                      <div className="text-sm text-[var(--text-primary)]">
+                        <p className="font-semibold">{item.vehicle_plate_number}</p>
+                        <p className="text-xs text-[var(--text-secondary)]">{item.driver_name ?? 'Pengemudi belum diisi'}</p>
+                        {item.vehicle_type && <p className="text-[11px] text-[var(--text-secondary)]">{item.vehicle_type}{item.outlet_name ? ` · ${item.outlet_name}` : ''}</p>}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-[var(--text-secondary)]">-</span>
+                    )}
                   </td>
                   <td className="px-5 py-4 align-top">
                     {item.is_active ? (

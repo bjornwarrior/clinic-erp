@@ -23,6 +23,7 @@ import { inventoryApi } from './api'
 import { itemTypeLabel, transferStatusLabel, transferStatusTone } from './format'
 import { DebouncedItemSelect } from './ItemPicker'
 import { nextSortState, SortableHeader } from './SortableHeader'
+import { TransferShipmentModal } from './TransferShipmentModal'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
 import type {
   InventoryItemType,
@@ -622,6 +623,7 @@ function CreateTransferDialog({
 function TransferDetailDialog({ transferId, onClose }: { transferId: string; onClose: () => void }) {
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<'view' | 'ship' | 'receive'>('view')
+  const [shipOpen, setShipOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const transferQuery = useQuery({
@@ -692,6 +694,19 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={transferStatusTone(transfer.status)}>{transferStatusLabel(transfer.status)}</Badge>
               <LineageLinkButton documentType="STOCK_TRANSFER" documentId={transfer.id} />
+              {transfer.shipment && (
+                <>
+                  <Badge tone="info">SHP {transfer.shipment.shipment_number}</Badge>
+                  <Link
+                    to={`/delivery/shipments?shipment_id=${transfer.shipment.id}`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-card)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--primary)] hover:text-[var(--primary)]"
+                  >
+                    <Truck className="h-4 w-4" />
+                    Lihat Surat Jalan
+                  </Link>
+                  <LineageLinkButton documentType="SHIPMENT" documentId={transfer.shipment.id} />
+                </>
+              )}
               <span className="text-xs text-[var(--text-secondary)]">
                 Diajukan {formatDateTime(transfer.requested_at)} oleh {transfer.requested_by_name || 'Sistem'}
               </span>
@@ -710,6 +725,12 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
                 <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   {transfer.shipment?.courier_name || '—'}
                 </p>
+                {transfer.shipment?.driver_name && (
+                  <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                    {transfer.shipment.driver_name}
+                    {transfer.shipment.vehicle_plate_number ? ` · ${transfer.shipment.vehicle_plate_number}` : ''}
+                  </p>
+                )}
               </div>
               <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Nomor Resi</p>
@@ -808,13 +829,10 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
                 )}
                 {canShip && (
                   <PermissionGuard permission="delivery:shipment:create">
-                    <Link
-                      to={`/delivery/shipments?reference_type=STOCK_TRANSFER&reference_id=${transfer.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:opacity-90"
-                    >
+                    <Button variant="primary" onClick={() => setShipOpen(true)}>
                       <Truck className="h-3.5 w-3.5" />
                       Proses Pengiriman (Surat Jalan)
-                    </Link>
+                    </Button>
                   </PermissionGuard>
                 )}
                 {canReceive && (
@@ -828,6 +846,9 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
               </div>
             )}
           </div>
+        )}
+        {shipOpen && transfer && (
+          <TransferShipmentModal transfer={transfer} onClose={() => setShipOpen(false)} onCreated={refresh} />
         )}
       </div>
     </div>

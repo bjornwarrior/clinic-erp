@@ -3,6 +3,7 @@ import { CheckCircle2, FileWarning, Plus, ReceiptText, RotateCcw, Search, Shield
 import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatRupiah } from '../catalog/format'
 import {
@@ -35,6 +36,23 @@ import type { BillingOrderOption, VendorBillFilter, VendorBillRow, VendorBillSum
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 
 const PAGE_SIZE = 20
+
+function billingOrderToOption(order: BillingOrderOption): DocumentSelectOption<BillingOrderOption> {
+  return {
+    id: order.purchase_order_id,
+    documentNumber: order.purchase_order_number,
+    documentTypeLabel: 'Pesanan Pembelian',
+    documentTypeTone: 'info',
+    statusLabel: order.status_label ?? order.status.replaceAll('_', ' '),
+    statusTone: order.status === 'RECEIVED' ? 'success' : order.status === 'PARTIALLY_RECEIVED' ? 'warning' : 'info',
+    partyOrRoute: [order.vendor_name, order.outlet_name].filter(Boolean).join(' · '),
+    documentDate: order.created_at,
+    itemCount: order.item_count ?? null,
+    totalAmount: order.total_amount,
+    subtitleNote: `${order.goods_receipt_count ?? order.grn_count ?? 0} GRN terposting`,
+    raw: order,
+  }
+}
 
 export function VendorBillsPage() {
   return (
@@ -698,6 +716,7 @@ function BillFormModal({
   onSaved: (message: string) => void
 }) {
   const [orderId, setOrderId] = useState('')
+  const [selectedOption, setSelectedOption] = useState<DocumentSelectOption<BillingOrderOption> | null>(null)
   const [invoiceNumber, setInvoiceNumber] = useState('')
   const [billDate, setBillDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [dueDate, setDueDate] = useState(() => {
@@ -710,25 +729,40 @@ function BillFormModal({
   const [shipping, setShipping] = useState('0')
   const [error, setError] = useState<string | null>(null)
 
-  const ordersQuery = useQuery({
-    queryKey: ['purchasing-billing-options', outletId],
-    queryFn: () => purchasingApi.billingOptions(outletId),
+  const selected: BillingOrderOption | undefined = selectedOption?.raw
+
+  const orderDetailQuery = useQuery({
+    queryKey: ['purchasing-billing-order-detail', orderId],
+    queryFn: () => purchasingApi.getOrder(orderId),
+    enabled: Boolean(orderId),
   })
-  const orders = ordersQuery.data ?? []
-  const selected: BillingOrderOption | undefined = orders.find((order) => order.purchase_order_id === orderId)
+  const orderItems = orderDetailQuery.data?.items ?? []
+
+  const fetchOrders = async (query: string) => {
+    const rows = await purchasingApi.billingOptions(outletId, query, 15)
+    return rows.map(billingOrderToOption)
+  }
 
   const total = useMemo(
     () => (Number(subtotal || 0) + Number(tax || 0) + Number(shipping || 0)).toFixed(4),
     [subtotal, tax, shipping],
   )
 
-  const selectOrder = (id: string) => {
-    setOrderId(id)
-    const order = orders.find((item) => item.purchase_order_id === id)
-    if (!order) return
+  const selectOrder = (option: DocumentSelectOption<BillingOrderOption> | null) => {
+    setSelectedOption(option)
+    const order = option?.raw
+    if (!order) {
+      setOrderId('')
+      return
+    }
+    setOrderId(order.purchase_order_id)
     setSubtotal(String(toNumber(order.received_value)))
     setTax(String(toNumber(order.expected_tax)))
     setShipping('0')
+    const termDays = order.normal_payment_term_days ?? 30
+    const base = billDate ? new Date(`${billDate}T00:00:00`) : new Date()
+    base.setDate(base.getDate() + termDays)
+    setDueDate(base.toISOString().slice(0, 10))
   }
 
   const saveMutation = useMutation({
@@ -784,14 +818,16 @@ function BillFormModal({
 
         <div className="grid gap-3 md:grid-cols-2">
           <Field label="Pesanan Pembelian" required>
-            <SelectInput value={orderId} onChange={(event) => selectOrder(event.target.value)} aria-label="Pilih pesanan pembelian">
-              <option value="">Pilih PO yang dapat ditagih</option>
-              {orders.map((order) => (
-                <option key={order.purchase_order_id} value={order.purchase_order_id}>
-                  {order.purchase_order_number} · {order.vendor_name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedDocumentSelect
+              value={selectedOption}
+              onChange={selectOrder}
+              fetcher={fetchOrders}
+              queryKeyPrefix={['purchasing-billing-options', outletId]}
+              placeholder="Cari nomor PO, pemasok, cabang, atau GRN..."
+              ariaLabel="Cari pesanan pembelian yang dapat ditagih"
+              emptyTitle="Pesanan pembelian tidak ditemukan"
+              emptyDescription="Pastikan PO sudah disetujui dan memiliki penerimaan barang terposting."
+            />
           </Field>
           <Field label="Nomor Faktur Pemasok" required>
             <TextInput
@@ -810,16 +846,58 @@ function BillFormModal({
         </div>
 
         {selected && (
-          <MetaList>
-            <MetaItem label="Pemasok" value={selected.vendor_name} />
-            <MetaItem label="PT Pembayar" value={selected.company_name} />
-            <MetaItem label="Cabang" value={selected.outlet_name} />
-            <MetaItem label="GRN Terposting" value={`${selected.goods_receipt_count} dokumen`} />
-            <MetaItem label="Kuantitas Diterima" value={formatQty(selected.quantity_accepted)} />
-            <MetaItem label="Nilai Barang Diterima" value={formatRupiah(toNumber(selected.received_value))} />
-            <MetaItem label="Estimasi Pajak" value={formatRupiah(toNumber(selected.expected_tax))} />
-            <MetaItem label="Total PO" value={formatRupiah(toNumber(selected.total_amount))} />
-          </MetaList>
+          <>
+            <MetaList>
+              <MetaItem label="Pemasok" value={selected.vendor_name} />
+              <MetaItem label="PT Pembayar" value={selected.company_name} />
+              <MetaItem label="Cabang" value={selected.outlet_name} />
+              <MetaItem label="Syarat Pembayaran" value={selected.payment_terms || `${selected.normal_payment_term_days ?? 30} hari`} />
+              <MetaItem
+                label="Diskon Pembayaran Dini"
+                value={
+                  toNumber(selected.early_payment_discount_percentage) > 0
+                    ? `${toNumber(selected.early_payment_discount_percentage)}% dalam ${selected.discount_payment_term_days ?? 0} hari`
+                    : 'Tidak ada'
+                }
+              />
+              <MetaItem label="Jumlah Item" value={`${selected.item_count ?? orderItems.length} baris`} />
+              <MetaItem label="GRN Terposting" value={`${selected.goods_receipt_count} dokumen`} />
+              <MetaItem label="Kuantitas Diterima" value={formatQty(selected.quantity_accepted)} />
+              <MetaItem label="Nilai Barang Diterima" value={formatRupiah(toNumber(selected.received_value))} />
+              <MetaItem label="Estimasi Pajak" value={formatRupiah(toNumber(selected.expected_tax))} />
+              <MetaItem label="Total PO" value={formatRupiah(toNumber(selected.total_amount))} />
+            </MetaList>
+
+            {orderItems.length > 0 && (
+              <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="px-3 py-2">Item</th>
+                      <th className="px-3 py-2 text-right">Dipesan</th>
+                      <th className="px-3 py-2 text-right">Diterima</th>
+                      <th className="px-3 py-2 text-right">Harga Satuan</th>
+                      <th className="px-3 py-2 text-right">Subtotal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {orderItems.map((item) => (
+                      <tr key={item.id} className="border-t border-[var(--border-card)]">
+                        <td className="px-3 py-2">
+                          <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
+                          <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
+                        </td>
+                        <td className="px-3 py-2 text-right">{formatQty(item.quantity_ordered)} {item.unit_code}</td>
+                        <td className="px-3 py-2 text-right">{formatQty(item.quantity_received)}</td>
+                        <td className="px-3 py-2 text-right">{formatRupiah(toNumber(item.unit_price))}</td>
+                        <td className="px-3 py-2 text-right font-semibold">{formatRupiah(toNumber(item.subtotal_amount))}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
         )}
 
         <div className="grid gap-3 md:grid-cols-3">

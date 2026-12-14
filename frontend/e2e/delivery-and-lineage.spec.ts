@@ -32,6 +32,8 @@ const NOTE_PREFIX = `E2E-DLV-${stamp}`
 
 let token = ''
 let referenceKey = ''
+let referenceNumber = ''
+let referenceId = ''
 
 type AnyRecord = Record<string, any>
 
@@ -124,6 +126,9 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     )
     expect(reference, 'butuh minimal satu pesanan pembelian terbuka').toBeTruthy()
     referenceKey = `${reference.reference_type}:${reference.id}`
+    referenceId = String(reference.id)
+    referenceNumber = String(reference.document_number ?? reference.number ?? '')
+    expect(referenceNumber).toBeTruthy()
   })
 
   test.afterAll(() => {
@@ -142,7 +147,7 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     })
 
     await signIn(page)
-    await page.goto('/logistics/shipments')
+    await page.goto('/delivery/shipments')
 
     await expect(page.getByRole('heading', { name: 'Pengiriman & Surat Jalan' })).toBeVisible()
     for (const label of ['Siap Dikirim', 'Dalam Perjalanan', 'Terkirim Bulan Ini', 'Total Ongkos Kirim']) {
@@ -178,23 +183,42 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     const dialog = page.getByRole('dialog').filter({ hasText: 'Buat Surat Jalan' }).last()
     await expect(dialog).toBeVisible()
 
-    // Pilih dokumen referensi pertama; rincian barang harus terisi otomatis.
-    const referenceSelect = dialog.locator('select').nth(0)
+    // Pilih dokumen PO lewat combobox AJAX satu kolom; cakupan pengiriman
+    // otomatis mengikuti tipe dokumen referensi (masuk dari vendor).
+    const referenceCombo = dialog.getByRole('combobox', { name: 'Cari dokumen referensi pengiriman' })
+    await referenceCombo.click()
+    await expect(
+      page.getByRole('option').filter({ hasText: 'Tanpa Dokumen Referensi (Input Manual)' }),
+    ).toBeVisible()
+    await referenceCombo.fill(referenceNumber)
+    const referenceOption = page.getByRole('option').filter({ hasText: referenceNumber }).first()
+    await expect(referenceOption).toBeVisible({ timeout: 15_000 })
+    await expect(referenceOption).toContainText('Pesanan Pembelian')
+    await referenceOption.click()
     expect(referenceKey).toContain(':')
-    await referenceSelect.selectOption(referenceKey)
-    const referenceValue = await referenceSelect.inputValue()
-    expect(referenceValue).toBe(referenceKey)
+    await expect(dialog.getByRole('combobox', { name: 'Cari dokumen referensi pengiriman' })).toContainText(referenceNumber)
+    await expect(dialog.locator('select').nth(0)).toHaveValue('EXTERNAL_INBOUND')
+    await expect(dialog.locator('select').nth(0)).toBeDisabled()
 
     await expect(dialog.getByText('Rincian Barang', { exact: true })).toBeVisible()
     await expect(dialog.getByText(/^(Produk|Bahan Baku)$/).first()).toBeVisible({ timeout: 15_000 })
     await dialog.locator('table tbody tr').first().waitFor()
 
-    // Kurir wajib dipilih; PT pengirim sudah terisi default.
-    await dialog.locator('select').nth(1).selectOption({ index: 1 })
+    // Kurir internal mengisi pengemudi dan nomor polisi otomatis.
+    const courierSelect = dialog.locator('select').nth(2)
+    const internalCourierValue = await courierSelect
+      .locator('option')
+      .filter({ hasText: 'Armada Internal' })
+      .first()
+      .getAttribute('value')
+    expect(internalCourierValue).toBeTruthy()
+    await courierSelect.selectOption(internalCourierValue as string)
+    await expect(dialog.getByPlaceholder('Terisi dari armada internal')).toHaveValue(/.+/)
+
     await dialog.getByPlaceholder('Opsional').first().fill(NOTE_PREFIX)
 
     const startedAt = Date.now()
-    await dialog.getByRole('button', { name: 'Simpan Surat Jalan' }).click()
+    await dialog.getByRole('button', { name: 'Simpan Draf' }).click()
 
     const successToast = page.getByTestId('purchasing-toast').filter({ hasText: 'Surat jalan berhasil dibuat.' })
     await expect(successToast).toBeVisible()
@@ -275,6 +299,50 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     expect(stored.status).toBe('DELIVERED')
     expect(stored.proof_of_delivery?.received_by_name).toBe('Apoteker E2E')
     expectHumanFriendly(page)
+  })
+
+  test('Tautan Lanjut Buat Penerimaan Barang (GRN) membawa surat jalan dan mengunci ongkos kirim', async ({ page }) => {
+    expect(shipmentNumber).toBeTruthy()
+    expect(referenceId).toBeTruthy()
+    await signIn(page)
+    await page.goto('/delivery/shipments')
+
+    await page.getByLabel('Cari pengiriman').fill(shipmentNumber)
+    const row = page.locator('table tbody tr').filter({ hasText: shipmentNumber })
+    await expect(row).toBeVisible({ timeout: 15_000 })
+    await row.getByRole('button', { name: 'Detail' }).click()
+    const detail = page
+      .getByRole('dialog')
+      .filter({ has: page.getByRole('heading', { name: shipmentNumber }) })
+      .last()
+    await expect(detail).toBeVisible()
+
+    const grnLink = detail.getByRole('link', { name: /Lanjut Buat Penerimaan Barang \(GRN\)/ })
+    await expect(grnLink).toBeVisible()
+    await grnLink.click()
+
+    await expect(page).toHaveURL(
+      new RegExp(`/purchasing/receipts\\?purchase_order_id=${referenceId}&shipment_id=${shipmentId}`),
+    )
+    const receiptDialog = page.getByRole('dialog').filter({ hasText: 'Buat Penerimaan Barang' }).last()
+    await expect(receiptDialog).toBeVisible({ timeout: 15_000 })
+
+    const poCombo = receiptDialog.getByRole('combobox', { name: 'Cari pesanan pembelian' })
+    await expect(poCombo).toContainText(referenceNumber, { timeout: 15_000 })
+    await expect(receiptDialog.getByText(/Ongkos kirim sudah tercatat pada modul pengiriman/)).toBeVisible()
+    await expect(
+      receiptDialog.getByText(new RegExp(`Surat jalan terkait: ${shipmentNumber}`)),
+    ).toBeVisible()
+
+    // Ongkos kirim terkunci ke Rp 0 agar HPP tidak terbebani ganda.
+    const shippingInput = receiptDialog.getByRole('spinbutton', { name: 'Ongkos kirim penerimaan' })
+    await expect(shippingInput).toBeDisabled()
+    await expect(shippingInput).toHaveValue('0')
+    await expect(receiptDialog.getByText('Item Diterima', { exact: true })).toBeVisible()
+    await expectHumanFriendly(page)
+
+    await receiptDialog.getByRole('button', { name: 'Batal', exact: true }).click()
+    await expect(receiptDialog).toHaveCount(0)
   })
 
   test('Alur dokumen dua arah dibuka dari detail surat jalan', async ({ page }) => {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
 var goodsReceiptSortColumns = map[string]string{
@@ -174,6 +175,11 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 		gri.quantity_ordered::text, gri.quantity_received::text, gri.quantity_accepted::text, gri.quantity_rejected::text,
 		gri.batch_id::text, gri.batch_number, gri.expiry_date::text, gri.rejection_reason,
 		COALESCE(gri.serial_numbers::text, '[]'),
+		(SELECT bs.quantity::text
+			FROM inventory.batch_stocks bs
+			JOIN purchasing.goods_receipts gr2 ON gr2.id = gri.goods_receipt_id
+			WHERE bs.batch_id = gri.batch_id AND bs.outlet_id = gr2.destination_outlet_id
+			LIMIT 1),
 		COALESCE(p.weight_gram, i.weight_gram, 0)::text,
 		COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::text,
 		poi.unit_price::text, poi.discount_amount::text,
@@ -194,12 +200,17 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 		var item domain.GoodsReceiptItemRow
 		var qtyOrdered, qtyReceived, qtyAccepted, qtyRejected, weight, volume, price, discount string
 		var serialRaw string
+		var availableBatch *string
 		if err := rows.Scan(&item.ID, &item.GoodsReceiptID, &item.PurchaseOrderItemID, &item.ItemType,
 			&item.ProductID, &item.IngredientID, &item.ItemCode, &item.ItemName,
 			&item.UnitID, &item.UnitCode, &item.UnitName, &qtyOrdered, &qtyReceived, &qtyAccepted, &qtyRejected,
-			&item.BatchID, &item.BatchNumber, &item.ExpiryDate, &item.RejectionReason, &serialRaw,
+			&item.BatchID, &item.BatchNumber, &item.ExpiryDate, &item.RejectionReason, &serialRaw, &availableBatch,
 			&weight, &volume, &price, &discount, &item.CreatedAt); err != nil {
 			return nil, err
+		}
+		if availableBatch != nil {
+			v := dec(*availableBatch)
+			item.AvailableBatchQuantity = &v
 		}
 		item.QuantityOrdered = dec(qtyOrdered)
 		item.QuantityReceived = dec(qtyReceived)
@@ -492,4 +503,104 @@ func (r *Repository) UpsertSerialNumber(ctx context.Context, exec DBTX, productI
 		return fmt.Errorf("registrasi nomor seri: %w", err)
 	}
 	return nil
+}
+
+func goodsReceiptStatusLabelID(status string) string {
+	switch status {
+	case "DRAFT":
+		return "Draf"
+	case "RECEIVED":
+		return "Diterima"
+	case "INSPECTED":
+		return "Diperiksa"
+	case "RETURNED_PARTIAL":
+		return "Retur Sebagian"
+	case "CANCELLED":
+		return "Dibatalkan"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
+}
+
+// ListReturnableGoodsReceipts powers the AJAX GRN picker for Debit Notes,
+// returning posted GRNs that still have returnable batch stock on hand.
+func (r *Repository) ListReturnableGoodsReceipts(ctx context.Context, outletScope *int, search string, limit int) ([]domain.ReturnableGoodsReceiptOption, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 15
+	}
+	conditions := []string{
+		"gr.status IN ('RECEIVED', 'INSPECTED', 'RETURNED_PARTIAL')",
+		`EXISTS (
+			SELECT 1
+			FROM purchasing.goods_receipt_items gri
+			JOIN inventory.batch_stocks bs ON bs.batch_id = gri.batch_id AND bs.outlet_id = gr.destination_outlet_id
+			WHERE gri.goods_receipt_id = gr.id
+			  AND bs.quantity > 0
+		)`,
+	}
+	args := []any{}
+	idx := 1
+	if outletScope != nil {
+		conditions = append(conditions, fmt.Sprintf("gr.destination_outlet_id = $%d", idx))
+		args = append(args, *outletScope)
+		idx++
+	}
+	if trimmed := strings.TrimSpace(search); trimmed != "" {
+		escaped := queryutil.EscapeLikePattern(trimmed)
+		pattern := "%" + escaped + "%"
+		conditions = append(conditions, fmt.Sprintf(`(
+			gr.goods_receipt_number ILIKE $%d ESCAPE '\'
+			OR po.purchase_order_number ILIKE $%d ESCAPE '\'
+			OR v.name ILIKE $%d ESCAPE '\'
+			OR o.name ILIKE $%d ESCAPE '\'
+		)`, idx, idx, idx, idx))
+		args = append(args, pattern)
+		idx++
+	}
+	where := "WHERE " + strings.Join(conditions, " AND ")
+	args = append(args, limit)
+	limitPlaceholder := fmt.Sprintf("$%d", idx)
+
+	rows, err := r.db.Query(ctx, `
+		SELECT gr.id::text, gr.goods_receipt_number, gr.purchase_order_id::text, po.purchase_order_number,
+		       po.vendor_id, v.name, gr.receiver_company_id, c.name, gr.destination_outlet_id, o.name,
+		       gr.status, gr.received_at,
+		       (SELECT COUNT(*)::int FROM purchasing.goods_receipt_items gri WHERE gri.goods_receipt_id = gr.id),
+		       (SELECT COALESCE(SUM(gri.quantity_accepted * COALESCE(poi.unit_price, 0)), 0)::text
+		        FROM purchasing.goods_receipt_items gri
+		        LEFT JOIN purchasing.purchase_order_items poi ON poi.id = gri.purchase_order_item_id
+		        WHERE gri.goods_receipt_id = gr.id),
+		       (SELECT vb.id::text FROM purchasing.vendor_bills vb
+		        WHERE vb.purchase_order_id = gr.purchase_order_id
+		        ORDER BY vb.created_at DESC LIMIT 1),
+		       (SELECT vb.vendor_bill_number FROM purchasing.vendor_bills vb
+		        WHERE vb.purchase_order_id = gr.purchase_order_id
+		        ORDER BY vb.created_at DESC LIMIT 1)
+		FROM purchasing.goods_receipts gr
+		JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
+		JOIN master.vendors v ON v.id = po.vendor_id
+		JOIN master.outlets o ON o.id = gr.destination_outlet_id
+		JOIN master.companies c ON c.id = gr.receiver_company_id
+		`+where+`
+		ORDER BY gr.received_at DESC
+		LIMIT `+limitPlaceholder, args...)
+	if err != nil {
+		return nil, fmt.Errorf("daftar penerimaan layak retur: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.ReturnableGoodsReceiptOption, 0)
+	for rows.Next() {
+		var row domain.ReturnableGoodsReceiptOption
+		var total string
+		if err := rows.Scan(&row.ID, &row.GoodsReceiptNumber, &row.PurchaseOrderID, &row.PurchaseOrderNumber,
+			&row.VendorID, &row.VendorName, &row.ReceiverCompanyID, &row.CompanyName, &row.OutletID, &row.OutletName,
+			&row.Status, &row.ReceivedAt, &row.ItemCount, &total, &row.VendorBillID, &row.VendorBillNumber); err != nil {
+			return nil, err
+		}
+		row.DestinationOutletID = row.OutletID
+		row.StatusLabel = goodsReceiptStatusLabelID(row.Status)
+		row.TotalAmount = dec(total)
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }

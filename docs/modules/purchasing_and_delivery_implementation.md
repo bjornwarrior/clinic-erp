@@ -278,3 +278,45 @@ Penyempurnaan ini menyatukan kontrak antar-modul agar satu baris Item Request da
 | Siklus IR | `quantity_delivered`, status `PROCESSING` | rollback tautan & kuantitas | sinkron saat deliver |
 | Surat jalan transfer | hapus tabel lama | — | `shipment_items.stock_transfer_item_id` |
 | Lineage | transfer & IR | PR/PO/GRN/BILL/DN | shipment |
+
+## 8. Jembatan POD → GRN & Combobox Dokumen Terpadu (Desember 2026)
+
+Alur fisik penerimaan barang pusat kini tersambung langsung dari bukti terima
+surat jalan tanpa input ganda:
+
+1. **Pencarian referensi lintas tipe** — `GET /delivery/references/search`
+   (default `ALL`) mengembalikan Transfer Stok, Pesanan Pembelian, Penerimaan
+   Barang, dan Nota Debit beserta `inferred_shipment_scope`, label status, jumlah
+   item, dan nominal. Form **Buat Surat Jalan** memakai satu combobox AJAX
+   `DebouncedDocumentSelect` + opsi *Tanpa Dokumen Referensi (Input Manual)*.
+2. **Surat jalan dari PO** — memilih PO pada form surat jalan mengisi cakupan
+   `EXTERNAL_INBOUND`, vendor, cabang tujuan, dan item secara otomatis. Setelah
+   `DELIVERED`, detail surat jalan maupun detail PO menampilkan tombol
+   **Lanjut Buat Penerimaan Barang (GRN)** ke
+   `/purchasing/receipts?purchase_order_id=<po_id>&shipment_id=<shp_id>`.
+3. **Prefill & kunci ongkir** — modal GRN terbuka otomatis, kuantitas diterima/
+   baik/ditolak diambil dari POD (`quantity_received`/`quantity_damaged`), dan
+   bila PO sudah memiliki ongkos kirim di modul pengiriman (`has_delivery_freight`)
+   maka input ongkos kirim GRN dikunci ke Rp 0 dengan banner nomor surat jalan.
+   Backend menolak `shipping_cost > 0` dengan HTTP 400 untuk mencegah HPP ganda.
+4. **Faktur & retur berbasis dokumen** — form **Catat Faktur Pemasok** mencari PO
+   yang dapat ditagih via `/purchasing/bills/options`, sedangkan form **Buat Nota
+   Debit** mencari GRN terposting yang batch-nya masih tersisa via
+   `/purchasing/receipts/returnable` dan memakai `available_batch_quantity`
+   sebagai batas retur.
+
+```mermaid
+flowchart LR
+    PO["PO Disetujui"] --> SHP["Surat Jalan<br/>EXTERNAL_INBOUND"]
+    SHP -->|POD 4 baik / 1 rusak| DEL["Status DELIVERED"]
+    DEL -->|Lanjut Buat GRN| GRN["Form GRN<br/>prefill POD + ongkir Rp 0"]
+    GRN -->|Posting| STOK["Stok Batch & HPP"]
+    STOK --> BILL["Faktur Pemasok<br/>bills/options"]
+    STOK --> DN["Nota Debit<br/>receipts/returnable"]
+```
+
+Verifikasi: `TestReferenceSearchAcrossDocumentTypes`,
+`TestPurchaseOrderDocumentOptionsPODPrefillAndFreightGuard`,
+`TestBillingOptionsAndReturnableGRNSearch` PASS; Playwright
+`delivery-and-lineage.spec.ts` 8/8, `purchasing-module.spec.ts` 9/9, dan
+`inventory-module.spec.ts` 19/19 PASS.

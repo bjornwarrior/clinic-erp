@@ -2,11 +2,23 @@ package handler
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
 	"github.com/username/project-erp/backend/internal/shared/response"
 )
+
+func (h *Handler) ReturnableGoodsReceipts(c echo.Context) error {
+	_, headerScope := h.actor(c)
+	scope := effectiveOptionOutletScope(c, headerScope)
+	limit, _ := strconv.Atoi(c.QueryParam("limit"))
+	res, err := h.service.ReturnableGoodsReceipts(c.Request().Context(), scope, c.QueryParam("q"), limit)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat penerimaan layak retur")
+	}
+	return response.JSON(c, http.StatusOK, "daftar penerimaan layak retur", res)
+}
 
 func (h *Handler) ListDebitNotes(c echo.Context) error {
 	var f domain.DebitNoteFilter

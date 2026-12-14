@@ -2,7 +2,7 @@
 
 > **Status:** ✅ Selesai
 > **PRD Acuan:** `docs/prd/016_prd_sprint_3_3_delivery_item_request_dan_lineage.md`
-> **Tanggal Verifikasi:** 13 Desember 2026
+> **Tanggal Verifikasi:** 14 Desember 2026
 
 Dokumen ini menjelaskan modul `delivery` (Surat Jalan, biaya pengiriman, alokasi landed cost, dan bukti terima) beserta keterkaitannya dengan `inventory` dan `purchasing`.
 
@@ -14,7 +14,9 @@ Dokumen ini menjelaskan modul `delivery` (Surat Jalan, biaya pengiriman, alokasi
 | :--- | :--- | :--- |
 | Migrasi | `backend/migrations/20261213120000_delivery_item_request_lineage.{up,down}.sql` | Skema `delivery`, tabel *item request* & pemenuhan, kolom diskon PO, RBAC baru, dan kolom keterkaitan transfer |
 | Migrasi | `backend/migrations/20261213130000_extend_inventory_audit_entity_types.{up,down}.sql` | Memperluas `entity_type`/`action` audit inventory untuk `ITEM_REQUEST`, `FULFILLMENT`, dan `AUTO_DRAFTED` |
+| Migrasi | `backend/migrations/20261214120000_courier_delivery_scope_alignment.{up,down}.sql` | Atribut armada `master.couriers`, `shipment_scope`, vendor/pihak eksternal, dan pemboleh-null-an cabang asal/tujuan |
 | Seeder | `backend/seeds/delivery_item_request_seed.sql` | 3 surat jalan, 4 permintaan barang, 5 aturan diskon vendor (idempoten) |
+| Seeder | `backend/seeds/inventory_sprint_3_2_seed.sql` + `purchasing_seed.sql` | Armada internal Jabodetabek (`B 9124 KLA`) & Batam (`BP 8410 ZD`), transfer IN_TRANSIT dengan surat jalan `delivery.shipments` |
 | Domain | `internal/modules/delivery/domain/shipment.go` | Row/filter/input surat jalan, item, biaya, alokasi, bukti terima, opsi |
 | Repository | `internal/modules/delivery/repository/shipment_repository.go` | Query + whitelist sorting + `DBTX`, nomor otomatis `SHP-YYYYMM-XXXX` |
 | Service | `internal/modules/delivery/service/shipment_service.go` | Validasi, transisi status, POD, dan mesin alokasi 4 metode |
@@ -22,6 +24,7 @@ Dokumen ini menjelaskan modul `delivery` (Surat Jalan, biaya pengiriman, alokasi
 | Frontend | `frontend/src/modules/delivery/{DeliveryShipmentsPage.tsx,DeliveryAuditLogsPage.tsx}` | Halaman `/logistics/shipments` dan `/logistics/audit-logs` |
 | Frontend | `frontend/src/modules/supplychain/{LineagePage.tsx,LineageLinkButton.tsx}` | Graf alur dokumen dan tombol pintas pada detail dokumen |
 | Test | `internal/modules/delivery/service/allocation_test.go` | 2 test: 4 metode alokasi + penolakan input tidak valid |
+| Test | `internal/modules/delivery/service/shipment_scope_integration_test.go` + `internal/modules/master/courier/service_integration_test.go` | Validasi scope, backfill PO/transfer, armada internal, pencarian referensi, dan validasi master courier |
 | E2E | `frontend/e2e/delivery-and-lineage.spec.ts` | 7 skenario pengiriman, item request, triage, dan lineage |
 
 ---
@@ -35,21 +38,42 @@ erDiagram
     delivery_shipments ||--o{ delivery_cost_allocations : "dialokasikan"
     delivery_shipments ||--o| delivery_proof_of_deliveries : "bukti terima"
     delivery_shipments }o--|| master_companies : "PT pengirim"
-    delivery_shipments }o--|| master_couriers : "kurir"
+    delivery_shipments }o--|| master_couriers : "kurir / armada"
     delivery_shipments }o--o| master_outlets : "asal"
     delivery_shipments }o--o| master_outlets : "tujuan"
+    delivery_shipments }o--o| master_vendors : "vendor asal"
     delivery_shipment_items }o--o| master_products : "produk"
     delivery_shipment_items }o--o| master_ingredients : "bahan baku"
     delivery_cost_allocations }o--o| inventory_valuation_layers : "lapisan valuasi"
     delivery_audit_logs }o--|| iam_users : "aktor"
 
+    master_couriers {
+        int id PK
+        varchar code UK
+        varchar name
+        varchar courier_type
+        varchar driver_name
+        varchar driver_phone
+        varchar vehicle_plate_number
+        varchar vehicle_type
+        int outlet_id FK
+        boolean is_active
+    }
     delivery_shipments {
         uuid id PK
         varchar shipment_number UK
         varchar reference_type
         uuid reference_id
+        varchar shipment_scope
         int company_id FK
         int courier_id FK
+        int vendor_id FK
+        varchar driver_name
+        varchar vehicle_plate_number
+        varchar external_party_name
+        text external_party_address
+        int source_outlet_id FK
+        int target_outlet_id FK
         varchar status
         numeric total_weight_gram
         numeric total_volume_cubic_centimeter
@@ -97,7 +121,9 @@ erDiagram
     }
 ```
 
-**Jenis referensi yang didukung:** `PURCHASE_ORDER`, `GOODS_RECEIPT`, `STOCK_TRANSFER`, `SALES_ORDER`, `FULFILLMENT_ORDER`.
+**Jenis referensi yang didukung:** `PURCHASE_ORDER`, `GOODS_RECEIPT`, `STOCK_TRANSFER`, `SALES_ORDER`, `FULFILLMENT_ORDER`, `DEBIT_NOTE`, `MANUAL`.
+**Cakupan pengiriman (`shipment_scope`):** `INTERNAL_TRANSFER` (wajib dua cabang berbeda), `EXTERNAL_INBOUND` (cabang asal `NULL`, vendor wajib), `EXTERNAL_OUTBOUND` (cabang tujuan `NULL`, penerima eksternal wajib).
+**Aturan armada:** `courier_type = INTERNAL` wajib memiliki `driver_name` + `vehicle_plate_number`; nilai ini otomatis mengisi pengemudi/kendaraan pada surat jalan bila kosong. `EXTERNAL` tidak menyimpan atribut armada.
 **Komponen biaya:** `BASE_FREIGHT`, `FUEL_SURCHARGE`, `INSURANCE`, `LOADING_UNLOADING`, `CUSTOMS_DUTY`, `PACKING_FEE`, `OTHER`.
 **Penanggung biaya:** `BUYER`, `SELLER`, `CUSTOMER`.
 
@@ -184,7 +210,7 @@ Semua daftar mendukung `page`, `limit`, `search`, `outlet_id`, `source_outlet_id
 | :--- | :--- | :--- |
 | Build backend | `go build ./...` | ✅ PASS |
 | Vet backend | `go vet ./...` | ✅ PASS |
-| Test backend | `go test -v ./internal/modules/...` | ✅ PASS (termasuk `TestFreightAllocationFourMethods`, `TestFreightAllocationRejectsUnknownMethodAndZeroBasis`, `TestFifoAutoDraftTransferOnPartialCentralReceipt`) |
+| Test backend | `go test -v ./internal/modules/...` | ✅ PASS (termasuk `TestFreightAllocationFourMethods`, `TestFreightAllocationRejectsUnknownMethodAndZeroBasis`, `TestFifoAutoDraftTransferOnPartialCentralReceipt`, `TestExternalInboundReferenceSearchAndAutofill`, `TestInternalTransferFromStockTransfer`, `TestExternalOutboundRequiresRecipient`, `TestCourierInternalValidation`) |
 | Build frontend | `npm run -s build` | ✅ PASS |
 | E2E | `npx playwright test e2e/delivery-and-lineage.spec.ts` | ✅ 7/7 PASS |
 
@@ -194,7 +220,7 @@ E2E mencakup: KPI + grid filter + sorting, pembuatan surat jalan dari dokumen re
 
 ## 8. Panduan Operasional Singkat
 
-1. **Membuat surat jalan:** buka `/logistics/shipments` → **Buat Surat Jalan** → pilih dokumen referensi (PO/GRN) → pilih kurir dan PT → periksa rincian barang → **Simpan Surat Jalan**.
+1. **Membuat surat jalan:** buka `/delivery/shipments` (alias `/logistics/shipments`) → **Buat Surat Jalan** → pilih **Cakupan** (`INTERNAL_TRANSFER`/`EXTERNAL_INBOUND`/`EXTERNAL_OUTBOUND`) → pilih dokumen referensi lewat pencarian AJAX → pilih kurir/armada (internal mengisi pengemudi & plat otomatis) dan PT → periksa rincian barang → **Simpan Draf** (atau langsung **Simpan & Siap Kirim**).
 2. **Menambah ongkos:** buka **Detail** → **Tambah Biaya** → pilih komponen, nominal, penanggung → **Simpan Biaya**.
 3. **Alokasi ke HPP:** **Alokasi Ongkir** → pilih salah satu dari 4 metode → **Hitung Pratinjau** → **Terapkan ke HPP** (memerlukan `delivery:allocation:manage`).
 4. **Pengiriman:** **Tandai Siap Kirim** → **Berangkatkan** → setelah barang tiba, **Catat Bukti Terima** (nama penerima wajib).
@@ -234,3 +260,147 @@ sequenceDiagram
 ### 9.4 Verifikasi
 - `TestLineageSupportsAllStartTypesAndSearch` menelusuri kedelapan tipe dokumen dan memvalidasi hasil endpoint pencarian.
 - Playwright `delivery-and-lineage.spec.ts` mencakup pembuatan surat jalan, dispatch, bukti terima, dan pencarian alur dokumen.
+
+---
+
+## 10. Penyelarasan Master Courier, Transfer Stok & Surat Jalan (Desember 2026)
+
+Migrasi `20261214120000_courier_delivery_scope_alignment.{up,down}.sql` (idempoten & reversible) menyatukan tiga lapisan: armada di `master.couriers`, cakupan surat jalan di `delivery.shipments`, dan transfer antar-cabang di `inventory.stock_transfers`.
+
+### 10.1 Model Data
+
+```mermaid
+erDiagram
+    master_couriers {
+        int id PK
+        varchar code UK
+        varchar name
+        varchar courier_type "INTERNAL | EXTERNAL"
+        varchar driver_name
+        varchar driver_phone
+        varchar vehicle_plate_number
+        varchar vehicle_type
+        int outlet_id FK
+        boolean is_active
+    }
+    delivery_shipments {
+        uuid id PK
+        varchar shipment_number UK
+        varchar reference_type
+        uuid reference_id
+        varchar shipment_scope "INTERNAL_TRANSFER | EXTERNAL_INBOUND | EXTERNAL_OUTBOUND"
+        int courier_id FK
+        int vendor_id FK
+        int source_outlet_id FK "NULL untuk inbound"
+        int target_outlet_id FK "NULL untuk outbound"
+        varchar external_party_name
+        text external_party_address
+        varchar external_party_phone
+        varchar driver_name
+        varchar driver_phone
+        varchar vehicle_plate_number
+        varchar vehicle_type
+        varchar status
+    }
+    inventory_stock_transfers {
+        uuid id PK
+        varchar transfer_number UK
+        int source_outlet_id FK
+        int target_outlet_id FK
+        uuid shipment_id FK
+        varchar status
+    }
+    master_couriers ||--o{ delivery_shipments : "armada"
+    delivery_shipments ||--o| inventory_stock_transfers : "surat jalan transfer"
+    master_vendors ||--o{ delivery_shipments : "vendor asal (inbound)"
+```
+
+Aturan validasi di service:
+
+| `shipment_scope` | Cabang asal | Cabang tujuan | Field wajib lain |
+| :--- | :--- | :--- | :--- |
+| `INTERNAL_TRANSFER` | wajib | wajib, **berbeda** dari asal | `reference_type = STOCK_TRANSFER` |
+| `EXTERNAL_INBOUND` | **NULL** | wajib | `vendor_id` |
+| `EXTERNAL_OUTBOUND` | wajib | **NULL** | `external_party_name` + `external_party_address` |
+
+- Cakupan default diturunkan dari jenis referensi: `STOCK_TRANSFER → INTERNAL_TRANSFER`, `PURCHASE_ORDER`/`GOODS_RECEIPT` → `EXTERNAL_INBOUND`, lainnya → `EXTERNAL_OUTBOUND`.
+- `courier_type = INTERNAL` wajib memiliki `driver_name` + `vehicle_plate_number`; saat dipilih pada surat jalan, pengemudi/telepon/plat/jenis kendaraan terisi otomatis bila kosong. `EXTERNAL` tidak menyimpan atribut armada (dibersihkan saat disimpan).
+- `prepareShipment` mengisi vendor/penerima eksternal dan cabang dari dokumen referensi, lalu `validateInput` menegakkan tabel di atas.
+
+### 10.2 Referensi Dokumen & Pencarian
+
+- `GET /api/v1/delivery/references/search?scope=<scope>&q=<kata kunci>` — hasil AJAX (debounce 300 ms) berisi `reference_key`, nomor dokumen, status, dan nama pihak terkait.
+  - `EXTERNAL_INBOUND`: PO `APPROVED`/`PARTIALLY_RECEIVED` dan GRN `RECEIVED`.
+  - `INTERNAL_TRANSFER`: `STOCK_TRANSFER` `APPROVED`.
+  - `EXTERNAL_OUTBOUND`: nota debit, sales order, atau entri manual.
+- `GET /api/v1/delivery/references/:reference_type/:reference_id` — rincian barang: kode/nama item + penanda **Produk**/**Bahan Baku**, batch & ED, satuan, kuantitas referensi/terkirim/sisa, berat/volume, harga satuan, dan subtotal.
+- Halaman `/delivery/shipments` (alias lama `/logistics/shipments` tetap berfungsi) memakai pemilih cakupan, pencarian referensi AJAX, pemilih armada dengan auto-fill, serta blok penerima eksternal untuk `EXTERNAL_OUTBOUND`.
+
+### 10.3 Modal Terpadu pada Transfer
+
+- Tombol **Proses Pengiriman (Surat Jalan)** di detail transfer membuka modal di halaman yang sama (`/inventory/transfers`, tanpa redirect) dengan cakupan `INTERNAL_TRANSFER`, referensi `STOCK_TRANSFER` + id transfer, cabang asal/tujuan *read-only*, dan armada internal terisi otomatis.
+- Aksi: **Simpan Draf**, **Simpan & Siap Kirim** (manifest), atau **Simpan & Berangkatkan** (dispatch → `ShipTransfer` memotong stok FEFO dan meneruskan total `freight_costs` sebagai ongkir).
+- Setelah tersimpan, baris transfer menampilkan badge **SHP** dengan tautan **Lihat Surat Jalan** (`/delivery/shipments?shipment_id=<id>`) dan **Lihat Alur Dokumen**.
+
+### 10.4 Verifikasi
+
+- Backend: `TestExternalInboundReferenceSearchAndAutofill`, `TestInternalTransferFromStockTransfer`, `TestExternalOutboundRequiresRecipient`, serta `TestCourierInternalValidation` — PASS.
+- Frontend: `npm run -s build` PASS; Playwright `delivery-and-lineage.spec.ts` 7/7 dan `inventory-module.spec.ts` 19/19 PASS (termasuk alur PO `EXTERNAL_INBOUND` dan auto-fill armada internal pada modal transfer).
+- Migrasi diuji `up → down → up` tanpa error, seeder dijalankan ulang idempoten, dan `delivery.shipments.shipment_scope` terisi penuh (0 baris `NULL`).
+
+## 11. Pencarian Dokumen Lintas Tipe & Combobox AJAX (Desember 2026)
+
+### 11.1 Endpoint Pencarian Referensi
+
+`GET /api/v1/delivery/references/search?q=<kata kunci>&limit=15` tanpa parameter
+`scope` (atau `scope=ALL`) mencari lintas empat jenis dokumen sumber:
+
+| `reference_type` | Label UI | `inferred_shipment_scope` | Status siap kirim |
+| :--- | :--- | :--- | :--- |
+| `STOCK_TRANSFER` | Transfer Stok | `INTERNAL_TRANSFER` | `APPROVED` |
+| `PURCHASE_ORDER` | Pesanan Pembelian | `EXTERNAL_INBOUND` | `APPROVED`, `PARTIALLY_RECEIVED` |
+| `GOODS_RECEIPT` | Penerimaan Barang | `EXTERNAL_INBOUND` | `RECEIVED`, `INSPECTED` |
+| `DEBIT_NOTE` | Nota Debit / Retur | `EXTERNAL_OUTBOUND` | `ISSUED_TO_VENDOR`, `ACCEPTED_BY_VENDOR` |
+
+Setiap hasil membawa metadata: `reference_type`, `reference_type_label`,
+`reference_id`, `document_number`, `inferred_shipment_scope`, vendor/pihak
+eksternal, cabang asal/tujuan, `document_date`, `status`, `status_label`,
+`item_count`, dan `total_amount`. `GET /delivery/references/:type/:id` tetap
+menyediakan rincian item untuk prefill tabel barang.
+
+### 11.2 Form Buat Surat Jalan Satu Kolom
+
+- `CreateShipmentModal` memakai `DebouncedDocumentSelect` (debounce 300 ms,
+  memuat 15 dokumen terbaru saat fokus, navigasi keyboard, klik di luar/Escape).
+- Opsi **"Tanpa Dokumen Referensi (Input Manual)"** menampilkan pemilih cabang,
+  vendor, dan barang (`DebouncedItemSelect`) untuk surat jalan tanpa acuan.
+- Memilih dokumen otomatis mengisi `shipment_scope`, header rute/vendor/pihak
+  eksternal, dan tabel item informatif; pemilih cakupan dikunci agar konsisten.
+- `GET /delivery/options` menyertakan daftar `vendors` aktif untuk mode manual.
+
+### 11.3 Jembatan POD → Penerimaan Barang (GRN)
+
+- Detail surat jalan berstatus `DELIVERED` dengan `reference_type =
+  PURCHASE_ORDER` menampilkan tombol **Lanjut Buat Penerimaan Barang (GRN)** yang
+  membuka `/purchasing/receipts?purchase_order_id=<po_id>&shipment_id=<shp_id>`.
+- Tombol yang sama tersedia pada modal detail Pesanan Pembelian di bagian
+  **Surat Jalan Terkait** untuk setiap surat jalan berstatus `TERKIRIM (POD)`.
+
+```mermaid
+sequenceDiagram
+    participant SH as Detail Surat Jalan / PO
+    participant GRN as GoodsReceiptsPage
+    participant API as Purchasing API
+    SH->>GRN: Tautan ?purchase_order_id=...&shipment_id=...
+    GRN->>API: GET /purchasing/orders/:id
+    API-->>GRN: PO + linked_shipments[].items (POD diterima/rusak) + has_delivery_freight
+    GRN->>GRN: Prefill qty diterima/baik/ditolak + kunci ongkir ke Rp 0
+```
+
+### 11.4 Hasil Pengujian Gelombang Pencarian Dokumen
+
+- Go integration: `TestReferenceSearchAcrossDocumentTypes` PASS (empat tipe
+  dokumen, metadata lengkap, pencarian kosong).
+- Playwright `delivery-and-lineage.spec.ts` **8/8 PASS** — termasuk combobox
+  referensi satu kolom + opsi manual, auto-cakupan, auto-fill armada internal,
+  dan tautan **Lanjut Buat Penerimaan Barang (GRN)** dengan ongkir terkunci.
