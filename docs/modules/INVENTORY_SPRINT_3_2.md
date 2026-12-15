@@ -282,3 +282,29 @@ Hasil terakhir:
 3. **Stock opname:** buka **Stock Opname** → **Mulai Sesi** (saldo sistem dibekukan) → isi hitung fisik pada kertas kerja → **Setujui & Finalisasi Opname**. Jika ada selisih, berita acara penyesuaian dibuat otomatis; buka tab **Berita Acara Penyesuaian** lalu **Setujui & Posting Penyesuaian**. Kolom **Selisih Satuan** menampilkan surplus/defisit per satuan dasar.
 4. **Mencatat landed cost:** buka **Valuasi & HPP** → **Catat Landed Cost** → pilih item & cabang, tentukan jenis biaya dan nominal → simpan. Untuk membebankan biaya hanya ke satu lot, pilih **Batch (Opsional)**; biarkan kosong untuk distribusi proporsional ke semua batch aktif. Nilai aset persediaan dan HPP per unit langsung menyesuaikan.
 5. **Registrasi perangkat bergaransi:** buka **Batch & Kedaluwarsa** → tab **Nomor Seri & Garansi** → **Registrasi** → isi nomor seri dan masa garansi. Status dapat diubah menjadi **Terjual/Dikembalikan/Rusak**.
+
+---
+
+## 12. Opname Tiga Kuantitas & Pemusnahan Otomatis (Sprint 3.5 — Desember 2026)
+
+Kertas kerja opname kini memisahkan hasil hitung fisik menjadi **Fisik Baik**, **Rusak**, dan **Kedaluwarsa**. Total fisik = `good_quantity + damaged_quantity + expired_quantity`, dan selisih hanya dihitung terhadap `system_qty`:
+
+```mermaid
+flowchart LR
+    A[Kertas kerja opname] --> B{Total fisik = system_qty?}
+    B -- ya --> C[Tanpa penyesuaian]
+    B -- tidak --> D[Berita Acara Penyesuaian otomatis]
+    A --> E{Rusak + kedaluwarsa > 0?}
+    E -- ya --> F[WOF SUBMITTED per alasan<br/>source_type = STOCK_OPNAME]
+    F --> G[Reservasi WRITE_OFF<br/>Real ATP turun]
+    F --> H{Seluruh sisa batch rusak?}
+    H -- ya --> I[Batch dikarantina<br/>is_active = false]
+```
+
+- Kolom baru `good_quantity`, `damaged_quantity`, `expired_quantity` pada `inventory.stock_count_items` (migrasi `20261216120000_waste_automated_entry_pipelines`).
+- Penyesuaian (`stock_adjustments`) hanya dibuat bila `physical_qty ≠ system_qty`; pemisahan rusak/kedaluwarsa **tidak** mengubah saldo gudang sampai WOF disetujui.
+- WOF otomatis: satu dokumen per alasan (`EXPIRED` / `DAMAGED_IN_STORAGE`), status `SUBMITTED`, `deducts_inventory = true`, `source_type = 'STOCK_OPNAME'`, dengan reservasi `WRITE_OFF` agar Real ATP langsung mencerminkan barang yang menunggu pemusnahan.
+- Bila `good_quantity = 0` dan `damaged_quantity + expired_quantity > 0`, batch dikarantina (`is_active = false`) dan UI menampilkan banner karantina.
+- UI `/inventory/opname`: tiga kolom numerik, kolom **Total Fisik** dan **Selisih** terhitung, banner hasil posting berisi tautan `WOF-...` ke `/waste/write-offs?search=...`.
+
+Pengujian: `TestStockOpnameDamageAndExpiryCreateWriteOff` (Go) dan skenario Playwright `stock opname splits damaged units into a submitted write-off without an adjustment` — PASS.

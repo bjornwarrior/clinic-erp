@@ -404,3 +404,18 @@ sequenceDiagram
 - Playwright `delivery-and-lineage.spec.ts` **8/8 PASS** — termasuk combobox
   referensi satu kolom + opsi manual, auto-cakupan, auto-fill armada internal,
   dan tautan **Lanjut Buat Penerimaan Barang (GRN)** dengan ongkir terkunci.
+
+---
+
+## 12. Bukti Terima dengan Barang Rusak & Pemusnahan Otomatis (Sprint 3.5 — Desember 2026)
+
+Bukti terima (`POD`) kini mencatat barang rusak secara eksplisit dan meneruskannya ke modul limbah:
+
+- `delivery.proof_of_deliveries.damage_evidence_photo_url` menyimpan tautan foto bukti kerusakan.
+- Bila ada `quantity_damaged > 0`, unggah **URL Foto Bukti Kerusakan** wajib; backend menolak dengan HTTP 400 berpesan Indonesia dan transaksi tidak berjalan.
+- **Transfer internal:** cabang tujuan menerima unit baik dan mencatat unit rusak ke `batch_stocks` tujuan, lalu membuat WOF `SUBMITTED` di cabang tujuan (`source_type = 'DELIVERY_POD'`, alasan `DAMAGED_IN_TRANSIT`, `deducts_inventory = true`, `source_document_number` = nomor transfer, foto bukti disalin). Reservasi `WRITE_OFF` membuat **Real ATP unit rusak = 0**.
+- **Inbound eksternal (`PURCHASE_ORDER`):** tidak membuat WOF; kuantitas rusak diteruskan sebagai prefill `quantity_rejected` pada GRN sehingga QC/purchasing yang menentukan retur atau musnah di tempat.
+- Metadata kurir/pengemudi dan nomor surat jalan disalin ke catatan & audit WOF.
+- UI `/delivery/shipments`: input foto bukti kerusakan pada modal POD, banner hasil serah terima, dan badge `WOF-...` yang menaut ke halaman pemusnahan.
+
+Pengujian: `TestDeliveryPodDamageCreatesWriteOff` (Go) serta skenario Playwright `inter-branch transfer ... with damaged goods` — PASS.

@@ -404,3 +404,55 @@ Halaman **Jejak Audit Limbah** menampilkan aktor, aksi, nomor dokumen, dan nomor
 - Seluruh mutasi memakai `DBTX`; audit ditulis pada transaksi yang sama dan gagal audit menggagalkan transaksi.
 - Data uji E2E dibersihkan pada `beforeAll`/`afterAll` dengan prefix unik; snapshot `product_stocks` dipulihkan setelah pengujian.
 - Integrasi EMR Sprint 4 disiapkan lewat fungsi internal `RecordClinicalWaste(ctx, tx, input)`.
+
+---
+
+## 10. Pipa Entri Otomatis Limbah (Sprint 3.5 — Desember 2026)
+
+Tiga peristiwa operasional kini bermuara otomatis ke `waste.stock_write_offs` tanpa input manual:
+
+| Sumber | Pemicu | `source_type` | `deducts_inventory` | Alasan | Bentuk |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Stock Opname | Barang rusak/kedaluwarsa pada kertas kerja opname | `STOCK_OPNAME` | `true` | `DAMAGED_IN_STORAGE` / `EXPIRED` | 1 WOF per alasan, status `SUBMITTED`, batch dikarantina bila seluruh sisa rusak |
+| Delivery POD | `quantity_damaged > 0` pada bukti terima transfer internal | `DELIVERY_POD` | `true` | `DAMAGED_IN_TRANSIT` | 1 WOF `SUBMITTED` di cabang tujuan, Real ATP barang rusak = 0 |
+| QC GRN | Tombol **Musnahkan di Tempat** pada penerimaan barang | `GOODS_RECEIPT_REJECTION` | `false` | `QC_REJECTED_DESTROY_ON_SITE` | 1 WOF `SUBMITTED` non-stok beserta `settlement_scheme` |
+
+### 10.1 Perubahan Skema
+
+Migrasi idempoten/reversible `20261216120000_waste_automated_entry_pipelines.{up,down}.sql`:
+
+- `waste.stock_write_offs`: `deducts_inventory`, `source_type`, `source_document_id`, `source_document_number`, `settlement_scheme` (`FINANCIAL_CREDIT` | `REPLACEMENT` | `INTERNAL_LOSS`), `evidence_photo_url`; constraint alasan menambah `DAMAGED_IN_TRANSIT` & `QC_REJECTED_DESTROY_ON_SITE`; indeks `(source_type, source_document_id)`.
+- `waste.stock_write_off_items.batch_id` menjadi **nullable** karena barang tolak QC tidak pernah masuk stok.
+- `inventory.stock_count_items`: `good_quantity`, `damaged_quantity`, `expired_quantity` (+ backfill dari `physical_qty`).
+- `delivery.proof_of_deliveries.damage_evidence_photo_url`.
+- `purchasing.goods_receipt_items.rejected_resolved_quantity` (+ backfill dari nota debit terbit).
+- Aksi audit baru `WRITE_OFF_CREATED` & `DAMAGE_WRITE_OFF`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> SUBMITTED: Opname / POD / QC GRN membuat WOF otomatis
+    SUBMITTED --> APPROVED: Setujui (potong stok bila deducts_inventory)
+    SUBMITTED --> REJECTED: Tolak beralasan (kunci stok dilepas)
+    APPROVED --> [*]: Timbulan TPS + (FINANCIAL_CREDIT) nota debit
+    REJECTED --> [*]
+```
+
+### 10.2 Perilaku Persetujuan
+
+- `deducts_inventory = true`: jalur lama — potong `batch_stocks`/`product_stocks`, konsumsi FIFO `valuation_layers`, tulis mutasi `WASTE`, catat timbulan TPS `LOG-YYYYMM-XXXX` dalam satu `DBTX`.
+- `deducts_inventory = false` (musnah di tempat): **tanpa** pemotongan stok; kerugian informasional dihitung dari harga satuan dasar GRN, status tetap `APPROVED`, timbulan `LOG-YYYYMM-XXXX` tetap dibuat, dan untuk `FINANCIAL_CREDIT` sistem menerbitkan nota debit `DN-YYYYMM-XXXX` berstatus `ISSUED_TO_VENDOR` pada transaksi yang sama.
+- WOF otomatis selalu lahir `SUBMITTED`; persetujuan tetap memerlukan izin `waste:write_off:approve`.
+
+### 10.3 Keterkaitan Dokumen (Lineage)
+
+`supplychain` menambah node `STOCK_OPNAME` serta relasi `STOCK_OPNAME ↔ STOCK_WRITE_OFF`, `SHIPMENT ↔ STOCK_WRITE_OFF`, dan `GOODS_RECEIPT ↔ STOCK_WRITE_OFF ↔ DEBIT_NOTE`/`WASTE_MANIFEST`, sehingga halaman **Alur Dokumen** dapat ditelusuri dua arah.
+
+### 10.4 Antarmuka
+
+- `StockWriteOffsPage` menampilkan badge sumber (`Opname Stok`, `Bukti Terima`, `Tolak QC`), penanda **Non-Stok (Tolak QC)** untuk baris tanpa batch, pratinjau foto bukti, dan skema penyelesaian; mendukung tautan dalam `?search=WOF-...`.
+- Halaman opname, surat jalan, dan penerimaan barang menautkan langsung ke WOF terkait.
+
+### 10.5 Pengujian
+
+- Go: `TestStockOpnameDamageAndExpiryCreateWriteOff`, `TestDeliveryPodDamageCreatesWriteOff`, `TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote`, `TestDebitNoteConsumesRemainingRejectedQuantity`, `TestWasteLineageConnectsWriteOffAndManifest` — PASS.
+- Playwright: `waste-module.spec.ts` 7/7, `inventory-module.spec.ts` 20/20, `delivery-and-lineage.spec.ts` 8/8, `purchasing-module.spec.ts` 10/10 — PASS.

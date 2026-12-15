@@ -98,6 +98,10 @@ function purgeE2EData(): void {
       SELECT id, purchase_order_id FROM purchasing.goods_receipts
        WHERE id IN (SELECT goods_receipt_id FROM purchasing.debit_notes WHERE id IN (SELECT id FROM _e2e_notes))
           OR id IN (SELECT goods_receipt_id FROM purchasing.goods_receipt_items WHERE batch_id IN (SELECT id FROM _e2e_batches));
+    -- Nota debit finansial otomatis dari pemusnahan di tempat tidak memiliki
+    -- baris batch, sehingga ditelusuri lewat penerimaan barangnya.
+    INSERT INTO _e2e_notes
+      SELECT id FROM purchasing.debit_notes WHERE goods_receipt_id IN (SELECT id FROM _e2e_grns);
     CREATE TEMP TABLE _e2e_requests AS
       SELECT id FROM purchasing.purchase_requests
        WHERE notes LIKE 'Permintaan E2E%'
@@ -123,6 +127,16 @@ function purgeE2EData(): void {
         FROM inventory.item_batches b
         JOIN inventory.batch_stocks bs ON bs.batch_id = b.id
        WHERE b.id IN (SELECT id FROM _e2e_batches);
+    CREATE TEMP TABLE _e2e_wofs AS
+      SELECT id FROM waste.stock_write_offs WHERE source_document_id IN (SELECT id FROM _e2e_grns);
+    DELETE FROM waste.waste_manifest_items
+     WHERE clinical_waste_log_id IN (
+       SELECT id FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM _e2e_wofs)
+     );
+    DELETE FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM _e2e_wofs);
+    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id FROM _e2e_wofs);
+    DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id IN (SELECT id FROM _e2e_wofs);
+    DELETE FROM waste.stock_write_offs WHERE id IN (SELECT id FROM _e2e_wofs);
 
     DELETE FROM inventory.stock_movement_details
      WHERE stock_movement_id IN (
@@ -992,6 +1006,7 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
     }))
     await api(page.request, 'POST', `/delivery/shipments/${shipmentId}/deliver`, {
       received_by_name: 'Petugas Gudang E2E',
+      damage_evidence_photo_url: 'https://evidence.test/pod-damage-e2e.jpg',
       items: deliverItems,
     })
 
@@ -1085,6 +1100,98 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
     ).toBeVisible({ timeout: 15_000 })
     expect(errors).toEqual([])
   })
+
+  test('QC menolak barang lalu memusnahkan di tempat dan menerbitkan nota debit otomatis', async ({ page }) => {
+    expect(goodsReceiptNumber).toBeTruthy()
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/receipts')
+    await expect(page.getByRole('heading', { name: 'Penerimaan Barang' })).toBeVisible()
+    await page.getByLabel('Cari penerimaan barang').fill(goodsReceiptNumber)
+    const row = page.getByRole('row', { name: new RegExp(goodsReceiptNumber) })
+    await expect(row).toBeVisible({ timeout: 15_000 })
+    await row.getByRole('button', { name: 'Detail', exact: true }).click()
+
+    const detail = page
+      .getByRole('dialog')
+      .filter({ has: page.getByRole('heading', { name: goodsReceiptNumber }) })
+      .last()
+    await expect(detail).toBeVisible()
+    await expect(detail.getByText(/masih memiliki 1 unit barang ditolak yang belum diselesaikan/)).toBeVisible()
+
+    await detail.getByRole('button', { name: 'Musnahkan di Tempat' }).click()
+    const destroy = page.getByRole('dialog').filter({ hasText: 'Musnahkan di Tempat' }).last()
+    await expect(destroy).toBeVisible()
+    await expect(destroy.getByText(/tidak pernah masuk stok/)).toBeVisible()
+
+    await destroy.locator('select').first().selectOption('FINANCIAL_CREDIT')
+    await destroy
+      .getByPlaceholder('Tempel tautan foto barang dimusnahkan')
+      .fill('https://evidence.test/destroy-on-site-e2e.jpg')
+    await destroy.locator('tbody select').first().selectOption({ index: 1 })
+    await destroy.locator('tbody input[type="number"]').nth(1).fill('0.3')
+    await destroy.getByPlaceholder('Kondisi barang, saksi, atau nomor berita acara...').fill('Dimusnahkan disaksikan apoteker.')
+    await destroy.getByRole('button', { name: 'Buat Pemusnahan' }).click()
+
+    await expect(destroy).toHaveCount(0, { timeout: 15_000 })
+    await expect(detail.getByText(/Pemusnahan WOF-.* berhasil dibuat dan menunggu persetujuan/)).toBeVisible()
+
+    const wofId = psql(
+      `SELECT id FROM waste.stock_write_offs WHERE source_type = 'GOODS_RECEIPT_REJECTION' AND source_document_id = '${goodsReceiptId}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    const wofNumber = psql(`SELECT write_off_number FROM waste.stock_write_offs WHERE id = '${wofId}';`)
+    expect(wofNumber).toMatch(/^WOF-/)
+    expect(
+      psql(`SELECT deducts_inventory || '|' || status || '|' || write_off_reason || '|' || COALESCE(settlement_scheme, '')
+              FROM waste.stock_write_offs WHERE id = '${wofId}';`),
+    ).toBe('false|SUBMITTED|QC_REJECTED_DESTROY_ON_SITE|FINANCIAL_CREDIT')
+    expect(
+      psql(`SELECT COALESCE(evidence_photo_url, '') FROM waste.stock_write_offs WHERE id = '${wofId}';`),
+    ).toBe('https://evidence.test/destroy-on-site-e2e.jpg')
+    expect(
+      psql(`SELECT rejected_resolved_quantity::text FROM purchasing.goods_receipt_items
+              WHERE goods_receipt_id = '${goodsReceiptId}' AND quantity_rejected > 0;`),
+    ).toBe('1.0000')
+    // The non-stock line carries no batch because rejected goods never entered stock.
+    expect(psql(`SELECT COALESCE(batch_id::text, '') FROM waste.stock_write_off_items WHERE stock_write_off_id = '${wofId}';`)).toBe('')
+
+    // The related write-off surfaces as a badge in the receipt detail.
+    const badge = detail.getByRole('link', { name: new RegExp(wofNumber) })
+    await expect(badge).toBeVisible()
+
+    // Approving the write-off must issue the financial debit note atomically
+    // without reducing any batch balance.
+    const stockBefore = psql(
+      `SELECT COALESCE(SUM(bs.quantity), 0)::text
+         FROM inventory.batch_stocks bs
+         JOIN inventory.item_batches b ON b.id = bs.batch_id
+        WHERE b.product_id = ${PRODUCT_ID} AND bs.outlet_id = ${OUTLET_ID};`,
+    )
+    await api(page.request, 'POST', `/waste/write-offs/${wofId}/approve`)
+    expect(
+      psql(`SELECT status FROM waste.stock_write_offs WHERE id = '${wofId}';`),
+    ).toBe('APPROVED')
+    expect(
+      psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
+              FROM inventory.batch_stocks bs
+              JOIN inventory.item_batches b ON b.id = bs.batch_id
+             WHERE b.product_id = ${PRODUCT_ID} AND bs.outlet_id = ${OUTLET_ID};`),
+    ).toBe(stockBefore)
+    expect(
+      psql(`SELECT COUNT(*)::text FROM waste.clinical_waste_logs WHERE source_document_id = '${wofId}';`),
+    ).not.toBe('0')
+    const debitNoteNumber = psql(
+      `SELECT debit_note_number FROM purchasing.debit_notes WHERE goods_receipt_id = '${goodsReceiptId}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(debitNoteNumber).toMatch(/^DN-/)
+    expect(
+      psql(`SELECT status FROM purchasing.debit_notes WHERE debit_note_number = '${debitNoteNumber}';`),
+    ).toBe('ISSUED_TO_VENDOR')
+    expect(errors).toEqual([])
+  })
+
 
   test('Combobox AJAX Faktur Pemasok dan Nota Debit mengisi metadata otomatis', async ({ page }) => {
     expect(purchaseOrderNumber).toBeTruthy()

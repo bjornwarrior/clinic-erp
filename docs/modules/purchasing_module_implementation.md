@@ -800,3 +800,18 @@ dengan `DebouncedDocumentSelect` (debounce 300 ms):
   *Combobox AJAX Faktur Pemasok dan Nota Debit mengisi metadata otomatis*
   memverifikasi respons endpoint dan tampilan combobox (nomor `BILL-`, invoice
   vendor, `Selisih`/`Cocok`, sisa kredit) di modal nota debit.
+
+---
+
+## 14. QC GRN — Musnahkan di Tempat & Nota Debit Otomatis (Sprint 3.5 — Desember 2026)
+
+Penerimaan barang dengan kuantitas ditolak kini dapat langsung dimusnahkan di lokasi tanpa pernah masuk stok:
+
+- Endpoint `POST /api/v1/purchasing/receipts/:id/destroy-on-site` (izin `purchasing:receipt:update` **atau** `waste:write_off:create`) menerima `settlement_scheme` (`FINANCIAL_CREDIT` | `REPLACEMENT` | `INTERNAL_LOSS`), `evidence_photo_url` (wajib), `notes`, dan `items[]`.
+- Validasi: setiap `quantity_to_destroy` ≤ `quantity_rejected − rejected_resolved_quantity`. Dalam satu `DBTX`, `rejected_resolved_quantity` dinaikkan dan WOF dibuat dengan `deducts_inventory = false`, `source_type = 'GOODS_RECEIPT_REJECTION'`, alasan `QC_REJECTED_DESTROY_ON_SITE`, status `SUBMITTED`, tanpa `batch_id`.
+- Harga satuan dasar dari GRN dipakai sebagai nilai kerugian informasional. Saat WOF disetujui dan skema `FINANCIAL_CREDIT`, nota debit `DN-YYYYMM-XXXX` diterbitkan otomatis (`ISSUED_TO_VENDOR`) pada transaksi yang sama.
+- Retur fisik dari GRN juga memakai kuota yang sama: `consumeRejectedQuantities` menolak sisa baris non-batch bila kuota `quantity_rejected` sudah habis, sehingga musnah-di-tempat dan nota debit tidak dapat melebihi barang yang benar-benar ditolak.
+- Migrasi menambah `purchasing.goods_receipt_items.rejected_resolved_quantity` + backfill dari nota debit terbit.
+- UI `/purchasing/receipts`: banner peringatan **sisa barang ditolak**, tombol **Musnahkan di Tempat**, modal berisi skema penyelesaian, foto bukti, kuantitas per baris, dan catatan; setelah sukses muncul toast serta badge **Pemusnahan di Tempat Terkait** berisi tautan `WOF-...`.
+
+Pengujian: `TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote`, `TestDebitNoteConsumesRemainingRejectedQuantity` (Go) dan skenario Playwright `QC menolak barang lalu memusnahkan di tempat dan menerbitkan nota debit otomatis` — PASS.
