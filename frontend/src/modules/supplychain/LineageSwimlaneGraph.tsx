@@ -441,7 +441,7 @@ export function LineageSwimlaneGraph({ result, onFocusDocument }: LineageSwimlan
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        className={`relative h-[560px] select-none overflow-hidden bg-[var(--bg-app-alt)] lg:h-[640px] ${
+        className={`relative h-[30vh] select-none overflow-hidden bg-[var(--bg-app-alt)] lg:h-[40vh] ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
