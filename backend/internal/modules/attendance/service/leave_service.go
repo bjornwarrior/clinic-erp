@@ -259,14 +259,14 @@ func (s *Service) DecideLeaveRequest(ctx context.Context, actor attdomain.Actor,
 		}
 		oldValues := map[string]any{"status": before.Status}
 		newValues := map[string]any{
-			"leave_number":   updated.LeaveNumber,
-			"employee_name":  ptrString(updated.EmployeeName),
+			"leave_number":    updated.LeaveNumber,
+			"employee_name":   ptrString(updated.EmployeeName),
 			"leave_type_name": ptrString(updated.LeaveTypeName),
-			"start_date":     updated.StartDate,
-			"end_date":       updated.EndDate,
-			"days_requested": updated.DaysRequested,
-			"status":         updated.Status,
-			"review_note":    strings.TrimSpace(req.Note),
+			"start_date":      updated.StartDate,
+			"end_date":        updated.EndDate,
+			"days_requested":  updated.DaysRequested,
+			"status":          updated.Status,
+			"review_note":     strings.TrimSpace(req.Note),
 		}
 		var reason *string
 		if strings.TrimSpace(req.Note) != "" {

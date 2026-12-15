@@ -52,12 +52,12 @@ func (h *Handler) Options(c echo.Context) error {
 		return handleError(c, err)
 	}
 	return response.JSON(c, http.StatusOK, "Opsi modul attendance berhasil dimuat", map[string]any{
-		"employees":    employees,
-		"shifts":       shifts,
+		"employees":      employees,
+		"shifts":         shifts,
 		"work_locations": locations,
-		"leave_types":  leaveTypes,
-		"outlets":      outlets,
-		"positions":    positions,
+		"leave_types":    leaveTypes,
+		"outlets":        outlets,
+		"positions":      positions,
 	})
 }
 

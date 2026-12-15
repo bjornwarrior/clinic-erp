@@ -11,12 +11,12 @@ import (
 )
 
 type GenerateResult struct {
-	Period           string `json:"period"`
-	Employees        int    `json:"employees"`
-	Created          int    `json:"created"`
-	SkippedHoliday   int    `json:"skipped_holiday"`
-	SkippedNoConfig  int    `json:"skipped_no_config"`
-	SkippedInactive  int    `json:"skipped_no_shift"`
+	Period          string `json:"period"`
+	Employees       int    `json:"employees"`
+	Created         int    `json:"created"`
+	SkippedHoliday  int    `json:"skipped_holiday"`
+	SkippedNoConfig int    `json:"skipped_no_config"`
+	SkippedInactive int    `json:"skipped_no_shift"`
 }
 
 func (s *Service) ListWorkSchedules(ctx context.Context, f repository.WorkScheduleFilter) ([]attdomain.WorkSchedule, int64, error) {

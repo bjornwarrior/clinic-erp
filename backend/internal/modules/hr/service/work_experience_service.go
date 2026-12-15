@@ -9,7 +9,7 @@ import (
 )
 
 type WorkExperienceService struct {
-	repo *repository.WorkExperienceRepository
+	repo  *repository.WorkExperienceRepository
 	audit *AuditService
 }
 
@@ -28,12 +28,20 @@ func (s *WorkExperienceService) Create(ctx context.Context, employeeID string, r
 		return nil, domain.NewAppError(domain.ErrValidation, "INVALID_WORK_EXPERIENCE_DATE", "Tanggal selesai tidak boleh sebelum tanggal mulai")
 	}
 	tx, err := s.repo.Begin(ctx)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := s.repo.Create(ctx, tx, employeeID, req)
-	if err != nil { return nil, err }
-	if err := s.audit.Log(ctx, tx, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "CREATED", actor, nil, res, nil); err != nil { return nil, err }
-	if err := tx.Commit(ctx); err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
+	if err := s.audit.Log(ctx, tx, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "CREATED", actor, nil, res, nil); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 func (s *WorkExperienceService) Update(ctx context.Context, employeeID, id string, req domain.UpsertWorkExperienceRequest, actor AuditActor) (*domain.EmployeeWorkExperience, error) {
@@ -45,20 +53,34 @@ func (s *WorkExperienceService) Update(ctx context.Context, employeeID, id strin
 	}
 	old, _ := s.repo.GetByID(ctx, employeeID, id)
 	tx, err := s.repo.Begin(ctx)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := s.repo.Update(ctx, tx, employeeID, id, req)
-	if err != nil { return nil, err }
-	if err := s.audit.Log(ctx, tx, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "UPDATED", actor, old, res, nil); err != nil { return nil, err }
-	if err := tx.Commit(ctx); err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
+	if err := s.audit.Log(ctx, tx, "EMPLOYEE_WORK_EXPERIENCE", res.ID, &employeeID, "UPDATED", actor, old, res, nil); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 func (s *WorkExperienceService) Delete(ctx context.Context, employeeID, id string, actor AuditActor) error {
 	old, _ := s.repo.GetByID(ctx, employeeID, id)
 	tx, err := s.repo.Begin(ctx)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := s.repo.Delete(ctx, tx, employeeID, id); err != nil { return err }
-	if err := s.audit.Log(ctx, tx, "EMPLOYEE_WORK_EXPERIENCE", id, &employeeID, "DELETED", actor, old, nil, nil); err != nil { return err }
+	if err := s.repo.Delete(ctx, tx, employeeID, id); err != nil {
+		return err
+	}
+	if err := s.audit.Log(ctx, tx, "EMPLOYEE_WORK_EXPERIENCE", id, &employeeID, "DELETED", actor, old, nil, nil); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

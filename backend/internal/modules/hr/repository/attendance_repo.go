@@ -106,11 +106,11 @@ func (r *AttendanceRepository) RecordClockEvent(
 
 	// Find active scheduled shift for employee on workDate
 	var (
-		schedID     *string
-		shiftID     *string
-		shiftStart  *string
-		shiftEnd    *string
-		graceMin    int
+		schedID    *string
+		shiftID    *string
+		shiftStart *string
+		shiftEnd   *string
+		graceMin   int
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT ws.id::text, ws.shift_id::text, sh.start_time::text, sh.end_time::text, sh.grace_minutes

@@ -12,7 +12,9 @@ type AuditQueryService struct {
 	repo *repository.AuditRepository
 }
 
-func NewAuditQueryService(repo *repository.AuditRepository) *AuditQueryService { return &AuditQueryService{repo: repo} }
+func NewAuditQueryService(repo *repository.AuditRepository) *AuditQueryService {
+	return &AuditQueryService{repo: repo}
+}
 
 func (s *AuditQueryService) List(ctx context.Context, f domain.ListHRAuditLogFilter) ([]domain.HRAuditLog, response.PaginationMeta, error) {
 	return s.repo.List(ctx, f)

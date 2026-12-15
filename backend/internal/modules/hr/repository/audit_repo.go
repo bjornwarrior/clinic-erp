@@ -19,21 +19,41 @@ func NewAuditRepository(db *pgxpool.Pool) *AuditRepository { return &AuditReposi
 
 func (r *AuditRepository) List(ctx context.Context, f domain.ListHRAuditLogFilter) ([]domain.HRAuditLog, response.PaginationMeta, error) {
 	page, limit := f.Page, f.Limit
-	if page < 1 { page = 1 }
-	if limit < 1 { limit = 20 }
-	if limit > 100 { limit = 100 }
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
 	offset := (page - 1) * limit
 
 	where := []string{"1=1"}
 	args := []any{}
 	add := func(cond string, v any) { args = append(args, v); where = append(where, fmt.Sprintf(cond, len(args))) }
-	if strings.TrimSpace(f.EntityType) != "" { add("al.entity_type = $%d", strings.TrimSpace(f.EntityType)) }
-	if strings.TrimSpace(f.EntityID) != "" { add("al.entity_id = $%d", strings.TrimSpace(f.EntityID)) }
-	if f.EmployeeID != nil && *f.EmployeeID != "" { add("al.employee_id = $%d::uuid", *f.EmployeeID) }
-	if f.ActorUserID != nil && *f.ActorUserID != "" { add("al.actor_user_id = $%d::uuid", *f.ActorUserID) }
-	if strings.TrimSpace(f.Action) != "" { add("al.action = $%d", strings.TrimSpace(f.Action)) }
-	if f.DateFrom != nil && *f.DateFrom != "" { add("al.created_at >= $%d::timestamptz", *f.DateFrom) }
-	if f.DateTo != nil && *f.DateTo != "" { add("al.created_at <= $%d::timestamptz", *f.DateTo) }
+	if strings.TrimSpace(f.EntityType) != "" {
+		add("al.entity_type = $%d", strings.TrimSpace(f.EntityType))
+	}
+	if strings.TrimSpace(f.EntityID) != "" {
+		add("al.entity_id = $%d", strings.TrimSpace(f.EntityID))
+	}
+	if f.EmployeeID != nil && *f.EmployeeID != "" {
+		add("al.employee_id = $%d::uuid", *f.EmployeeID)
+	}
+	if f.ActorUserID != nil && *f.ActorUserID != "" {
+		add("al.actor_user_id = $%d::uuid", *f.ActorUserID)
+	}
+	if strings.TrimSpace(f.Action) != "" {
+		add("al.action = $%d", strings.TrimSpace(f.Action))
+	}
+	if f.DateFrom != nil && *f.DateFrom != "" {
+		add("al.created_at >= $%d::timestamptz", *f.DateFrom)
+	}
+	if f.DateTo != nil && *f.DateTo != "" {
+		add("al.created_at <= $%d::timestamptz", *f.DateTo)
+	}
 
 	whereSQL := strings.Join(where, " AND ")
 	var total int64
@@ -66,11 +86,17 @@ func (r *AuditRepository) List(ctx context.Context, f domain.ListHRAuditLogFilte
 			&a.ActorUserID, &a.ActorEmployeeID, &a.ActorName, &a.ChangedFields, &oldB, &newB, &a.Reason, &a.CreatedAt); err != nil {
 			return nil, response.PaginationMeta{}, err
 		}
-		if len(oldB) > 0 { _ = json.Unmarshal(oldB, &a.OldValues) }
-		if len(newB) > 0 { _ = json.Unmarshal(newB, &a.NewValues) }
+		if len(oldB) > 0 {
+			_ = json.Unmarshal(oldB, &a.OldValues)
+		}
+		if len(newB) > 0 {
+			_ = json.Unmarshal(newB, &a.NewValues)
+		}
 		out = append(out, a)
 	}
 	totalPages := int((total + int64(limit) - 1) / int64(limit))
-	if totalPages == 0 { totalPages = 1 }
+	if totalPages == 0 {
+		totalPages = 1
+	}
 	return out, response.PaginationMeta{Page: page, Limit: limit, TotalItems: total, TotalPages: totalPages}, rows.Err()
 }

@@ -104,11 +104,17 @@ func (h *MedicalHandler) CreateScheduleConfig(c echo.Context) error {
 
 func (h *MedicalHandler) UpdateScheduleConfig(c echo.Context) error {
 	id, err := parseUUIDParam(c, "id")
-	if err != nil { return response.Error(c, http.StatusBadRequest, "ID konfigurasi jadwal harus UUID valid", "INVALID_UUID") }
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID konfigurasi jadwal harus UUID valid", "INVALID_UUID")
+	}
 	var req domain.UpsertScheduleConfigRequest
-	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON konfigurasi jadwal tidak valid", "INVALID_JSON") }
+	if err := c.Bind(&req); err != nil {
+		return response.Error(c, http.StatusBadRequest, "Format JSON konfigurasi jadwal tidak valid", "INVALID_JSON")
+	}
 	item, err := h.svc.UpdateScheduleConfig(service.WithActor(c.Request().Context(), actorFrom(c)), id, req)
-	if err != nil { return handleError(c, err) }
+	if err != nil {
+		return handleError(c, err)
+	}
 	return response.JSON(c, http.StatusOK, "Konfigurasi kuota praktik berhasil diperbarui", item)
 }
 
@@ -157,38 +163,78 @@ func (h *MedicalHandler) CreateEducation(c echo.Context) error {
 
 func (h *MedicalHandler) DeleteMedicalDetail(c echo.Context) error {
 	empID, err := parseUUIDParam(c, "id")
-	if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
-	if err := h.svc.DeleteMedicalDetail(service.WithActor(c.Request().Context(), actorFrom(c)), empID); err != nil { return handleError(c, err) }
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	if err := h.svc.DeleteMedicalDetail(service.WithActor(c.Request().Context(), actorFrom(c)), empID); err != nil {
+		return handleError(c, err)
+	}
 	return response.JSON(c, http.StatusOK, "Data medis praktisi berhasil dihapus", nil)
 }
 
 func (h *MedicalHandler) UpdateCertification(c echo.Context) error {
-	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
-	certID, err := parseUUIDParam(c, "certId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID sertifikasi harus UUID valid", "INVALID_UUID") }
+	empID, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	certID, err := parseUUIDParam(c, "certId")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID sertifikasi harus UUID valid", "INVALID_UUID")
+	}
 	var req domain.UpsertCertificationRequest
-	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON sertifikasi tidak valid", "INVALID_JSON") }
+	if err := c.Bind(&req); err != nil {
+		return response.Error(c, http.StatusBadRequest, "Format JSON sertifikasi tidak valid", "INVALID_JSON")
+	}
 	item, err := h.svc.UpdateCertification(service.WithActor(c.Request().Context(), actorFrom(c)), empID, certID, req)
-	if err != nil { return handleError(c, err) }
+	if err != nil {
+		return handleError(c, err)
+	}
 	return response.JSON(c, http.StatusOK, "Sertifikasi berhasil diperbarui", item)
 }
 func (h *MedicalHandler) DeleteCertification(c echo.Context) error {
-	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
-	certID, err := parseUUIDParam(c, "certId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID sertifikasi harus UUID valid", "INVALID_UUID") }
-	if err := h.svc.DeleteCertification(service.WithActor(c.Request().Context(), actorFrom(c)), empID, certID); err != nil { return handleError(c, err) }
+	empID, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	certID, err := parseUUIDParam(c, "certId")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID sertifikasi harus UUID valid", "INVALID_UUID")
+	}
+	if err := h.svc.DeleteCertification(service.WithActor(c.Request().Context(), actorFrom(c)), empID, certID); err != nil {
+		return handleError(c, err)
+	}
 	return response.JSON(c, http.StatusOK, "Sertifikasi berhasil dihapus", nil)
 }
 func (h *MedicalHandler) UpdateEducation(c echo.Context) error {
-	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
-	eduID, err := parseUUIDParam(c, "eduId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID pendidikan harus UUID valid", "INVALID_UUID") }
+	empID, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	eduID, err := parseUUIDParam(c, "eduId")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID pendidikan harus UUID valid", "INVALID_UUID")
+	}
 	var req domain.UpsertEducationRequest
-	if err := c.Bind(&req); err != nil { return response.Error(c, http.StatusBadRequest, "Format JSON pendidikan tidak valid", "INVALID_JSON") }
+	if err := c.Bind(&req); err != nil {
+		return response.Error(c, http.StatusBadRequest, "Format JSON pendidikan tidak valid", "INVALID_JSON")
+	}
 	item, err := h.svc.UpdateEducation(service.WithActor(c.Request().Context(), actorFrom(c)), empID, eduID, req)
-	if err != nil { return handleError(c, err) }
+	if err != nil {
+		return handleError(c, err)
+	}
 	return response.JSON(c, http.StatusOK, "Pendidikan berhasil diperbarui", item)
 }
 func (h *MedicalHandler) DeleteEducation(c echo.Context) error {
-	empID, err := parseUUIDParam(c, "id"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID") }
-	eduID, err := parseUUIDParam(c, "eduId"); if err != nil { return response.Error(c, http.StatusBadRequest, "ID pendidikan harus UUID valid", "INVALID_UUID") }
-	if err := h.svc.DeleteEducation(service.WithActor(c.Request().Context(), actorFrom(c)), empID, eduID); err != nil { return handleError(c, err) }
+	empID, err := parseUUIDParam(c, "id")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID karyawan harus UUID valid", "INVALID_UUID")
+	}
+	eduID, err := parseUUIDParam(c, "eduId")
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, "ID pendidikan harus UUID valid", "INVALID_UUID")
+	}
+	if err := h.svc.DeleteEducation(service.WithActor(c.Request().Context(), actorFrom(c)), empID, eduID); err != nil {
+		return handleError(c, err)
+	}
 	return response.JSON(c, http.StatusOK, "Pendidikan berhasil dihapus", nil)
 }

@@ -119,27 +119,27 @@ type AttendanceLog struct {
 }
 
 type DailyAttendance struct {
-	ID                   string     `json:"id"`
-	EmployeeID           string     `json:"employee_id"`
-	EmployeeName         *string    `json:"employee_name,omitempty"`
-	EmployeeNumber       *string    `json:"employee_number,omitempty"`
-	PositionName         *string    `json:"position_name,omitempty"`
-	JobLevelName         *string    `json:"job_level_name,omitempty"`
-	WorkDate             string     `json:"work_date"`
-	ScheduleID           *string    `json:"schedule_id"`
-	ShiftID              *int       `json:"shift_id"`
-	ShiftName            *string    `json:"shift_name,omitempty"`
-	ShiftCode            *string    `json:"shift_code,omitempty"`
-	ShiftStart           *string    `json:"shift_start,omitempty"`
-	ShiftEnd             *string    `json:"shift_end,omitempty"`
-	OutletID             *int       `json:"outlet_id"`
-	OutletCode           *string    `json:"outlet_code,omitempty"`
-	OutletName           *string    `json:"outlet_name,omitempty"`
-	ClockInAt            *time.Time `json:"clock_in_at"`
-	ClockOutAt           *time.Time `json:"clock_out_at"`
-	ClockInLogID         *string    `json:"clock_in_log_id"`
-	ClockOutLogID        *string    `json:"clock_out_log_id"`
-	WorkLocationID       *int       `json:"work_location_id"`
+	ID                       string     `json:"id"`
+	EmployeeID               string     `json:"employee_id"`
+	EmployeeName             *string    `json:"employee_name,omitempty"`
+	EmployeeNumber           *string    `json:"employee_number,omitempty"`
+	PositionName             *string    `json:"position_name,omitempty"`
+	JobLevelName             *string    `json:"job_level_name,omitempty"`
+	WorkDate                 string     `json:"work_date"`
+	ScheduleID               *string    `json:"schedule_id"`
+	ShiftID                  *int       `json:"shift_id"`
+	ShiftName                *string    `json:"shift_name,omitempty"`
+	ShiftCode                *string    `json:"shift_code,omitempty"`
+	ShiftStart               *string    `json:"shift_start,omitempty"`
+	ShiftEnd                 *string    `json:"shift_end,omitempty"`
+	OutletID                 *int       `json:"outlet_id"`
+	OutletCode               *string    `json:"outlet_code,omitempty"`
+	OutletName               *string    `json:"outlet_name,omitempty"`
+	ClockInAt                *time.Time `json:"clock_in_at"`
+	ClockOutAt               *time.Time `json:"clock_out_at"`
+	ClockInLogID             *string    `json:"clock_in_log_id"`
+	ClockOutLogID            *string    `json:"clock_out_log_id"`
+	WorkLocationID           *int       `json:"work_location_id"`
 	TotalWorkMinutes         *int       `json:"total_work_minutes"`
 	LateMinutes              int        `json:"late_minutes"`
 	EarlyLeaveMinutes        int        `json:"early_leave_minutes"`
@@ -152,13 +152,13 @@ type DailyAttendance struct {
 	EarlyLeavePermitNumber   *string    `json:"early_leave_permit_number,omitempty"`
 	EarlyLeavePermittedTime  *string    `json:"early_leave_permitted_time,omitempty"`
 	OvertimeMinutes          int        `json:"overtime_minutes"`
-	Status               string     `json:"status"`
-	IsVerified           bool       `json:"is_verified"`
-	VerifiedByEmployeeID *string    `json:"verified_by_employee_id"`
-	VerifiedByName       *string    `json:"verified_by_name,omitempty"`
-	VerifiedAt           *time.Time `json:"verified_at"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	Status                   string     `json:"status"`
+	IsVerified               bool       `json:"is_verified"`
+	VerifiedByEmployeeID     *string    `json:"verified_by_employee_id"`
+	VerifiedByName           *string    `json:"verified_by_name,omitempty"`
+	VerifiedAt               *time.Time `json:"verified_at"`
+	CreatedAt                time.Time  `json:"created_at"`
+	UpdatedAt                time.Time  `json:"updated_at"`
 }
 
 type AttendanceCorrection struct {
@@ -234,14 +234,14 @@ type LeaveRequest struct {
 }
 
 type MonthlyAttendanceSummary struct {
-	ID                    string     `json:"id"`
-	EmployeeID            string     `json:"employee_id"`
-	EmployeeName          *string    `json:"employee_name,omitempty"`
-	EmployeeNumber        *string    `json:"employee_number,omitempty"`
-	PositionName          *string    `json:"position_name,omitempty"`
-	OutletID              *int       `json:"outlet_id,omitempty"`
-	OutletName            *string    `json:"outlet_name,omitempty"`
-	Period                string     `json:"period"`
+	ID                            string     `json:"id"`
+	EmployeeID                    string     `json:"employee_id"`
+	EmployeeName                  *string    `json:"employee_name,omitempty"`
+	EmployeeNumber                *string    `json:"employee_number,omitempty"`
+	PositionName                  *string    `json:"position_name,omitempty"`
+	OutletID                      *int       `json:"outlet_id,omitempty"`
+	OutletName                    *string    `json:"outlet_name,omitempty"`
+	Period                        string     `json:"period"`
 	TotalWorkDays                 int        `json:"total_work_days"`
 	TotalLateMinutes              int        `json:"total_late_minutes"`
 	TotalEarlyLeaveMinutes        int        `json:"total_early_leave_minutes"`
@@ -249,33 +249,33 @@ type MonthlyAttendanceSummary struct {
 	TotalExcusedEarlyLeaveMinutes int        `json:"total_excused_early_leave_minutes"`
 	TotalTimePermitCount          int        `json:"total_time_permit_count"`
 	TotalLeaveDays                float64    `json:"total_leave_days"`
-	TotalOvertimeMinutes  int        `json:"total_overtime_minutes"`
-	TotalAbsentDays       float64    `json:"total_absent_days"`
-	TotalOfficialDutyDays float64    `json:"total_official_duty_days"`
-	ProcessedAt           *time.Time `json:"processed_at"`
-	IsLocked              bool       `json:"is_locked"`
-	LockedAt              *time.Time `json:"locked_at"`
-	CreatedAt             time.Time  `json:"created_at"`
-	UpdatedAt             time.Time  `json:"updated_at"`
+	TotalOvertimeMinutes          int        `json:"total_overtime_minutes"`
+	TotalAbsentDays               float64    `json:"total_absent_days"`
+	TotalOfficialDutyDays         float64    `json:"total_official_duty_days"`
+	ProcessedAt                   *time.Time `json:"processed_at"`
+	IsLocked                      bool       `json:"is_locked"`
+	LockedAt                      *time.Time `json:"locked_at"`
+	CreatedAt                     time.Time  `json:"created_at"`
+	UpdatedAt                     time.Time  `json:"updated_at"`
 }
 
 type AttendanceAuditLog struct {
-	ID             int64          `json:"id"`
-	EntityType     string         `json:"entity_type"`
-	EntityID       string         `json:"entity_id"`
-	Action         string         `json:"action"`
-	EmployeeID     *string        `json:"employee_id"`
-	EmployeeName   *string        `json:"employee_name,omitempty"`
-	EmployeeNumber *string        `json:"employee_number,omitempty"`
-	ActorEmployeeID *string       `json:"actor_employee_id"`
-	ActorName      *string        `json:"actor_name,omitempty"`
-	ActorPosition  *string        `json:"actor_position,omitempty"`
-	OutletID       *int           `json:"outlet_id"`
-	OutletName     *string        `json:"outlet_name,omitempty"`
-	Reason         *string        `json:"reason"`
-	OldValues      map[string]any `json:"old_values"`
-	NewValues      map[string]any `json:"new_values"`
-	CreatedAt      time.Time      `json:"created_at"`
+	ID              int64          `json:"id"`
+	EntityType      string         `json:"entity_type"`
+	EntityID        string         `json:"entity_id"`
+	Action          string         `json:"action"`
+	EmployeeID      *string        `json:"employee_id"`
+	EmployeeName    *string        `json:"employee_name,omitempty"`
+	EmployeeNumber  *string        `json:"employee_number,omitempty"`
+	ActorEmployeeID *string        `json:"actor_employee_id"`
+	ActorName       *string        `json:"actor_name,omitempty"`
+	ActorPosition   *string        `json:"actor_position,omitempty"`
+	OutletID        *int           `json:"outlet_id"`
+	OutletName      *string        `json:"outlet_name,omitempty"`
+	Reason          *string        `json:"reason"`
+	OldValues       map[string]any `json:"old_values"`
+	NewValues       map[string]any `json:"new_values"`
+	CreatedAt       time.Time      `json:"created_at"`
 }
 
 type AttendancePermit struct {
@@ -317,13 +317,13 @@ type EmployeeSummary struct {
 }
 
 type ClockToday struct {
-	Employee      EmployeeSummary  `json:"employee"`
-	WorkDate      string           `json:"work_date"`
-	Schedule      *WorkSchedule    `json:"schedule"`
-	Daily         *DailyAttendance `json:"daily"`
-	Shift         *Shift           `json:"shift"`
-	WorkLocation  *WorkLocation    `json:"work_location"`
-	CanClockIn    bool             `json:"can_clock_in"`
-	CanClockOut   bool             `json:"can_clock_out"`
-	ServerTime    time.Time        `json:"server_time"`
+	Employee     EmployeeSummary  `json:"employee"`
+	WorkDate     string           `json:"work_date"`
+	Schedule     *WorkSchedule    `json:"schedule"`
+	Daily        *DailyAttendance `json:"daily"`
+	Shift        *Shift           `json:"shift"`
+	WorkLocation *WorkLocation    `json:"work_location"`
+	CanClockIn   bool             `json:"can_clock_in"`
+	CanClockOut  bool             `json:"can_clock_out"`
+	ServerTime   time.Time        `json:"server_time"`
 }

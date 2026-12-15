@@ -65,9 +65,9 @@ type CreateWorkScheduleRequest struct {
 }
 
 type UpdateWorkScheduleRequest struct {
-	OutletID   *int   `json:"outlet_id"`
-	ShiftID    *int   `json:"shift_id"`
-	IsFloating *bool  `json:"is_floating"`
+	OutletID   *int    `json:"outlet_id"`
+	ShiftID    *int    `json:"shift_id"`
+	IsFloating *bool   `json:"is_floating"`
 	Status     *string `json:"status"`
 	Reason     string  `json:"reason"`
 }
@@ -156,22 +156,22 @@ type DecideCorrectionRequest struct {
 // -----------------------------------------------------------------------------
 
 type UpsertLeaveBalanceRequest struct {
-	EmployeeID  string  `json:"employee_id"`
-	LeaveTypeID int     `json:"leave_type_id"`
-	PeriodYear  int16   `json:"period_year"`
+	EmployeeID   string  `json:"employee_id"`
+	LeaveTypeID  int     `json:"leave_type_id"`
+	PeriodYear   int16   `json:"period_year"`
 	EntitledDays float64 `json:"entitled_days"`
 }
 
 type LeaveRequestFilter struct {
-	Status     string
+	Status      string
 	LeaveTypeID *int
-	OutletID   *int
-	EmployeeID string
-	Search     string
-	DateFrom   string
-	DateTo     string
-	Page       int
-	Limit      int
+	OutletID    *int
+	EmployeeID  string
+	Search      string
+	DateFrom    string
+	DateTo      string
+	Page        int
+	Limit       int
 }
 
 type CreateLeaveRequest struct {
@@ -194,13 +194,13 @@ type DecideLeaveRequest struct {
 // -----------------------------------------------------------------------------
 
 type MonthlyFilter struct {
-	Period   string
-	OutletID *int
+	Period     string
+	OutletID   *int
 	PositionID *int
-	Locked   *bool
-	Search   string
-	Page     int
-	Limit    int
+	Locked     *bool
+	Search     string
+	Page       int
+	Limit      int
 }
 
 type GenerateMonthlyRequest struct {

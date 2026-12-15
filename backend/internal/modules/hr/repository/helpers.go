@@ -57,11 +57,15 @@ func decimalZeroIfNil(v *decimal.Decimal) decimal.Decimal {
 }
 
 func nullableInt(v *int) *int {
-	if v == nil { return nil }
+	if v == nil {
+		return nil
+	}
 	return v
 }
 
 func nullableInt16(v *int16) *int16 {
-	if v == nil { return nil }
+	if v == nil {
+		return nil
+	}
 	return v
 }

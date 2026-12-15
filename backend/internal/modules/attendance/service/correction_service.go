@@ -106,11 +106,11 @@ func (s *Service) CreateCorrection(ctx context.Context, actor attdomain.Actor, r
 		}
 		reason := strings.TrimSpace(req.Reason)
 		newValues := map[string]any{
-			"employee_name": ptrString(row.EmployeeName),
-			"work_date":     ptrString(row.WorkDate),
+			"employee_name":   ptrString(row.EmployeeName),
+			"work_date":       ptrString(row.WorkDate),
 			"correction_type": correctionType,
-			"reason":        reason,
-			"status":        row.Status,
+			"reason":          reason,
+			"status":          row.Status,
 		}
 		if err := s.recordAudit(ctx, tx, actor, "CORRECTION", row.ID, "CREATED",
 			&employeeID, nil, &reason, nil, newValues); err != nil {
