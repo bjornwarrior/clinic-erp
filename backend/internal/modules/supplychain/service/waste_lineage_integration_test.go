@@ -30,8 +30,8 @@ func TestWasteLineageConnectsWriteOffAndManifest(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 
-	var userID, categoryID string
-	var companyID, outletID, productID, unitID, vendorID int
+	var userID string
+	var wasteTypeID, companyID, outletID, productID, unitID, vendorID int
 	if err := pool.QueryRow(ctx, `SELECT id::text FROM iam.users ORDER BY created_at LIMIT 1`).Scan(&userID); err != nil {
 		t.Fatalf("cari pengguna: %v", err)
 	}
@@ -46,12 +46,12 @@ func TestWasteLineageConnectsWriteOffAndManifest(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT id FROM master.vendors WHERE is_active = true ORDER BY id LIMIT 1`).Scan(&vendorID); err != nil {
 		t.Fatalf("cari pemasok: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `INSERT INTO waste.waste_categories
-		(category_code, category_name, hazard_classification, max_storage_days, default_unit_code, is_active)
-		VALUES ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'PHARMACEUTICAL', 90, 'KG', true)
-		ON CONFLICT (category_code) DO UPDATE SET category_name = EXCLUDED.category_name
-		RETURNING id::text`).Scan(&categoryID); err != nil {
-		t.Fatalf("siapkan kategori limbah: %v", err)
+	if err := pool.QueryRow(ctx, `INSERT INTO master.waste_types
+		(code, name, waste_class, hazard_classification, max_storage_days, default_unit_code, is_active)
+		VALUES ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'B3', 'PHARMACEUTICAL', 90, 'KG', true)
+		ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id`).Scan(&wasteTypeID); err != nil {
+		t.Fatalf("siapkan jenis limbah: %v", err)
 	}
 
 	stamp := time.Now().Format("20060102150405000000")
@@ -85,19 +85,19 @@ func TestWasteLineageConnectsWriteOffAndManifest(t *testing.T) {
 		t.Fatalf("buat pemusnahan: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO waste.stock_write_off_items
-		(stock_write_off_id, item_type, product_id, unit_id, batch_id, waste_category_id,
+		(stock_write_off_id, item_type, product_id, unit_id, batch_id, waste_type_id,
 		 quantity_written_off, unit_cost_of_goods_sold, total_cost_of_goods_sold_loss, estimated_weight_kilogram)
-		VALUES ($1::uuid, 'PRODUCT', $2, $3, $4::uuid, $5::uuid, 1, 100000, 100000, 1)`,
-		wofID, productID, unitID, batchID, categoryID); err != nil {
+		VALUES ($1::uuid, 'PRODUCT', $2, $3, $4::uuid, $5, 1, 100000, 100000, 1)`,
+		wofID, productID, unitID, batchID, wasteTypeID); err != nil {
 		t.Fatalf("buat rincian pemusnahan: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO waste.clinical_waste_logs
-		(waste_log_number, company_id, outlet_id, waste_category_id, source_type,
+		(waste_log_number, company_id, outlet_id, waste_type_id, source_type,
 		 source_document_id, source_document_number, weight_kilogram, container_count, container_type,
 		 generated_at, storage_deadline_at, status, recorded_by_user_id)
-		VALUES ($1, $2, $3, $4::uuid, 'STOCK_WRITE_OFF', $5::uuid, $6, 1, 1, 'BROWN_PHARMA_BAG',
+		VALUES ($1, $2, $3, $4, 'STOCK_WRITE_OFF', $5::uuid, $6, 1, 1, 'KONTAINER_TERTUTUP',
 		 NOW(), NOW() + INTERVAL '90 days', 'HANDED_OVER', $7::uuid) RETURNING id::text`,
-		logNumber, companyID, outletID, categoryID, wofID, wofNumber, userID).Scan(&logID); err != nil {
+		logNumber, companyID, outletID, wasteTypeID, wofID, wofNumber, userID).Scan(&logID); err != nil {
 		t.Fatalf("buat timbulan: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO waste.waste_manifests

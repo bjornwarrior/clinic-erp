@@ -1,7 +1,7 @@
 {
   "entity": "WasteType",
   "icon": "Trash2",
-  "label": "Waste Types",
+  "label": "Jenis Limbah B3 & Kemasan TPS",
   "nav_group": "Master: System \u0026 Ops",
   "package": "wastetype",
   "permission": "master:waste_type:read",

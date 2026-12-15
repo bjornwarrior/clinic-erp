@@ -18,7 +18,6 @@ import type {
   StockWriteOffSummary,
   WasteAuditFilter,
   WasteAuditRow,
-  WasteCategory,
   WasteManifestFilter,
   WasteManifestHandoverInput,
   WasteManifestInput,
@@ -45,10 +44,6 @@ export const wasteApi = {
   options: async () => {
     const res = await apiClient.get<ApiEnvelope<WasteOptions>>('/waste/options')
     return res.data.data
-  },
-  categories: async () => {
-    const res = await apiClient.get<ApiEnvelope<WasteCategory[]>>('/waste/categories')
-    return res.data.data ?? []
   },
 
   // --- Pemusnahan stok ------------------------------------------------------

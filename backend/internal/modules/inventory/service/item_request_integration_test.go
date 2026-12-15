@@ -77,10 +77,10 @@ func TestItemRequestTriageSubstitutionAndRouting(t *testing.T) {
 		Purpose:                "OUTLET_REPLENISHMENT",
 		Urgency:                "URGENT",
 		Items: []domain.ItemRequestItemInput{{
-			ItemType:     "PRODUCT",
-			ProductID:    &f.ProductID,
-			UnitID:       f.UnitID,
-			Quantity:     decimal.NewFromInt(10),
+			ItemType:  "PRODUCT",
+			ProductID: &f.ProductID,
+			UnitID:    f.UnitID,
+			Quantity:  decimal.NewFromInt(10),
 		}},
 	}, f.UserID, nil)
 	if err != nil {
@@ -122,13 +122,13 @@ func TestItemRequestTriageSubstitutionAndRouting(t *testing.T) {
 	substituteReason := "Stok produk asli kosong, dipenuhi merek setara"
 	first, err := svc.FulfillItemRequest(ctx, requestID, domain.FulfillInput{
 		Allocations: []domain.FulfillAllocationInput{{
-			ItemRequestItemID: lineID,
-			Channel:           "STOCK_TRANSFER",
-			Quantity:          decimal.NewFromInt(4),
-			SourceOutletID:    &f.CentralID,
-			FulfilledItemType: "PRODUCT",
+			ItemRequestItemID:  lineID,
+			Channel:            "STOCK_TRANSFER",
+			Quantity:           decimal.NewFromInt(4),
+			SourceOutletID:     &f.CentralID,
+			FulfilledItemType:  "PRODUCT",
 			FulfilledProductID: &f.SubstituteID,
-			UnitID:            f.UnitID,
+			UnitID:             f.UnitID,
 			SubstitutionReason: &substituteReason,
 		}},
 	}, f.UserID)
@@ -157,12 +157,12 @@ func TestItemRequestTriageSubstitutionAndRouting(t *testing.T) {
 	// Pemenuhan kedua: sisa 6 unit melalui permintaan pembelian otomatis.
 	second, err := svc.FulfillItemRequest(ctx, requestID, domain.FulfillInput{
 		Allocations: []domain.FulfillAllocationInput{{
-			ItemRequestItemID: lineID,
-			Channel:           "PURCHASE_REQUEST",
-			Quantity:          decimal.NewFromInt(6),
-			FulfilledItemType: "PRODUCT",
+			ItemRequestItemID:  lineID,
+			Channel:            "PURCHASE_REQUEST",
+			Quantity:           decimal.NewFromInt(6),
+			FulfilledItemType:  "PRODUCT",
 			FulfilledProductID: &f.ProductID,
-			UnitID:            f.UnitID,
+			UnitID:             f.UnitID,
 		}},
 	}, f.UserID)
 	if err != nil {

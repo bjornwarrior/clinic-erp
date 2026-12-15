@@ -23,7 +23,7 @@ import {
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { purchasingApi } from './api'
 import { wasteApi } from '../waste/api'
-import type { WasteCategory } from '../waste/types'
+import type { WasteType } from '../waste/types'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
 import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
 import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
@@ -665,7 +665,7 @@ const SETTLEMENT_SCHEME_OPTIONS = [
 
 interface DestroyRowState {
   quantity: string
-  categoryId: string
+  wasteTypeId: string
   weight: string
 }
 
@@ -688,15 +688,15 @@ function DestroyOnSiteModal({
     for (const item of candidates) {
       initial[item.id] = {
         quantity: String(toNumber(item.rejected_remaining_quantity)),
-        categoryId: '',
+        wasteTypeId: '',
         weight: '0',
       }
     }
     return initial
   })
 
-  const categoriesQuery = useQuery({ queryKey: ['waste-options'], queryFn: () => wasteApi.options() })
-  const categories: WasteCategory[] = (categoriesQuery.data?.categories ?? []).filter((category) => category.is_active)
+  const wasteOptionsQuery = useQuery({ queryKey: ['waste-options'], queryFn: () => wasteApi.options() })
+  const wasteTypes: WasteType[] = (wasteOptionsQuery.data?.waste_types ?? []).filter((wasteType) => wasteType.is_active)
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -706,7 +706,7 @@ function DestroyOnSiteModal({
           return {
             goods_receipt_item_id: item.id,
             quantity_to_destroy: Number(row?.quantity ?? 0),
-            waste_category_id: row?.categoryId ?? '',
+            waste_type_id: Number(row?.wasteTypeId ?? 0),
             estimated_weight_kilogram: Number(row?.weight ?? 0),
           }
         })
@@ -729,7 +729,7 @@ function DestroyOnSiteModal({
     candidates.some((item) => {
       const row = rows[item.id]
       if (!row || Number(row.quantity || 0) <= 0) return false
-      return row.categoryId.trim() === ''
+      return row.wasteTypeId.trim() === ''
     })
 
   return (
@@ -780,7 +780,7 @@ function DestroyOnSiteModal({
                 <th className="px-3 py-2">Item</th>
                 <th className="px-3 py-2 text-right">Sisa Ditolak</th>
                 <th className="px-3 py-2 text-right">Kuantitas Dimusnahkan</th>
-                <th className="px-3 py-2">Kategori Limbah</th>
+                <th className="px-3 py-2">Jenis Limbah B3</th>
                 <th className="px-3 py-2 text-right">Perkiraan Berat (Kg)</th>
               </tr>
             </thead>
@@ -813,18 +813,19 @@ function DestroyOnSiteModal({
                     </td>
                     <td className="px-3 py-2">
                       <SelectInput
-                        value={row?.categoryId ?? ''}
+                        aria-label={`Jenis limbah ${item.item_name}`}
+                        value={row?.wasteTypeId ?? ''}
                         onChange={(event) =>
                           setRows((current) => ({
                             ...current,
-                            [item.id]: { ...current[item.id], categoryId: event.target.value },
+                            [item.id]: { ...current[item.id], wasteTypeId: event.target.value },
                           }))
                         }
                       >
-                        <option value="">Pilih kategori</option>
-                        {categories.map((category) => (
-                          <option key={category.id} value={category.id}>
-                            {category.category_name}
+                        <option value="">Pilih jenis limbah</option>
+                        {wasteTypes.map((wasteType) => (
+                          <option key={wasteType.id} value={wasteType.id}>
+                            {wasteType.name}
                           </option>
                         ))}
                       </SelectInput>

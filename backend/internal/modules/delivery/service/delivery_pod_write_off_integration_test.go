@@ -119,7 +119,7 @@ func TestDeliveryPodDamageCreatesWriteOff(t *testing.T) {
 			for _, wofID := range wofIDs {
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_manifest_items WHERE stock_write_off_id = $1::uuid`, wofID)
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.clinical_waste_logs WHERE source_document_id = $1::uuid`, wofID)
-				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_audit_logs WHERE entity_id = $1::uuid`, wofID)
+				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_audit_logs WHERE entity_id = $1::text`, wofID)
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id = $1::uuid`, wofID)
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.stock_write_offs WHERE id = $1::uuid`, wofID)
 			}

@@ -45,6 +45,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/master/unitconversion"
 	"github.com/username/project-erp/backend/internal/modules/master/vendor"
 	"github.com/username/project-erp/backend/internal/modules/master/vendorcategory"
+	"github.com/username/project-erp/backend/internal/modules/master/wastecontainertype"
 	"github.com/username/project-erp/backend/internal/modules/master/wastetype"
 )
 
@@ -91,6 +92,7 @@ func RegisterGeneratedRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middlewar
 	vendorcategory.NewHandler(vendorcategory.NewService(vendorcategory.NewRepository(db))).RegisterRoutes(v1, mw)
 	vendor.NewHandler(vendor.NewService(vendor.NewRepository(db))).RegisterRoutes(v1, mw)
 	wastetype.NewHandler(wastetype.NewService(wastetype.NewRepository(db))).RegisterRoutes(v1, mw)
+	wastecontainertype.NewHandler(wastecontainertype.NewService(wastecontainertype.NewRepository(db))).RegisterRoutes(v1, mw)
 }
 
 // GeneratedResources exposes generated permission metadata so IAM can merge it
@@ -138,6 +140,7 @@ func GeneratedResources() []iam.ResourceDef {
 		vendorcategory.ResourceDefinition(),
 		vendor.ResourceDefinition(),
 		wastetype.ResourceDefinition(),
+		wastecontainertype.ResourceDefinition(),
 	}
 }
 

@@ -23,6 +23,7 @@ function cleanParams(params: ListProductFilter): Record<string, string | number 
   if (params.requires_prescription === true || params.requires_prescription === false) clean.requires_prescription = params.requires_prescription
   if (params.is_preorder === true || params.is_preorder === false) clean.is_preorder = params.is_preorder
   if (params.is_active === true || params.is_active === false) clean.is_active = params.is_active
+  if (params.default_waste_type_id !== undefined && params.default_waste_type_id !== '') clean.default_waste_type_id = params.default_waste_type_id
   return clean
 }
 

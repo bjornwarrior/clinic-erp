@@ -6,36 +6,49 @@ import (
 )
 
 type WasteType struct {
-	ID         int       `json:"id"`
-	Code       string    `json:"code"`
-	Name       string    `json:"name"`
-	WasteClass string    `json:"waste_class"`
-	IsActive   bool      `json:"is_active"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID                   int       `json:"id"`
+	Code                 string    `json:"code"`
+	Name                 string    `json:"name"`
+	WasteClass           string    `json:"waste_class"`
+	HazardClassification string    `json:"hazard_classification"`
+	MaxStorageDays       int       `json:"max_storage_days"`
+	DefaultUnitCode      string    `json:"default_unit_code"`
+	HandlingInstructions string    `json:"handling_instructions"`
+	IsActive             bool      `json:"is_active"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 type CreateWasteTypeRequest struct {
-	Code       string `json:"code" validate:"required,max=30"`
-	Name       string `json:"name" validate:"required,max=150"`
-	WasteClass string `json:"waste_class" validate:"omitempty,max=20"`
-	IsActive   bool   `json:"is_active" validate:"omitempty"`
+	Code                 string `json:"code" validate:"required,max=30"`
+	Name                 string `json:"name" validate:"required,max=150"`
+	WasteClass           string `json:"waste_class" validate:"omitempty,max=20"`
+	HazardClassification string `json:"hazard_classification" validate:"required,oneof=INFECTIOUS SHARPS PHARMACEUTICAL CONTAMINATED_PACKAGING CHEMICAL GENERAL_MEDICAL"`
+	MaxStorageDays       int    `json:"max_storage_days" validate:"required,min=1"`
+	DefaultUnitCode      string `json:"default_unit_code" validate:"required,max=20"`
+	HandlingInstructions string `json:"handling_instructions" validate:"max=2000"`
+	IsActive             bool   `json:"is_active" validate:"omitempty"`
 }
 
 type UpdateWasteTypeRequest struct {
-	Code       string `json:"code" validate:"required,max=30"`
-	Name       string `json:"name" validate:"required,max=150"`
-	WasteClass string `json:"waste_class" validate:"omitempty,max=20"`
-	IsActive   bool   `json:"is_active" validate:"omitempty"`
+	Code                 string `json:"code" validate:"required,max=30"`
+	Name                 string `json:"name" validate:"required,max=150"`
+	WasteClass           string `json:"waste_class" validate:"omitempty,max=20"`
+	HazardClassification string `json:"hazard_classification" validate:"required,oneof=INFECTIOUS SHARPS PHARMACEUTICAL CONTAMINATED_PACKAGING CHEMICAL GENERAL_MEDICAL"`
+	MaxStorageDays       int    `json:"max_storage_days" validate:"required,min=1"`
+	DefaultUnitCode      string `json:"default_unit_code" validate:"required,max=20"`
+	HandlingInstructions string `json:"handling_instructions" validate:"max=2000"`
+	IsActive             bool   `json:"is_active" validate:"omitempty"`
 }
 
 type ListWasteTypeFilter struct {
-	Search    string `query:"search"`
-	Page      int    `query:"page"`
-	Limit     int    `query:"limit"`
-	SortBy    string `query:"sort_by"`
-	SortOrder string `query:"sort_order"`
-	IsActive  *bool  `query:"is_active"`
+	Search               string `query:"search"`
+	Page                 int    `query:"page"`
+	Limit                int    `query:"limit"`
+	SortBy               string `query:"sort_by"`
+	SortOrder            string `query:"sort_order"`
+	IsActive             *bool  `query:"is_active"`
+	HazardClassification string `query:"hazard_classification"`
 }
 
 type ListWasteTypeResponse struct {

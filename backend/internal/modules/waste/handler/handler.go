@@ -120,28 +120,6 @@ func (h *Handler) Options(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "pilihan modul limbah berhasil dimuat", data)
 }
 
-func (h *Handler) ListCategories(c echo.Context) error {
-	items, err := h.service.Categories(c.Request().Context())
-	if err != nil {
-		return h.writeError(c, err, "gagal memuat kategori limbah")
-	}
-	return response.JSON(c, http.StatusOK, "kategori limbah berhasil dimuat", items)
-}
-
-func (h *Handler) SaveCategory(c echo.Context) error {
-	var input domain.WasteCategoryInput
-	if err := c.Bind(&input); err != nil {
-		return response.JSON(c, http.StatusBadRequest, "data kategori limbah tidak valid", nil)
-	}
-	actorID, _ := h.actor(c)
-	id := c.Param("id")
-	savedID, err := h.service.SaveCategory(c.Request().Context(), id, input, actorID)
-	if err != nil {
-		return h.writeError(c, err, "gagal menyimpan kategori limbah")
-	}
-	return response.JSON(c, http.StatusOK, "kategori limbah berhasil disimpan", map[string]string{"id": savedID})
-}
-
 func (h *Handler) ListWriteOffs(c echo.Context) error {
 	var f domain.StockWriteOffFilter
 	if err := c.Bind(&f); err != nil {

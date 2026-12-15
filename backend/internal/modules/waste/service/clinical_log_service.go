@@ -48,8 +48,8 @@ func (s *Service) CreateClinicalLog(ctx context.Context, input domain.ClinicalWa
 	if input.OutletID <= 0 {
 		return "", fmt.Errorf("%w: cabang wajib dipilih", ErrInvalidInput)
 	}
-	if strings.TrimSpace(input.WasteCategoryID) == "" {
-		return "", fmt.Errorf("%w: kategori limbah wajib dipilih", ErrInvalidInput)
+	if input.WasteTypeID <= 0 {
+		return "", fmt.Errorf("%w: jenis limbah wajib dipilih", ErrInvalidInput)
 	}
 	if input.WeightKilogram.LessThanOrEqual(decimal.Zero) {
 		return "", fmt.Errorf("%w: berat timbulan harus lebih dari nol", ErrInvalidInput)
@@ -87,8 +87,12 @@ func (s *Service) UpdateClinicalLog(ctx context.Context, id string, input domain
 		}
 		input.CompanyID = row.CompanyID
 		input.OutletID = row.OutletID
-		if strings.TrimSpace(input.WasteCategoryID) == "" {
-			input.WasteCategoryID = row.WasteCategoryID
+		if input.WasteTypeID <= 0 {
+			input.WasteTypeID = row.WasteTypeID
+		}
+		if input.GeneratedAt == nil {
+			generatedAt := row.GeneratedAt
+			input.GeneratedAt = &generatedAt
 		}
 		if strings.TrimSpace(input.ContainerType) == "" {
 			input.ContainerType = row.ContainerType

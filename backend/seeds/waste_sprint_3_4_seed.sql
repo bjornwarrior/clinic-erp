@@ -1,26 +1,29 @@
 -- =============================================================================
 -- SEEDER SPRINT 3.4 — MODUL LIMBAH MEDIS B3 & PEMUSNAHAN STOK
 -- Idempoten: seluruh INSERT memakai ON CONFLICT ... DO UPDATE / NOT EXISTS.
+-- Master jenis limbah & kemasan TPS berada di schema master dengan Hybrid INT ID.
 -- =============================================================================
 
 BEGIN;
 
 -- -----------------------------------------------------------------------------
--- 1. MASTER KLASIFIKASI LIMBAH MEDIS B3 (KLHK)
+-- 1. MASTER JENIS LIMBAH MEDIS B3 (KLHK) DI SCHEMA MASTER
 -- -----------------------------------------------------------------------------
-INSERT INTO waste.waste_categories
-    (category_code, category_name, hazard_classification, max_storage_days, default_unit_code, handling_instructions, is_active)
+INSERT INTO master.waste_types
+    (code, name, waste_class, hazard_classification, max_storage_days,
+     default_unit_code, handling_instructions, is_active)
 VALUES
-    ('A337-1', 'Limbah Infeksius & Benda Tajam', 'INFECTIOUS', 2, 'KG',
+    ('A337-1', 'Limbah Infeksius & Benda Tajam', 'MEDICAL', 'INFECTIOUS', 2, 'KG',
      'Simpan maksimal 2 hari pada suhu ruang atau 90 hari pada cold storage. Gunakan safety box tahan tusuk dan kantong biohazard kuning.', true),
-    ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'PHARMACEUTICAL', 90, 'KG',
+    ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'B3', 'PHARMACEUTICAL', 90, 'KG',
      'Pisahkan dari limbah infeksius. Simpan pada wadah cokelat kedap dan serahkan hanya kepada transporter berizin KLHK.', true),
-    ('B104d', 'Kemasan & Vial Bekas Terkontaminasi', 'CONTAMINATED_PACKAGING', 90, 'KG',
+    ('B104d', 'Kemasan & Vial Bekas Terkontaminasi', 'B3', 'CONTAMINATED_PACKAGING', 90, 'KG',
      'Vial dan kemasan bekas injeksi wajib dikumpulkan tertutup, diberi label tanggal, dan direkonsiliasi dengan pemakaian tindakan.', true),
-    ('A337-3', 'Bahan Kimia & Reagen Medis', 'CHEMICAL', 90, 'KG',
+    ('A337-3', 'Bahan Kimia & Reagen Medis', 'LIQUID', 'CHEMICAL', 90, 'KG',
      'Simpan dalam drum rigid berventilasi, jauhkan dari bahan mudah terbakar, dan catat lembar keselamatan bahan.', true)
-ON CONFLICT (category_code) DO UPDATE SET
-    category_name = EXCLUDED.category_name,
+ON CONFLICT (code) DO UPDATE SET
+    name = EXCLUDED.name,
+    waste_class = EXCLUDED.waste_class,
     hazard_classification = EXCLUDED.hazard_classification,
     max_storage_days = EXCLUDED.max_storage_days,
     default_unit_code = EXCLUDED.default_unit_code,
@@ -29,17 +32,32 @@ ON CONFLICT (category_code) DO UPDATE SET
     updated_at = CURRENT_TIMESTAMP;
 
 -- -----------------------------------------------------------------------------
+-- 1b. MASTER KEMASAN TPS (MASTER.WASTE_CONTAINER_TYPES)
+-- -----------------------------------------------------------------------------
+INSERT INTO master.waste_container_types (code, name, description, is_active)
+VALUES
+    ('KANTONG_KUNING', 'Kantong Plastik Kuning Medis', 'Kantong biohazard kuning untuk limbah infeksius lunak.', true),
+    ('SAFETY_BOX', 'Safety Box Benda Tajam', 'Wadah tahan tusuk untuk jarum suntik dan benda tajam medis.', true),
+    ('JERIGEN_KIMIA', 'Jerigen Limbah Kimia', 'Jerigen kedap untuk reagen dan bahan kimia medis.', true),
+    ('KONTAINER_TERTUTUP', 'Kontainer Tertutup Vials', 'Kontainer tertutup untuk vial dan kemasan bekas injeksi.', true)
+ON CONFLICT (code) DO UPDATE SET
+    name = EXCLUDED.name,
+    description = EXCLUDED.description,
+    is_active = true,
+    updated_at = CURRENT_TIMESTAMP;
+
+-- -----------------------------------------------------------------------------
 -- 2. PENANDAAN VIAL / KEMASAN WAJIB KEMBALI & TRANSPORTER B3 BERIZIN
 -- -----------------------------------------------------------------------------
 UPDATE master.ingredients
    SET requires_empty_container_return = true,
-       default_waste_category_code = 'B104d',
+       default_waste_type_id = (SELECT id FROM master.waste_types WHERE code = 'B104d'),
        updated_at = CURRENT_TIMESTAMP
  WHERE code IN ('ING-BOTOX-100', 'ING-FILLER-HA', 'ING-SERUM-MESO');
 
 UPDATE master.products
    SET requires_empty_container_return = true,
-       default_waste_category_code = 'B104d',
+       default_waste_type_id = (SELECT id FROM master.waste_types WHERE code = 'B104d'),
        updated_at = CURRENT_TIMESTAMP
  WHERE sku IN ('PRD-SERUM-VITC', 'PRD-COLLAGEN-BOX');
 
@@ -67,8 +85,8 @@ DECLARE
     v_item_name VARCHAR(200);
     v_batch_number VARCHAR(100);
     v_weight NUMERIC(18,4);
-    v_category_b3 UUID;
-    v_category_pharma UUID;
+    v_waste_type_b3 INT;
+    v_waste_type_pharma INT;
     v_write_off UUID;
     v_item UUID;
     v_reservation UUID;
@@ -80,8 +98,8 @@ BEGIN
     SELECT id INTO v_user FROM iam.users WHERE username = 'superadmin' ORDER BY created_at LIMIT 1;
     SELECT id INTO v_company FROM master.companies WHERE code = 'GLORY' LIMIT 1;
     SELECT id INTO v_outlet FROM master.outlets WHERE code = 'OUT-JKT-01' LIMIT 1;
-    SELECT id INTO v_category_b3 FROM waste.waste_categories WHERE category_code = 'B104d';
-    SELECT id INTO v_category_pharma FROM waste.waste_categories WHERE category_code = 'A337-2';
+    SELECT id INTO v_waste_type_b3 FROM master.waste_types WHERE code = 'B104d';
+    SELECT id INTO v_waste_type_pharma FROM master.waste_types WHERE code = 'A337-2';
 
     IF v_user IS NULL OR v_company IS NULL OR v_outlet IS NULL THEN
         RAISE NOTICE 'Seeder limbah: master pengguna/perusahaan/cabang belum tersedia, data demo dilewati.';
@@ -132,10 +150,10 @@ BEGIN
 
     INSERT INTO waste.stock_write_off_items
         (stock_write_off_id, item_type, product_id, ingredient_id, unit_id, batch_id,
-         waste_category_id, quantity_written_off, unit_cost_of_goods_sold,
+         waste_type_id, quantity_written_off, unit_cost_of_goods_sold,
          total_cost_of_goods_sold_loss, estimated_weight_kilogram, notes)
     SELECT v_write_off, v_item_type, v_product_id, v_ingredient_id, v_unit_id, v_batch,
-           v_category_pharma, v_quantity, v_unit_cost,
+           v_waste_type_pharma, v_quantity, v_unit_cost,
            ROUND(v_unit_cost * v_quantity, 4), v_weight,
            'Contoh riwayat pemusnahan batch ' || v_batch_number
      WHERE NOT EXISTS (
@@ -143,13 +161,13 @@ BEGIN
      );
 
     INSERT INTO waste.clinical_waste_logs
-        (waste_log_number, company_id, outlet_id, waste_category_id, source_type,
+        (waste_log_number, company_id, outlet_id, waste_type_id, source_type,
          source_document_id, source_document_number, weight_kilogram, container_count,
          container_type, storage_location_code, generated_at, storage_deadline_at,
          status, recorded_by_user_id, notes)
     VALUES
-        ('LOG-' || v_month || '-0901', v_company, v_outlet, v_category_pharma, 'STOCK_WRITE_OFF',
-         v_write_off, 'WOF-' || v_month || '-0901', v_weight, 2, 'BROWN_PHARMA_BAG',
+        ('LOG-' || v_month || '-0901', v_company, v_outlet, v_waste_type_pharma, 'STOCK_WRITE_OFF',
+         v_write_off, 'WOF-' || v_month || '-0901', v_weight, 2, 'KONTAINER_TERTUTUP',
          'TPS-JKT01-A', NOW() - INTERVAL '8 days', NOW() + INTERVAL '82 days',
          'STORED_IN_TPS', v_user, 'Timbulan otomatis dari pemusnahan stok.')
     ON CONFLICT (waste_log_number) DO UPDATE SET
@@ -175,11 +193,11 @@ BEGIN
     IF v_item IS NULL THEN
         INSERT INTO waste.stock_write_off_items
             (stock_write_off_id, item_type, product_id, ingredient_id, unit_id, batch_id,
-             waste_category_id, quantity_written_off, unit_cost_of_goods_sold,
+             waste_type_id, quantity_written_off, unit_cost_of_goods_sold,
              total_cost_of_goods_sold_loss, estimated_weight_kilogram, notes)
         VALUES
             (v_write_off, v_item_type, v_product_id, v_ingredient_id, v_unit_id, v_batch,
-             v_category_pharma, v_quantity, v_unit_cost,
+             v_waste_type_pharma, v_quantity, v_unit_cost,
              ROUND(v_unit_cost * v_quantity, 4), v_weight,
              'Contoh pengajuan pemusnahan menunggu persetujuan Apoteker.')
         RETURNING id INTO v_item;
@@ -210,18 +228,18 @@ BEGIN
 
     -- 3c. Tiga catatan timbulan TPS cabang.
     INSERT INTO waste.clinical_waste_logs
-        (waste_log_number, company_id, outlet_id, waste_category_id, source_type,
+        (waste_log_number, company_id, outlet_id, waste_type_id, source_type,
          weight_kilogram, container_count, container_type, storage_location_code,
          generated_at, storage_deadline_at, status, recorded_by_user_id, notes)
     VALUES
-        ('LOG-' || v_month || '-0902', v_company, v_outlet, v_category_b3, 'CLINICAL_TREATMENT',
+        ('LOG-' || v_month || '-0902', v_company, v_outlet, v_waste_type_b3, 'CLINICAL_TREATMENT',
          1.2500, 3, 'SAFETY_BOX', 'TPS-JKT01-B', NOW() - INTERVAL '3 days',
          NOW() + INTERVAL '87 days', 'STORED_IN_TPS', v_user, 'Vial bekas tindakan injeksi minggu ini.'),
-        ('LOG-' || v_month || '-0903', v_company, v_outlet, v_category_b3, 'EMPTY_VIAL_COLLECTION',
+        ('LOG-' || v_month || '-0903', v_company, v_outlet, v_waste_type_b3, 'EMPTY_VIAL_COLLECTION',
          0.8000, 2, 'SAFETY_BOX', 'TPS-JKT01-B', NOW() - INTERVAL '2 days',
          NOW() + INTERVAL '88 days', 'STORED_IN_TPS', v_user, 'Kemasan vial Botox dan filler dari perawat.'),
-        ('LOG-' || v_month || '-0904', v_company, v_outlet, v_category_b3, 'MANUAL_TPS_ENTRY',
-         2.1000, 4, 'YELLOW_BIOHAZARD_BAG', 'TPS-JKT01-C', NOW() - INTERVAL '1 day',
+        ('LOG-' || v_month || '-0904', v_company, v_outlet, v_waste_type_b3, 'MANUAL_TPS_ENTRY',
+         2.1000, 4, 'KANTONG_KUNING', 'TPS-JKT01-C', NOW() - INTERVAL '1 day',
          NOW() + INTERVAL '1 day', 'STORED_IN_TPS', v_user, 'Limbah infeksius mendekati batas simpan 2 hari.')
     ON CONFLICT (waste_log_number) DO UPDATE SET
         weight_kilogram = EXCLUDED.weight_kilogram,

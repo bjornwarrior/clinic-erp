@@ -280,9 +280,9 @@ func (s *Service) PreviewGoodsReceiptAllocation(ctx context.Context, input domai
 		sources = append(sources, allocationSource{
 			ItemType: ref.ItemType, ProductID: ref.ProductID, IngredientID: ref.IngredientID,
 			ItemCode: ref.ItemCode, ItemName: ref.ItemName,
-			BaseQuantityAccepted: round4(item.QuantityAccepted.Mul(factor)),
-			BaseUnitCost:         baseUnitCost,
-			WeightGram:           ref.WeightGram,
+			BaseQuantityAccepted:  round4(item.QuantityAccepted.Mul(factor)),
+			BaseUnitCost:          baseUnitCost,
+			WeightGram:            ref.WeightGram,
 			VolumeCubicCentimeter: ref.VolumeCubicCentimeter,
 		})
 	}
@@ -377,12 +377,12 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 	}
 
 	type movementLine struct {
-		itemType    string
-		productID   *int
+		itemType     string
+		productID    *int
 		ingredientID *int
-		quantity    decimal.Decimal
-		unitCost    decimal.Decimal
-		batchID     string
+		quantity     decimal.Decimal
+		unitCost     decimal.Decimal
+		batchID      string
 	}
 	movementLines := make([]movementLine, 0, len(receipt.Items))
 	allocSources := make([]allocationSource, 0, len(receipt.Items))

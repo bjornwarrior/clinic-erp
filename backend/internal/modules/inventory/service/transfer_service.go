@@ -905,9 +905,9 @@ func (s *Service) createTransferDamageWriteOff(ctx context.Context, tx repositor
 	}
 	return s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", transfer.ID, "DAMAGE_WRITE_OFF", &transfer.TargetOutletID, actorID,
 		&notes, nil, auditIdentity(map[string]any{
-			"status":             res.Number,
-			"write_off_number":   res.Number,
-			"source_type":        "Bukti Terima Pengiriman",
-			"shipment_number":    sourceNumber,
+			"status":           res.Number,
+			"write_off_number": res.Number,
+			"source_type":      "Bukti Terima Pengiriman",
+			"shipment_number":  sourceNumber,
 		}, transfer.TransferNumber, "", "", ""))
 }

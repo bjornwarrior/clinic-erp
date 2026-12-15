@@ -78,6 +78,26 @@ function formatUnitOption(option: ReferenceOption): string {
   return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
 }
 
+function useWasteTypeOptions() {
+  return useQuery({
+    queryKey: ['reference-options', '/master/waste-types'],
+    queryFn: async () => {
+      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/waste-types', { params: { limit: 100, is_active: true } })
+      const payload = res.data.data
+      if (Array.isArray(payload)) return payload
+      return payload?.items ?? []
+    },
+    staleTime: 60_000,
+  })
+}
+
+function formatWasteTypeOption(option: ReferenceOption): string {
+  const code = option.code
+  const label = option.name
+  const parts = [code ? '[' + String(code) + ']' : '', label ? String(label) : ''].filter(Boolean)
+  return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
+}
+
 
 export function ProductListPage() {
   const queryClient = useQueryClient()
@@ -90,6 +110,7 @@ export function ProductListPage() {
   const [filterCategoryID, setFilterCategoryID] = useState<number | ''>('')
   const [filterBrandID, setFilterBrandID] = useState<number | ''>('')
   const [filterUnitID, setFilterUnitID] = useState<number | ''>('')
+  const [filterDefaultWasteTypeID, setFilterDefaultWasteTypeID] = useState<number | ''>('')
   const [filterIsTrackedSerial, setFilterIsTrackedSerial] = useState<'true' | 'false' | ''>('')
   const [filterIsTrackedBatch, setFilterIsTrackedBatch] = useState<'true' | 'false' | ''>('')
   const [filterIsRecipe, setFilterIsRecipe] = useState<'true' | 'false' | ''>('')
@@ -99,6 +120,7 @@ export function ProductListPage() {
   const CategoryOptions = useCategoryOptions()
   const BrandOptions = useBrandOptions()
   const UnitOptions = useUnitOptions()
+  const WasteTypeOptions = useWasteTypeOptions()
 
   const filterParams: ListProductFilter = {
     search,
@@ -107,6 +129,7 @@ export function ProductListPage() {
     category_id: filterCategoryID,
     brand_id: filterBrandID,
     unit_id: filterUnitID,
+    default_waste_type_id: filterDefaultWasteTypeID,
     is_tracked_serial: filterIsTrackedSerial === '' ? '' : filterIsTrackedSerial === 'true',
     is_tracked_batch: filterIsTrackedBatch === '' ? '' : filterIsTrackedBatch === 'true',
     is_recipe: filterIsRecipe === '' ? '' : filterIsRecipe === 'true',
@@ -116,7 +139,7 @@ export function ProductListPage() {
   }
 
   const listQuery = useQuery({
-    queryKey: ['master-products', search, page, filterCategoryID, filterBrandID, filterUnitID, filterIsTrackedSerial, filterIsTrackedBatch, filterIsRecipe, filterRequiresPrescription, filterIsPreorder, filterIsActive],
+    queryKey: ['master-products', search, page, filterCategoryID, filterBrandID, filterUnitID, filterDefaultWasteTypeID, filterIsTrackedSerial, filterIsTrackedBatch, filterIsRecipe, filterRequiresPrescription, filterIsPreorder, filterIsActive],
     queryFn: () => productApi.list(filterParams),
   })
 
@@ -227,6 +250,20 @@ export function ProductListPage() {
             ))}
           </select>
           <select
+            aria-label="Filter Jenis Limbah B3 Default"
+            value={filterDefaultWasteTypeID}
+            onChange={(e) => {
+              setFilterDefaultWasteTypeID(e.target.value ? Number(e.target.value) : '')
+              setPage(1)
+            }}
+            className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+          >
+            <option value="">Jenis Limbah B3: Semua</option>
+            {WasteTypeOptions.data?.map((option) => (
+              <option key={option.id} value={option.id}>{formatWasteTypeOption(option)}</option>
+            ))}
+          </select>
+          <select
             aria-label="Filter Is Tracked Serial"
             value={filterIsTrackedSerial}
             onChange={(e) => {
@@ -320,6 +357,7 @@ export function ProductListPage() {
                 <th className="px-5 py-3.5">Category</th>
                 <th className="px-5 py-3.5">Brand</th>
                 <th className="px-5 py-3.5">Unit</th>
+                <th className="px-5 py-3.5">Jenis Limbah B3 Default</th>
                 <th className="px-5 py-3.5">Is Tracked Serial</th>
                 <th className="px-5 py-3.5">Is Tracked Batch</th>
                 <th className="px-5 py-3.5">Is Recipe</th>
@@ -403,6 +441,22 @@ export function ProductListPage() {
                         )}
                         <span className="text-sm font-medium text-[var(--text-primary)]">
                           {item.unit_name || '#' + String(item.unit_id)}
+                        </span>
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-5 py-4 align-top">
+                    {item.default_waste_type_id === null || item.default_waste_type_id === undefined || item.default_waste_type_id === 0 ? (
+                      <span className="text-xs text-[var(--text-secondary)]">-</span>
+                    ) : (
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        {item.default_waste_type_code && (
+                          <span className="rounded-md bg-[var(--primary-soft-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--primary-soft-text)]">
+                            {item.default_waste_type_code}
+                          </span>
+                        )}
+                        <span className="text-sm font-medium text-[var(--text-primary)]">
+                          {item.default_waste_type_name || String(item.default_waste_type_id)}
                         </span>
                       </span>
                     )}

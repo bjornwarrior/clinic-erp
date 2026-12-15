@@ -33,6 +33,9 @@ type Product struct {
 	BrandName            *string   `json:"brand_name,omitempty"`
 	UnitCode             *string   `json:"unit_code,omitempty"`
 	UnitName             *string   `json:"unit_name,omitempty"`
+	DefaultWasteTypeID   *int      `json:"default_waste_type_id"`
+	DefaultWasteTypeCode *string   `json:"default_waste_type_code,omitempty"`
+	DefaultWasteTypeName *string   `json:"default_waste_type_name,omitempty"`
 }
 
 type CreateProductRequest struct {
@@ -52,6 +55,7 @@ type CreateProductRequest struct {
 	IsPreorder           bool    `json:"is_preorder" validate:"omitempty"`
 	PreorderLeadTimeDays *int    `json:"preorder_lead_time_days" validate:"omitempty"`
 	MinStockAlert        float64 `json:"min_stock_alert" validate:"omitempty"`
+	DefaultWasteTypeID   *int    `json:"default_waste_type_id" validate:"omitempty,gt=0"`
 	IsActive             bool    `json:"is_active" validate:"omitempty"`
 }
 
@@ -72,6 +76,7 @@ type UpdateProductRequest struct {
 	IsPreorder           bool    `json:"is_preorder" validate:"omitempty"`
 	PreorderLeadTimeDays *int    `json:"preorder_lead_time_days" validate:"omitempty"`
 	MinStockAlert        float64 `json:"min_stock_alert" validate:"omitempty"`
+	DefaultWasteTypeID   *int    `json:"default_waste_type_id" validate:"omitempty,gt=0"`
 	IsActive             bool    `json:"is_active" validate:"omitempty"`
 }
 
@@ -84,6 +89,7 @@ type ListProductFilter struct {
 	CategoryID           *int   `query:"category_id"`
 	BrandID              *int   `query:"brand_id"`
 	UnitID               *int   `query:"unit_id"`
+	DefaultWasteTypeID   *int   `query:"default_waste_type_id"`
 	IsTrackedSerial      *bool  `query:"is_tracked_serial"`
 	IsTrackedBatch       *bool  `query:"is_tracked_batch"`
 	IsRecipe             *bool  `query:"is_recipe"`

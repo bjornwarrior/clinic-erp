@@ -109,23 +109,9 @@ func (s *Service) prepareWriteOff(ctx context.Context, exec repository.DBTX, inp
 		}
 		batchUsage[batch.BatchID] = used
 
-		categoryID := strings.TrimSpace(raw.WasteCategoryID)
-		if categoryID == "" {
-			if _, _, code, err := s.repo.ProductIdentity(ctx, exec, itemType, batch.ProductID, batch.IngredientID); err == nil && code != "" {
-				if cat, err := s.repo.CategoryByCode(ctx, exec, code); err == nil {
-					categoryID = cat.ID
-				}
-			}
-		}
-		if categoryID == "" {
-			cat, err := s.repo.CategoryByCode(ctx, exec, "A337-2")
-			if err != nil {
-				return nil, fmt.Errorf("%w: kategori limbah default belum tersedia", ErrInvalidInput)
-			}
-			categoryID = cat.ID
-		}
-		if _, err := s.repo.CategoryByID(ctx, exec, categoryID); err != nil {
-			return nil, fmt.Errorf("%w: kategori limbah baris %d tidak ditemukan", ErrInvalidInput, idx+1)
+		wasteTypeID, err := s.resolveWasteType(ctx, exec, raw.WasteTypeID, itemType, batch.ProductID, batch.IngredientID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: jenis limbah baris %d tidak ditemukan", ErrInvalidInput, idx+1)
 		}
 
 		preparedItem := raw
@@ -134,7 +120,8 @@ func (s *Service) prepareWriteOff(ctx context.Context, exec repository.DBTX, inp
 		preparedItem.IngredientID = batch.IngredientID
 		preparedItem.UnitID = batch.UnitID
 		preparedItem.BatchID = batch.BatchID
-		preparedItem.WasteCategoryID = categoryID
+		resolvedWasteTypeID := wasteTypeID
+		preparedItem.WasteTypeID = &resolvedWasteTypeID
 
 		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, exec, preparedItem, input.OutletID)
 		if err != nil {
@@ -175,12 +162,12 @@ func (s *Service) CreateWriteOff(ctx context.Context, input domain.StockWriteOff
 		}
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", newID, "CREATE", actorID, &input.OutletID, nil,
 			nil, map[string]any{
-				"document_number": number,
-				"status":          "DRAFT",
-				"write_off_reason": labelOr(writeOffReasonLabels, input.WriteOffReason, input.WriteOffReason),
-				"reason_notes":    input.ReasonNotes,
-				"item_count":      len(prepared.items),
-				"total_cost_of_goods_sold_loss": prepared.totalLoss.String(),
+				"document_number":                 number,
+				"status":                          "DRAFT",
+				"write_off_reason":                labelOr(writeOffReasonLabels, input.WriteOffReason, input.WriteOffReason),
+				"reason_notes":                    input.ReasonNotes,
+				"item_count":                      len(prepared.items),
+				"total_cost_of_goods_sold_loss":   prepared.totalLoss.String(),
 				"total_estimated_weight_kilogram": prepared.totalWeight.String(),
 			}); err != nil {
 			return err
@@ -217,12 +204,12 @@ func (s *Service) UpdateWriteOff(ctx context.Context, id string, input domain.St
 		return s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "UPDATE", actorID, &row.OutletID, nil,
 			map[string]any{"status": "DRAFT", "write_off_reason": row.WriteOffReason, "reason_notes": row.ReasonNotes},
 			map[string]any{
-				"document_number": row.WriteOffNumber,
-				"status":          "DRAFT",
-				"write_off_reason": labelOr(writeOffReasonLabels, input.WriteOffReason, input.WriteOffReason),
-				"reason_notes":    input.ReasonNotes,
-				"item_count":      len(prepared.items),
-				"total_cost_of_goods_sold_loss": prepared.totalLoss.String(),
+				"document_number":                 row.WriteOffNumber,
+				"status":                          "DRAFT",
+				"write_off_reason":                labelOr(writeOffReasonLabels, input.WriteOffReason, input.WriteOffReason),
+				"reason_notes":                    input.ReasonNotes,
+				"item_count":                      len(prepared.items),
+				"total_cost_of_goods_sold_loss":   prepared.totalLoss.String(),
 				"total_estimated_weight_kilogram": prepared.totalWeight.String(),
 			})
 	})
@@ -269,9 +256,9 @@ func (s *Service) SubmitWriteOff(ctx context.Context, id, actorID string) error 
 		return s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "SUBMIT", actorID, &row.OutletID, nil,
 			map[string]any{"status": labelOr(writeOffStatusLabels, "DRAFT", "DRAFT")},
 			map[string]any{
-				"document_number": row.WriteOffNumber,
-				"status":          labelOr(writeOffStatusLabels, "SUBMITTED", "SUBMITTED"),
-				"item_count":      len(row.Items),
+				"document_number":               row.WriteOffNumber,
+				"status":                        labelOr(writeOffStatusLabels, "SUBMITTED", "SUBMITTED"),
+				"item_count":                    len(row.Items),
 				"total_cost_of_goods_sold_loss": row.TotalLoss.String(),
 			})
 	})
@@ -302,8 +289,8 @@ func (s *Service) RejectWriteOff(ctx context.Context, id, actorID, reason string
 		return s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "REJECT", actorID, &row.OutletID, &reason,
 			map[string]any{"status": labelOr(writeOffStatusLabels, "SUBMITTED", "SUBMITTED")},
 			map[string]any{
-				"document_number": row.WriteOffNumber,
-				"status":          labelOr(writeOffStatusLabels, "REJECTED", "REJECTED"),
+				"document_number":  row.WriteOffNumber,
+				"status":           labelOr(writeOffStatusLabels, "REJECTED", "REJECTED"),
 				"rejection_reason": reason,
 			})
 	})
@@ -434,37 +421,30 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 			return err
 		}
 
-		categoryCode := "A337-2"
-		for _, it := range row.Items {
-			if _, _, code, err := s.repo.ProductIdentity(ctx, tx, it.ItemType, it.ProductID, it.IngredientID); err == nil && code != "" {
-				categoryCode = code
+		var firstWasteTypeID *int
+		for i := range row.Items {
+			if row.Items[i].WasteTypeID > 0 {
+				value := row.Items[i].WasteTypeID
+				firstWasteTypeID = &value
 				break
 			}
 		}
-		category, err := s.repo.CategoryByCode(ctx, tx, categoryCode)
+		wasteTypeID, err := s.resolveWasteType(ctx, tx, firstWasteTypeID, row.Items[0].ItemType, row.Items[0].ProductID, row.Items[0].IngredientID)
 		if err != nil {
-			categories, listErr := s.repo.Categories(ctx, tx)
-			if listErr != nil || len(categories) == 0 {
-				return fmt.Errorf("%w: kategori limbah untuk timbulan TPS belum tersedia", ErrInvalidInput)
-			}
-			category = &categories[0]
-		}
-		logNumber, err := s.repo.NextDocumentNumber(ctx, tx, "waste.clinical_waste_logs", "waste_log_number", "LOG")
-		if err != nil {
-			return err
+			return fmt.Errorf("%w: jenis limbah untuk timbulan TPS belum tersedia", ErrInvalidInput)
 		}
 		storageLocation := "TPS-" + strings.ReplaceAll(strings.ToUpper(fmt.Sprintf("%d", row.OutletID)), " ", "")
 		logNotes := "Timbulan otomatis dari pemusnahan stok " + row.WriteOffNumber
-		logID, err := s.repo.InsertClinicalLog(ctx, tx, "", logNumber, domain.ClinicalWasteLogInput{
+		logID, logNumber, _, err := s.repo.UpsertClinicalLog(ctx, tx, domain.ClinicalWasteLogInput{
 			CompanyID:            row.CompanyID,
 			OutletID:             row.OutletID,
-			WasteCategoryID:      category.ID,
+			WasteTypeID:          wasteTypeID,
 			SourceType:           "STOCK_WRITE_OFF",
 			SourceDocumentID:     &row.ID,
 			SourceDocumentNumber: &row.WriteOffNumber,
 			WeightKilogram:       totalWeight,
 			ContainerCount:       1,
-			ContainerType:        "BROWN_PHARMA_BAG",
+			ContainerType:        "KONTAINER_TERTUTUP",
 			StorageLocationCode:  &storageLocation,
 			Notes:                &logNotes,
 		}, actorID)
@@ -507,19 +487,19 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 			map[string]any{"status": labelOr(writeOffStatusLabels, "SUBMITTED", "SUBMITTED"),
 				"total_cost_of_goods_sold_loss": row.TotalLoss.String()},
 			map[string]any{
-				"document_number": row.WriteOffNumber,
-				"batch_number":    firstBatch,
-				"item_name":       firstItemName,
-				"item_code":       firstItemCode,
-				"status":          labelOr(writeOffStatusLabels, "APPROVED", "APPROVED"),
-				"total_cost_of_goods_sold_loss": totalLoss.String(),
+				"document_number":                 row.WriteOffNumber,
+				"batch_number":                    firstBatch,
+				"item_name":                       firstItemName,
+				"item_code":                       firstItemCode,
+				"status":                          labelOr(writeOffStatusLabels, "APPROVED", "APPROVED"),
+				"total_cost_of_goods_sold_loss":   totalLoss.String(),
 				"total_estimated_weight_kilogram": totalWeight.String(),
-				"stock_movement_number": movementNumber,
-				"clinical_waste_log_number": logNumber,
-				"clinical_waste_log_id": logID,
-				"source_type": labelOr(sourceTypeLabels, row.SourceType, row.SourceType),
-				"settlement_scheme": settlementSchemeText(row.SettlementScheme),
-				"financial_debit_note_number": debitNoteNumber,
+				"stock_movement_number":           movementNumber,
+				"clinical_waste_log_number":       logNumber,
+				"clinical_waste_log_id":           logID,
+				"source_type":                     labelOr(sourceTypeLabels, row.SourceType, row.SourceType),
+				"settlement_scheme":               settlementSchemeText(row.SettlementScheme),
+				"financial_debit_note_number":     debitNoteNumber,
 			})
 	})
 }
@@ -561,7 +541,7 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 	}
 
 	prepared := make([]domain.AutomatedWriteOffItem, 0, len(input.Items))
-	categoryIDs := make([]string, 0, len(input.Items))
+	wasteTypeIDs := make([]int, 0, len(input.Items))
 	unitCosts := make([]decimal.Decimal, 0, len(input.Items))
 	losses := make([]decimal.Decimal, 0, len(input.Items))
 	totalLoss := decimal.Zero
@@ -592,20 +572,20 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		}
 		batchUsage[batch.BatchID] = used
 
-		categoryID, err := s.resolveCategory(ctx, tx, raw.WasteCategoryID, itemType, batch.ProductID, batch.IngredientID)
+		wasteTypeID, err := s.resolveWasteType(ctx, tx, raw.WasteTypeID, itemType, batch.ProductID, batch.IngredientID)
 		if err != nil {
 			return nil, err
 		}
 
 		preparedItem := domain.AutomatedWriteOffItem{
-			ItemType:         batch.ItemType,
-			ProductID:        batch.ProductID,
-			IngredientID:     batch.IngredientID,
-			UnitID:           batch.UnitID,
-			BatchID:          batch.BatchID,
-			WasteCategoryID:  categoryID,
-			Quantity:         raw.Quantity,
-			EstimatedWeight:  raw.EstimatedWeight,
+			ItemType:        batch.ItemType,
+			ProductID:       batch.ProductID,
+			IngredientID:    batch.IngredientID,
+			UnitID:          batch.UnitID,
+			BatchID:         batch.BatchID,
+			WasteTypeID:     &wasteTypeID,
+			Quantity:        raw.Quantity,
+			EstimatedWeight: raw.EstimatedWeight,
 		}
 		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, tx, domain.StockWriteOffItemInput{
 			ItemType: itemType, ProductID: batch.ProductID, IngredientID: batch.IngredientID, BatchID: batch.BatchID,
@@ -615,7 +595,7 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		}
 		loss := roundValue(unitCost.Mul(preparedItem.Quantity), 4)
 		prepared = append(prepared, preparedItem)
-		categoryIDs = append(categoryIDs, categoryID)
+		wasteTypeIDs = append(wasteTypeIDs, wasteTypeID)
 		unitCosts = append(unitCosts, unitCost)
 		losses = append(losses, loss)
 		totalLoss = totalLoss.Add(loss)
@@ -631,7 +611,7 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		return nil, err
 	}
 	for idx, item := range prepared {
-		itemID, err := s.repo.InsertAutomatedWriteOffItem(ctx, tx, id, item, categoryIDs[idx], unitCosts[idx], losses[idx])
+		itemID, err := s.repo.InsertAutomatedWriteOffItem(ctx, tx, id, item, wasteTypeIDs[idx], unitCosts[idx], losses[idx])
 		if err != nil {
 			return nil, err
 		}
@@ -679,26 +659,27 @@ func (s *Service) reserveAutomatedLine(ctx context.Context, tx repository.DBTX, 
 	return err
 }
 
-func (s *Service) resolveCategory(ctx context.Context, tx repository.DBTX, requested, itemType string, productID, ingredientID *int) (string, error) {
-	categoryID := strings.TrimSpace(requested)
-	if categoryID == "" {
-		if _, _, code, err := s.repo.ProductIdentity(ctx, tx, itemType, productID, ingredientID); err == nil && code != "" {
-			if cat, err := s.repo.CategoryByCode(ctx, tx, code); err == nil {
-				categoryID = cat.ID
-			}
+func (s *Service) resolveWasteType(ctx context.Context, tx repository.DBTX, requested *int, itemType string, productID, ingredientID *int) (int, error) {
+	if requested != nil && *requested > 0 {
+		if _, err := s.repo.WasteTypeByID(ctx, tx, *requested); err != nil {
+			return 0, fmt.Errorf("%w: jenis limbah tidak ditemukan", ErrInvalidInput)
+		}
+		return *requested, nil
+	}
+	if _, _, defaultID, err := s.repo.ProductIdentity(ctx, tx, itemType, productID, ingredientID); err == nil && defaultID != nil && *defaultID > 0 {
+		if _, err := s.repo.WasteTypeByID(ctx, tx, *defaultID); err == nil {
+			return *defaultID, nil
 		}
 	}
-	if categoryID == "" {
-		cat, err := s.repo.CategoryByCode(ctx, tx, "A337-2")
-		if err != nil {
-			return "", fmt.Errorf("%w: kategori limbah default belum tersedia", ErrInvalidInput)
-		}
-		categoryID = cat.ID
+	defaultType, err := s.repo.WasteTypeByCode(ctx, tx, "A337-2")
+	if err == nil {
+		return defaultType.ID, nil
 	}
-	if _, err := s.repo.CategoryByID(ctx, tx, categoryID); err != nil {
-		return "", fmt.Errorf("%w: kategori limbah tidak ditemukan", ErrInvalidInput)
+	types, listErr := s.repo.WasteTypes(ctx, tx)
+	if listErr == nil && len(types) > 0 {
+		return types[0].ID, nil
 	}
-	return categoryID, nil
+	return 0, fmt.Errorf("%w: jenis limbah default belum tersedia", ErrInvalidInput)
 }
 
 // CreateDestroyOnSiteWriteOff records rejected GRN goods destroyed on site. The
@@ -725,18 +706,18 @@ func (s *Service) CreateDestroyOnSiteWriteOff(ctx context.Context, tx repository
 		input.Notes = "Barang ditolak QC pada penerimaan barang " + input.GoodsReceiptNumber + " dimusnahkan di tempat."
 	}
 
-	categoryIDs := make([]string, 0, len(input.Items))
+	wasteTypeIDs := make([]int, 0, len(input.Items))
 	totalLoss := decimal.Zero
 	totalWeight := decimal.Zero
 	for idx, item := range input.Items {
 		if item.Quantity.LessThanOrEqual(decimal.Zero) {
 			return nil, fmt.Errorf("%w: kuantitas musnah baris %d harus lebih dari nol", ErrInvalidInput, idx+1)
 		}
-		categoryID, err := s.resolveCategory(ctx, tx, item.WasteCategoryID, strings.ToUpper(strings.TrimSpace(item.ItemType)), item.ProductID, item.IngredientID)
+		wasteTypeID, err := s.resolveWasteType(ctx, tx, item.WasteTypeID, strings.ToUpper(strings.TrimSpace(item.ItemType)), item.ProductID, item.IngredientID)
 		if err != nil {
 			return nil, err
 		}
-		categoryIDs = append(categoryIDs, categoryID)
+		wasteTypeIDs = append(wasteTypeIDs, wasteTypeID)
 		totalLoss = totalLoss.Add(roundValue(item.Quantity.Mul(item.UnitPrice), 4))
 		totalWeight = totalWeight.Add(item.EstimatedWeight)
 	}
@@ -750,7 +731,7 @@ func (s *Service) CreateDestroyOnSiteWriteOff(ctx context.Context, tx repository
 		return nil, err
 	}
 	for idx, item := range input.Items {
-		if err := s.repo.InsertDestroyOnSiteItem(ctx, tx, id, item, categoryIDs[idx]); err != nil {
+		if err := s.repo.InsertDestroyOnSiteItem(ctx, tx, id, item, wasteTypeIDs[idx]); err != nil {
 			return nil, err
 		}
 	}
@@ -778,8 +759,8 @@ func (s *Service) RecordClinicalWaste(ctx context.Context, tx repository.DBTX, i
 	if input.CompanyID <= 0 || input.OutletID <= 0 {
 		return "", fmt.Errorf("%w: perusahaan dan cabang wajib diisi", ErrInvalidInput)
 	}
-	if strings.TrimSpace(input.WasteCategoryID) == "" {
-		return "", fmt.Errorf("%w: kategori limbah wajib diisi", ErrInvalidInput)
+	if input.WasteTypeID <= 0 {
+		return "", fmt.Errorf("%w: jenis limbah wajib diisi", ErrInvalidInput)
 	}
 	if input.WeightKilogram.LessThanOrEqual(decimal.Zero) {
 		return "", fmt.Errorf("%w: berat timbulan harus lebih dari nol", ErrInvalidInput)
@@ -788,28 +769,28 @@ func (s *Service) RecordClinicalWaste(ctx context.Context, tx repository.DBTX, i
 		input.ContainerCount = 1
 	}
 	if strings.TrimSpace(input.ContainerType) == "" {
-		input.ContainerType = "YELLOW_BIOHAZARD_BAG"
+		input.ContainerType = "KANTONG_KUNING"
 	}
 	if strings.TrimSpace(input.SourceType) == "" {
 		input.SourceType = "MANUAL_TPS_ENTRY"
 	}
-	number, err := s.repo.NextDocumentNumber(ctx, tx, "waste.clinical_waste_logs", "waste_log_number", "LOG")
+	id, number, merged, err := s.repo.UpsertClinicalLog(ctx, tx, input, actorID)
 	if err != nil {
 		return "", err
 	}
-	id, err := s.repo.InsertClinicalLog(ctx, tx, "", number, input, actorID)
-	if err != nil {
-		return "", err
+	action := "CREATE"
+	if merged {
+		action = "UPDATE"
 	}
-	if err := s.repo.InsertAudit(ctx, tx, "CLINICAL_WASTE_LOG", id, "CREATE", actorID, &input.OutletID, nil, nil,
+	if err := s.repo.InsertAudit(ctx, tx, "CLINICAL_WASTE_LOG", id, action, actorID, &input.OutletID, nil, nil,
 		map[string]any{
 			"document_number": number,
 			"weight_kilogram": input.WeightKilogram.String(),
 			"container_count": input.ContainerCount,
+			"waste_type_id":   input.WasteTypeID,
 			"source_type":     labelOr(sourceTypeLabels, input.SourceType, input.SourceType),
 		}); err != nil {
 		return "", err
 	}
 	return id, nil
 }
-

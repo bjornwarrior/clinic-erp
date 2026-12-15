@@ -65,9 +65,9 @@ func TestPurchaseOrderDiscountCategoriesAndCostOfGoodsSold(t *testing.T) {
 	createRule(domain.VendorDiscountRuleInput{
 		RuleCode: "EP-DISC-" + h.stamp, RuleName: "Diskon Pembayaran Cepat",
 		VendorID: h.fix.VendorID, DiscountCategory: "EARLY_PAYMENT_TERM",
-		DiscountValueType:      "PERCENTAGE",
-		DiscountPercentage:     percentage(4),
-		NormalPaymentTermDays:  30,
+		DiscountValueType:       "PERCENTAGE",
+		DiscountPercentage:      percentage(4),
+		NormalPaymentTermDays:   30,
 		DiscountPaymentTermDays: 10,
 		ValidFrom:               validFrom,
 	})

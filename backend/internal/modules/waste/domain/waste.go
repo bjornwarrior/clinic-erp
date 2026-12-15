@@ -6,11 +6,12 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// WasteCategory is the master classification of medical hazardous waste (KLHK).
-type WasteCategory struct {
-	ID                   string    `json:"id"`
-	CategoryCode         string    `json:"category_code"`
-	CategoryName         string    `json:"category_name"`
+// WasteType is the master classification of medical hazardous waste (KLHK).
+type WasteType struct {
+	ID                   int       `json:"id"`
+	Code                 string    `json:"code"`
+	Name                 string    `json:"name"`
+	WasteClass           string    `json:"waste_class"`
 	HazardClassification string    `json:"hazard_classification"`
 	HazardLabel          string    `json:"hazard_label"`
 	MaxStorageDays       int       `json:"max_storage_days"`
@@ -37,121 +38,121 @@ type StockWriteOffFilter struct {
 
 // StockWriteOffItem is one batch line earmarked for destruction.
 type StockWriteOffItem struct {
-	ID                 string          `json:"id"`
-	ItemType           string          `json:"item_type"`
-	ProductID          *int            `json:"product_id"`
-	IngredientID       *int            `json:"ingredient_id"`
-	ItemCode           string          `json:"item_code"`
-	ItemName           string          `json:"item_name"`
-	UnitID             int             `json:"unit_id"`
-	UnitCode           string          `json:"unit_code"`
-	UnitName           string          `json:"unit_name"`
-	BatchID            string          `json:"batch_id"`
-	BatchNumber        string          `json:"batch_number"`
-	ExpiryDate         *string         `json:"expiry_date"`
-	WasteCategoryID    string          `json:"waste_category_id"`
-	WasteCategoryCode  string          `json:"waste_category_code"`
-	WasteCategoryName  string          `json:"waste_category_name"`
-	QuantityWrittenOff decimal.Decimal `json:"quantity_written_off"`
+	ID                  string          `json:"id"`
+	ItemType            string          `json:"item_type"`
+	ProductID           *int            `json:"product_id"`
+	IngredientID        *int            `json:"ingredient_id"`
+	ItemCode            string          `json:"item_code"`
+	ItemName            string          `json:"item_name"`
+	UnitID              int             `json:"unit_id"`
+	UnitCode            string          `json:"unit_code"`
+	UnitName            string          `json:"unit_name"`
+	BatchID             string          `json:"batch_id"`
+	BatchNumber         string          `json:"batch_number"`
+	ExpiryDate          *string         `json:"expiry_date"`
+	WasteTypeID         int             `json:"waste_type_id"`
+	WasteTypeCode       string          `json:"waste_type_code"`
+	WasteTypeName       string          `json:"waste_type_name"`
+	QuantityWrittenOff  decimal.Decimal `json:"quantity_written_off"`
 	UnitCostOfGoodsSold decimal.Decimal `json:"unit_cost_of_goods_sold"`
-	TotalLoss          decimal.Decimal `json:"total_cost_of_goods_sold_loss"`
-	EstimatedWeight    decimal.Decimal `json:"estimated_weight_kilogram"`
-	StockReservationID *string         `json:"stock_reservation_id"`
-	Notes              *string         `json:"notes"`
+	TotalLoss           decimal.Decimal `json:"total_cost_of_goods_sold_loss"`
+	EstimatedWeight     decimal.Decimal `json:"estimated_weight_kilogram"`
+	StockReservationID  *string         `json:"stock_reservation_id"`
+	Notes               *string         `json:"notes"`
 }
 
 // StockWriteOffRow is the document header plus its batch lines.
 type StockWriteOffRow struct {
-	ID                  string               `json:"id"`
-	WriteOffNumber      string               `json:"write_off_number"`
-	CompanyID           int                  `json:"company_id"`
-	CompanyName         string               `json:"company_name"`
-	OutletID            int                  `json:"outlet_id"`
-	OutletName          string               `json:"outlet_name"`
-	WriteOffReason      string               `json:"write_off_reason"`
-	ReasonLabel         string               `json:"reason_label"`
-	ReasonNotes         string               `json:"reason_notes"`
-	EvidencePhotoURL    *string              `json:"evidence_photo_url"`
-	DeductsInventory    bool                 `json:"deducts_inventory"`
-	SourceType          string               `json:"source_type"`
-	SourceTypeLabel     string               `json:"source_type_label"`
-	SourceDocumentID    *string              `json:"source_document_id"`
-	SourceDocumentNumber *string             `json:"source_document_number"`
-	SettlementScheme    *string              `json:"settlement_scheme"`
-	SettlementSchemeLabel string             `json:"settlement_scheme_label"`
-	Status              string               `json:"status"`
-	StatusLabel         string               `json:"status_label"`
-	TotalLoss           decimal.Decimal      `json:"total_cost_of_goods_sold_loss"`
-	TotalWeight         decimal.Decimal      `json:"total_estimated_weight_kilogram"`
-	RequestedByName     string               `json:"requested_by_name"`
-	SubmittedAt         *time.Time           `json:"submitted_at"`
-	ApprovedByName      *string              `json:"approved_by_name"`
-	ApprovedAt          *time.Time           `json:"approved_at"`
-	RejectionReason     *string              `json:"rejection_reason"`
-	ItemCount           int                  `json:"item_count"`
-	TotalQuantity       decimal.Decimal      `json:"total_quantity"`
-	CreatedAt           time.Time            `json:"created_at"`
-	UpdatedAt           time.Time            `json:"updated_at"`
-	Items               []StockWriteOffItem  `json:"items,omitempty"`
+	ID                    string              `json:"id"`
+	WriteOffNumber        string              `json:"write_off_number"`
+	CompanyID             int                 `json:"company_id"`
+	CompanyName           string              `json:"company_name"`
+	OutletID              int                 `json:"outlet_id"`
+	OutletName            string              `json:"outlet_name"`
+	WriteOffReason        string              `json:"write_off_reason"`
+	ReasonLabel           string              `json:"reason_label"`
+	ReasonNotes           string              `json:"reason_notes"`
+	EvidencePhotoURL      *string             `json:"evidence_photo_url"`
+	DeductsInventory      bool                `json:"deducts_inventory"`
+	SourceType            string              `json:"source_type"`
+	SourceTypeLabel       string              `json:"source_type_label"`
+	SourceDocumentID      *string             `json:"source_document_id"`
+	SourceDocumentNumber  *string             `json:"source_document_number"`
+	SettlementScheme      *string             `json:"settlement_scheme"`
+	SettlementSchemeLabel string              `json:"settlement_scheme_label"`
+	Status                string              `json:"status"`
+	StatusLabel           string              `json:"status_label"`
+	TotalLoss             decimal.Decimal     `json:"total_cost_of_goods_sold_loss"`
+	TotalWeight           decimal.Decimal     `json:"total_estimated_weight_kilogram"`
+	RequestedByName       string              `json:"requested_by_name"`
+	SubmittedAt           *time.Time          `json:"submitted_at"`
+	ApprovedByName        *string             `json:"approved_by_name"`
+	ApprovedAt            *time.Time          `json:"approved_at"`
+	RejectionReason       *string             `json:"rejection_reason"`
+	ItemCount             int                 `json:"item_count"`
+	TotalQuantity         decimal.Decimal     `json:"total_quantity"`
+	CreatedAt             time.Time           `json:"created_at"`
+	UpdatedAt             time.Time           `json:"updated_at"`
+	Items                 []StockWriteOffItem `json:"items,omitempty"`
 }
 
 // StockWriteOffSummary powers the four KPI cards using the same WHERE clause.
 type StockWriteOffSummary struct {
-	TotalDocuments    int64           `json:"total_documents"`
-	SubmittedCount    int64           `json:"submitted_count"`
-	ApprovedCount     int64           `json:"approved_count"`
-	TotalLoss         decimal.Decimal `json:"total_cost_of_goods_sold_loss"`
-	TotalWeight       decimal.Decimal `json:"total_estimated_weight_kilogram"`
-	TotalQuantity     decimal.Decimal `json:"total_quantity"`
+	TotalDocuments int64           `json:"total_documents"`
+	SubmittedCount int64           `json:"submitted_count"`
+	ApprovedCount  int64           `json:"approved_count"`
+	TotalLoss      decimal.Decimal `json:"total_cost_of_goods_sold_loss"`
+	TotalWeight    decimal.Decimal `json:"total_estimated_weight_kilogram"`
+	TotalQuantity  decimal.Decimal `json:"total_quantity"`
 }
 
 // StockWriteOffItemInput is one line on the create payload.
 type StockWriteOffItemInput struct {
-	ItemType            string          `json:"item_type"`
-	ProductID           *int            `json:"product_id"`
-	IngredientID        *int            `json:"ingredient_id"`
-	UnitID              int             `json:"unit_id"`
-	BatchID             string          `json:"batch_id"`
-	WasteCategoryID     string          `json:"waste_category_id"`
-	QuantityWrittenOff  decimal.Decimal `json:"quantity_written_off"`
-	EstimatedWeight     decimal.Decimal `json:"estimated_weight_kilogram"`
-	Notes               *string         `json:"notes"`
+	ItemType           string          `json:"item_type"`
+	ProductID          *int            `json:"product_id"`
+	IngredientID       *int            `json:"ingredient_id"`
+	UnitID             int             `json:"unit_id"`
+	BatchID            string          `json:"batch_id"`
+	WasteTypeID        *int            `json:"waste_type_id"`
+	QuantityWrittenOff decimal.Decimal `json:"quantity_written_off"`
+	EstimatedWeight    decimal.Decimal `json:"estimated_weight_kilogram"`
+	Notes              *string         `json:"notes"`
 }
 
 // StockWriteOffInput is the create payload for POST /waste/write-offs.
 type StockWriteOffInput struct {
-	CompanyID        int                     `json:"company_id"`
-	OutletID         int                     `json:"outlet_id"`
-	WriteOffReason   string                  `json:"write_off_reason"`
-	ReasonNotes      string                  `json:"reason_notes"`
-	EvidencePhotoURL *string                 `json:"evidence_photo_url"`
+	CompanyID        int                      `json:"company_id"`
+	OutletID         int                      `json:"outlet_id"`
+	WriteOffReason   string                   `json:"write_off_reason"`
+	ReasonNotes      string                   `json:"reason_notes"`
+	EvidencePhotoURL *string                  `json:"evidence_photo_url"`
 	Items            []StockWriteOffItemInput `json:"items"`
 }
 
 // AutomatedWriteOffItem is one batch line generated by an upstream pipeline
 // (stock opname damage/expiry or delivery proof-of-delivery damage).
 type AutomatedWriteOffItem struct {
-	ItemType             string          `json:"item_type"`
-	ProductID            *int            `json:"product_id"`
-	IngredientID         *int            `json:"ingredient_id"`
-	UnitID               int             `json:"unit_id"`
-	BatchID              string          `json:"batch_id"`
-	WasteCategoryID      string          `json:"waste_category_id"`
-	Quantity             decimal.Decimal `json:"quantity_written_off"`
-	EstimatedWeight      decimal.Decimal `json:"estimated_weight_kilogram"`
+	ItemType        string          `json:"item_type"`
+	ProductID       *int            `json:"product_id"`
+	IngredientID    *int            `json:"ingredient_id"`
+	UnitID          int             `json:"unit_id"`
+	BatchID         string          `json:"batch_id"`
+	WasteTypeID     *int            `json:"waste_type_id"`
+	Quantity        decimal.Decimal `json:"quantity_written_off"`
+	EstimatedWeight decimal.Decimal `json:"estimated_weight_kilogram"`
 }
 
 // AutomatedWriteOffInput is the contract used by the inventory module when a
 // stock opname or a proof of delivery automatically opens a write-off.
 type AutomatedWriteOffInput struct {
-	CompanyID            int                   `json:"company_id"`
-	OutletID             int                   `json:"outlet_id"`
-	WriteOffReason       string                `json:"write_off_reason"`
-	ReasonNotes          string                `json:"reason_notes"`
-	EvidencePhotoURL     *string               `json:"evidence_photo_url"`
-	SourceType           string                `json:"source_type"`
-	SourceDocumentID     string                `json:"source_document_id"`
-	SourceDocumentNumber string                `json:"source_document_number"`
+	CompanyID            int                     `json:"company_id"`
+	OutletID             int                     `json:"outlet_id"`
+	WriteOffReason       string                  `json:"write_off_reason"`
+	ReasonNotes          string                  `json:"reason_notes"`
+	EvidencePhotoURL     *string                 `json:"evidence_photo_url"`
+	SourceType           string                  `json:"source_type"`
+	SourceDocumentID     string                  `json:"source_document_id"`
+	SourceDocumentNumber string                  `json:"source_document_number"`
 	Items                []AutomatedWriteOffItem `json:"items"`
 }
 
@@ -163,7 +164,7 @@ type DestroyOnSiteItemInput struct {
 	IngredientID       *int            `json:"ingredient_id"`
 	UnitID             int             `json:"unit_id"`
 	Quantity           decimal.Decimal `json:"quantity_to_destroy"`
-	WasteCategoryID    string          `json:"waste_category_id"`
+	WasteTypeID        *int            `json:"waste_type_id"`
 	EstimatedWeight    decimal.Decimal `json:"estimated_weight_kilogram"`
 	UnitPrice          decimal.Decimal `json:"unit_price"`
 }
@@ -215,17 +216,17 @@ type FinancialDebitNoteResult struct {
 
 // ClinicalWasteLogFilter drives the TPS ledger list and KPI.
 type ClinicalWasteLogFilter struct {
-	Search    string `query:"search"`
-	OutletID  *int   `query:"outlet_id"`
-	CategoryID string `query:"waste_category_id"`
-	Status    string `query:"status"`
-	SourceType string `query:"source_type"`
-	DateFrom  string `query:"date_from"`
-	DateTo    string `query:"date_to"`
-	Page      int    `query:"page"`
-	Limit     int    `query:"limit"`
-	SortBy    string `query:"sort_by"`
-	SortDir   string `query:"sort_dir"`
+	Search      string `query:"search"`
+	OutletID    *int   `query:"outlet_id"`
+	WasteTypeID *int   `query:"waste_type_id"`
+	Status      string `query:"status"`
+	SourceType  string `query:"source_type"`
+	DateFrom    string `query:"date_from"`
+	DateTo      string `query:"date_to"`
+	Page        int    `query:"page"`
+	Limit       int    `query:"limit"`
+	SortBy      string `query:"sort_by"`
+	SortDir     string `query:"sort_dir"`
 }
 
 // ClinicalWasteLogRow is one TPS entry.
@@ -236,9 +237,9 @@ type ClinicalWasteLogRow struct {
 	CompanyName          string          `json:"company_name"`
 	OutletID             int             `json:"outlet_id"`
 	OutletName           string          `json:"outlet_name"`
-	WasteCategoryID      string          `json:"waste_category_id"`
-	WasteCategoryCode    string          `json:"waste_category_code"`
-	WasteCategoryName    string          `json:"waste_category_name"`
+	WasteTypeID          int             `json:"waste_type_id"`
+	WasteTypeCode        string          `json:"waste_type_code"`
+	WasteTypeName        string          `json:"waste_type_name"`
 	HazardLabel          string          `json:"hazard_label"`
 	SourceType           string          `json:"source_type"`
 	SourceTypeLabel      string          `json:"source_type_label"`
@@ -263,11 +264,11 @@ type ClinicalWasteLogRow struct {
 
 // ClinicalWasteLogSummary powers the TPS KPI cards.
 type ClinicalWasteLogSummary struct {
-	ActiveWeight       decimal.Decimal `json:"active_weight"`
-	NearDeadlineCount  int64           `json:"near_deadline_count"`
-	ReadyForPickupCount int64          `json:"ready_for_pickup_count"`
-	HandedOverWeight   decimal.Decimal `json:"handed_over_weight"`
-	TotalActiveLogs    int64           `json:"total_active_logs"`
+	ActiveWeight        decimal.Decimal `json:"active_weight"`
+	NearDeadlineCount   int64           `json:"near_deadline_count"`
+	ReadyForPickupCount int64           `json:"ready_for_pickup_count"`
+	HandedOverWeight    decimal.Decimal `json:"handed_over_weight"`
+	TotalActiveLogs     int64           `json:"total_active_logs"`
 }
 
 // ClinicalWasteLogInput is used both by manual TPS entry and the future EMR
@@ -275,7 +276,7 @@ type ClinicalWasteLogSummary struct {
 type ClinicalWasteLogInput struct {
 	CompanyID            int             `json:"company_id"`
 	OutletID             int             `json:"outlet_id"`
-	WasteCategoryID      string          `json:"waste_category_id"`
+	WasteTypeID          int             `json:"waste_type_id"`
 	SourceType           string          `json:"source_type"`
 	SourceDocumentID     *string         `json:"source_document_id"`
 	SourceDocumentNumber *string         `json:"source_document_number"`
@@ -289,16 +290,16 @@ type ClinicalWasteLogInput struct {
 
 // WasteManifestFilter drives the transport manifest list.
 type WasteManifestFilter struct {
-	Search     string `query:"search"`
-	OutletID   *int   `query:"outlet_id"`
-	Status     string `query:"status"`
-	VendorID   *int   `query:"transporter_vendor_id"`
-	DateFrom   string `query:"date_from"`
-	DateTo     string `query:"date_to"`
-	Page       int    `query:"page"`
-	Limit      int    `query:"limit"`
-	SortBy     string `query:"sort_by"`
-	SortDir    string `query:"sort_dir"`
+	Search   string `query:"search"`
+	OutletID *int   `query:"outlet_id"`
+	Status   string `query:"status"`
+	VendorID *int   `query:"transporter_vendor_id"`
+	DateFrom string `query:"date_from"`
+	DateTo   string `query:"date_to"`
+	Page     int    `query:"page"`
+	Limit    int    `query:"limit"`
+	SortBy   string `query:"sort_by"`
+	SortDir  string `query:"sort_dir"`
 }
 
 // WasteManifestItem is one TPS entry loaded on a manifest.
@@ -306,67 +307,67 @@ type WasteManifestItem struct {
 	ID                 string          `json:"id"`
 	ClinicalWasteLogID string          `json:"clinical_waste_log_id"`
 	WasteLogNumber     string          `json:"waste_log_number"`
-	WasteCategoryCode  string          `json:"waste_category_code"`
-	WasteCategoryName  string          `json:"waste_category_name"`
+	WasteTypeCode      string          `json:"waste_type_code"`
+	WasteTypeName      string          `json:"waste_type_name"`
 	WeightKilogram     decimal.Decimal `json:"weight_kilogram"`
 	ContainerCount     int             `json:"container_count"`
 }
 
 // WasteManifestRow is the transport manifest header + lines.
 type WasteManifestRow struct {
-	ID                        string              `json:"id"`
-	ManifestNumber            string              `json:"manifest_number"`
-	FestronikManifestNumber   *string             `json:"festronik_manifest_number"`
-	CompanyID                 int                 `json:"company_id"`
-	CompanyName               string              `json:"company_name"`
-	OutletID                  int                 `json:"outlet_id"`
-	OutletName                string              `json:"outlet_name"`
-	TransporterVendorID       int                 `json:"transporter_vendor_id"`
-	TransporterVendorName     string              `json:"transporter_vendor_name"`
-	EnvironmentalLicenseNumber *string            `json:"environmental_license_number"`
-	VehiclePlateNumber        string              `json:"vehicle_plate_number"`
-	DriverName                string              `json:"driver_name"`
-	DriverLicenseNumber       *string             `json:"driver_license_number"`
-	InternalWitnessName       string              `json:"internal_witness_name"`
-	PickupScheduledAt         *time.Time          `json:"pickup_scheduled_at"`
-	HandedOverAt              *time.Time          `json:"handed_over_at"`
-	TotalWeightKilogram       decimal.Decimal     `json:"total_weight_kilogram"`
-	TotalContainers           int                 `json:"total_containers"`
-	HandoverPhotoURL          *string             `json:"handover_photo_url"`
-	DestructionCertificateNumber *string          `json:"destruction_certificate_number"`
-	DestructionCertificateURL *string             `json:"destruction_certificate_url"`
-	CertifiedDestroyedAt      *time.Time          `json:"certified_destroyed_at"`
-	Status                    string              `json:"status"`
-	StatusLabel               string              `json:"status_label"`
-	CreatedByName             string              `json:"created_by_name"`
-	ItemCount                 int                 `json:"item_count"`
-	Notes                     *string             `json:"notes"`
-	CreatedAt                 time.Time           `json:"created_at"`
-	UpdatedAt                 time.Time           `json:"updated_at"`
-	Items                     []WasteManifestItem `json:"items,omitempty"`
+	ID                           string              `json:"id"`
+	ManifestNumber               string              `json:"manifest_number"`
+	FestronikManifestNumber      *string             `json:"festronik_manifest_number"`
+	CompanyID                    int                 `json:"company_id"`
+	CompanyName                  string              `json:"company_name"`
+	OutletID                     int                 `json:"outlet_id"`
+	OutletName                   string              `json:"outlet_name"`
+	TransporterVendorID          int                 `json:"transporter_vendor_id"`
+	TransporterVendorName        string              `json:"transporter_vendor_name"`
+	EnvironmentalLicenseNumber   *string             `json:"environmental_license_number"`
+	VehiclePlateNumber           string              `json:"vehicle_plate_number"`
+	DriverName                   string              `json:"driver_name"`
+	DriverLicenseNumber          *string             `json:"driver_license_number"`
+	InternalWitnessName          string              `json:"internal_witness_name"`
+	PickupScheduledAt            *time.Time          `json:"pickup_scheduled_at"`
+	HandedOverAt                 *time.Time          `json:"handed_over_at"`
+	TotalWeightKilogram          decimal.Decimal     `json:"total_weight_kilogram"`
+	TotalContainers              int                 `json:"total_containers"`
+	HandoverPhotoURL             *string             `json:"handover_photo_url"`
+	DestructionCertificateNumber *string             `json:"destruction_certificate_number"`
+	DestructionCertificateURL    *string             `json:"destruction_certificate_url"`
+	CertifiedDestroyedAt         *time.Time          `json:"certified_destroyed_at"`
+	Status                       string              `json:"status"`
+	StatusLabel                  string              `json:"status_label"`
+	CreatedByName                string              `json:"created_by_name"`
+	ItemCount                    int                 `json:"item_count"`
+	Notes                        *string             `json:"notes"`
+	CreatedAt                    time.Time           `json:"created_at"`
+	UpdatedAt                    time.Time           `json:"updated_at"`
+	Items                        []WasteManifestItem `json:"items,omitempty"`
 }
 
 // WasteManifestSummary powers the manifest KPI cards.
 type WasteManifestSummary struct {
-	TotalManifests     int64           `json:"total_manifests"`
-	DraftCount         int64           `json:"draft_count"`
-	HandedOverCount    int64           `json:"handed_over_count"`
-	CertifiedCount     int64           `json:"certified_count"`
-	TotalWeight        decimal.Decimal `json:"total_weight_kilogram"`
-	TotalContainers    int64           `json:"total_containers"`
+	TotalManifests  int64           `json:"total_manifests"`
+	DraftCount      int64           `json:"draft_count"`
+	HandedOverCount int64           `json:"handed_over_count"`
+	CertifiedCount  int64           `json:"certified_count"`
+	TotalWeight     decimal.Decimal `json:"total_weight_kilogram"`
+	TotalContainers int64           `json:"total_containers"`
 }
 
 // WasteManifestInput is the create payload.
 type WasteManifestInput struct {
-	OutletID             int      `json:"outlet_id"`
-	TransporterVendorID  int      `json:"transporter_vendor_id"`
-	VehiclePlateNumber   string   `json:"vehicle_plate_number"`
-	DriverName           string   `json:"driver_name"`
-	DriverLicenseNumber  *string  `json:"driver_license_number"`
-	InternalWitnessName  string   `json:"internal_witness_name"`
-	PickupScheduledAt    *string  `json:"pickup_scheduled_at"`
-	ClinicalWasteLogIDs  []string `json:"clinical_waste_log_ids"`
-	Notes                *string  `json:"notes"`
+	OutletID            int      `json:"outlet_id"`
+	TransporterVendorID int      `json:"transporter_vendor_id"`
+	VehiclePlateNumber  string   `json:"vehicle_plate_number"`
+	DriverName          string   `json:"driver_name"`
+	DriverLicenseNumber *string  `json:"driver_license_number"`
+	InternalWitnessName string   `json:"internal_witness_name"`
+	PickupScheduledAt   *string  `json:"pickup_scheduled_at"`
+	ClinicalWasteLogIDs []string `json:"clinical_waste_log_ids"`
+	Notes               *string  `json:"notes"`
 }
 
 // WasteManifestHandoverInput records the Festronik handover.
@@ -391,40 +392,40 @@ type WasteManifestCertifyInput struct {
 
 // EmptyContainerReconciliationFilter drives the vial audit list.
 type EmptyContainerReconciliationFilter struct {
-	Search     string `query:"search"`
-	OutletID   *int   `query:"outlet_id"`
-	ItemType   string `query:"item_type"`
-	DateFrom   string `query:"date_from"`
-	DateTo     string `query:"date_to"`
-	Page       int    `query:"page"`
-	Limit      int    `query:"limit"`
-	SortBy     string `query:"sort_by"`
-	SortDir    string `query:"sort_dir"`
+	Search   string `query:"search"`
+	OutletID *int   `query:"outlet_id"`
+	ItemType string `query:"item_type"`
+	DateFrom string `query:"date_from"`
+	DateTo   string `query:"date_to"`
+	Page     int    `query:"page"`
+	Limit    int    `query:"limit"`
+	SortBy   string `query:"sort_by"`
+	SortDir  string `query:"sort_dir"`
 }
 
 // EmptyContainerReconciliationRow is one vial audit record.
 type EmptyContainerReconciliationRow struct {
-	ID                        string          `json:"id"`
-	ReconciliationNumber      string          `json:"reconciliation_number"`
-	CompanyID                 int             `json:"company_id"`
-	CompanyName               string          `json:"company_name"`
-	OutletID                  int             `json:"outlet_id"`
-	OutletName                string          `json:"outlet_name"`
-	ReconciliationDate        string          `json:"reconciliation_date"`
-	ItemType                  string          `json:"item_type"`
-	ProductID                 *int            `json:"product_id"`
-	IngredientID              *int            `json:"ingredient_id"`
-	ItemCode                  string          `json:"item_code"`
-	ItemName                  string          `json:"item_name"`
-	UnitID                    int             `json:"unit_id"`
-	UnitCode                  string          `json:"unit_code"`
-	UnitName                  string          `json:"unit_name"`
-	ExpectedConsumedQuantity  decimal.Decimal `json:"expected_consumed_quantity"`
-	ReturnedEmptyQuantity     decimal.Decimal `json:"returned_empty_quantity"`
-	VarianceQuantity          decimal.Decimal `json:"variance_quantity"`
-	DiscrepancyNotes          *string         `json:"discrepancy_notes"`
-	VerifiedByName            string          `json:"verified_by_name"`
-	CreatedAt                 time.Time       `json:"created_at"`
+	ID                       string          `json:"id"`
+	ReconciliationNumber     string          `json:"reconciliation_number"`
+	CompanyID                int             `json:"company_id"`
+	CompanyName              string          `json:"company_name"`
+	OutletID                 int             `json:"outlet_id"`
+	OutletName               string          `json:"outlet_name"`
+	ReconciliationDate       string          `json:"reconciliation_date"`
+	ItemType                 string          `json:"item_type"`
+	ProductID                *int            `json:"product_id"`
+	IngredientID             *int            `json:"ingredient_id"`
+	ItemCode                 string          `json:"item_code"`
+	ItemName                 string          `json:"item_name"`
+	UnitID                   int             `json:"unit_id"`
+	UnitCode                 string          `json:"unit_code"`
+	UnitName                 string          `json:"unit_name"`
+	ExpectedConsumedQuantity decimal.Decimal `json:"expected_consumed_quantity"`
+	ReturnedEmptyQuantity    decimal.Decimal `json:"returned_empty_quantity"`
+	VarianceQuantity         decimal.Decimal `json:"variance_quantity"`
+	DiscrepancyNotes         *string         `json:"discrepancy_notes"`
+	VerifiedByName           string          `json:"verified_by_name"`
+	CreatedAt                time.Time       `json:"created_at"`
 }
 
 // EmptyContainerReconciliationSummary powers the vial audit KPI cards.
@@ -528,13 +529,13 @@ type AuditLogRow struct {
 
 // Options groups every dropdown required by the waste workspace.
 type Options struct {
-	Categories      []WasteCategory `json:"categories"`
-	Companies       []Option        `json:"companies"`
-	Outlets         []Option        `json:"outlets"`
-	Transporters    []VendorOption  `json:"transporters"`
-	ContainerTypes  []Option        `json:"container_types"`
-	CompanyID       *int            `json:"default_company_id,omitempty"`
-	OutletID        *int            `json:"default_outlet_id,omitempty"`
+	WasteTypes     []WasteType    `json:"waste_types"`
+	Companies      []Option       `json:"companies"`
+	Outlets        []Option       `json:"outlets"`
+	Transporters   []VendorOption `json:"transporters"`
+	ContainerTypes []Option       `json:"container_types"`
+	CompanyID      *int           `json:"default_company_id,omitempty"`
+	OutletID       *int           `json:"default_outlet_id,omitempty"`
 }
 
 // Option is a compact master dropdown item.
@@ -559,15 +560,4 @@ type PageResult[T any] struct {
 	Page    int   `json:"page"`
 	Limit   int   `json:"limit"`
 	Summary any   `json:"summary,omitempty"`
-}
-
-// WasteCategoryInput is the create/update payload for KLHK waste categories.
-type WasteCategoryInput struct {
-	CategoryCode         string  `json:"category_code"`
-	CategoryName         string  `json:"category_name"`
-	HazardClassification string  `json:"hazard_classification"`
-	MaxStorageDays       int     `json:"max_storage_days"`
-	DefaultUnitCode      string  `json:"default_unit_code"`
-	HandlingInstructions *string `json:"handling_instructions"`
-	IsActive             bool    `json:"is_active"`
 }

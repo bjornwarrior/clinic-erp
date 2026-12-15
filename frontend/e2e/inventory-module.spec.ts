@@ -156,7 +156,7 @@ function cleanupTestData() {
        SELECT id FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_product_wofs)
      );
     DELETE FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_product_wofs);
-    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id FROM e2e_product_wofs);
+    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id::text FROM e2e_product_wofs);
     DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id IN (SELECT id FROM e2e_product_wofs);
     DELETE FROM waste.stock_write_offs WHERE id IN (SELECT id FROM e2e_product_wofs);
     DELETE FROM inventory.stock_reservations
@@ -222,7 +222,7 @@ function cleanupSprint32Data() {
        SELECT id FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_transfer_wofs)
      );
     DELETE FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_transfer_wofs);
-    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id FROM e2e_transfer_wofs);
+    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id::text FROM e2e_transfer_wofs);
     DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id IN (SELECT id FROM e2e_transfer_wofs);
     DELETE FROM waste.stock_write_offs WHERE id IN (SELECT id FROM e2e_transfer_wofs);
     UPDATE inventory.stock_transfers SET shipment_id = NULL WHERE notes = '${TRANSFER_NOTE}';

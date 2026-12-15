@@ -23,6 +23,9 @@ export interface Ingredient {
   brand_name?: string | null
   unit_code?: string | null
   unit_name?: string | null
+  default_waste_type_id: number | null
+  default_waste_type_code?: string | null
+  default_waste_type_name?: string | null
 }
 
 export interface CreateIngredientPayload {
@@ -39,6 +42,7 @@ export interface CreateIngredientPayload {
   requires_cold_chain: boolean
   requires_doctor_approval: boolean
   min_stock_alert: number
+  default_waste_type_id: number | null
   is_active: boolean
 }
 
@@ -58,4 +62,5 @@ export interface ListIngredientFilter {
   requires_cold_chain?: boolean | ''
   requires_doctor_approval?: boolean | ''
   is_active?: boolean | ''
+  default_waste_type_id?: number | ''
 }

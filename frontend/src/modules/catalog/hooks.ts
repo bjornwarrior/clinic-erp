@@ -98,6 +98,14 @@ export function useUnits() {
   })
 }
 
+export function useWasteTypes() {
+  return useQuery({
+    queryKey: ['catalog-ref', 'waste-types'],
+    queryFn: () => fetchOptions('/master/waste-types'),
+    staleTime: 60_000,
+  })
+}
+
 export function useOutlets() {
   return useQuery({
     queryKey: ['catalog-ref', 'outlets'],

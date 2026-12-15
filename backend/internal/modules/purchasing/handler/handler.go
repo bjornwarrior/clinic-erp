@@ -464,7 +464,8 @@ func (h *Handler) CancelGoodsReceipt(c echo.Context) error {
 	return response.JSON(c, http.StatusOK, "penerimaan barang berhasil dibatalkan", nil)
 }
 
-func (h *Handler) PostGoodsReceipt(c echo.Context) error {	actorID, _, err := h.actorUUID(c)
+func (h *Handler) PostGoodsReceipt(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
 	if err != nil {
 		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
 	}

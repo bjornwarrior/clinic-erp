@@ -878,10 +878,10 @@ func (s *Service) ApplyAllocation(ctx context.Context, id string, req domain.All
 	}
 	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "ALLOCATION_APPLIED", actorID, shipment.SourceOutletID, nil,
 		nil, map[string]any{
-			"shipment_number": shipment.ShipmentNumber,
+			"shipment_number":   shipment.ShipmentNumber,
 			"allocation_method": preview.Method,
-			"freight_amount": preview.FreightAmount,
-			"line_count": len(preview.Lines),
+			"freight_amount":    preview.FreightAmount,
+			"line_count":        len(preview.Lines),
 		}); err != nil {
 		return nil, err
 	}

@@ -1,0 +1,11 @@
+{
+  "entity": "WasteContainerType",
+  "icon": "Package",
+  "label": "Kemasan TPS Limbah B3",
+  "nav_group": "Master: System & Ops",
+  "package": "wastecontainertype",
+  "permission": "master:waste_type:read",
+  "route": "waste-container-types",
+  "schema": "master",
+  "table": "waste_container_types"
+}

@@ -21,9 +21,6 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g := v1.Group("/waste", mw.Authenticate)
 
 	g.GET("/options", h.Options, mw.RequirePermission("waste:category:read"))
-	g.GET("/categories", h.ListCategories, mw.RequirePermission("waste:category:read"))
-	g.POST("/categories", h.SaveCategory, mw.RequirePermission("waste:category:manage"))
-	g.PUT("/categories/:id", h.SaveCategory, mw.RequirePermission("waste:category:manage"))
 
 	g.GET("/write-offs", h.ListWriteOffs, mw.RequirePermission("waste:write_off:read"))
 	g.GET("/write-offs/batches", h.BatchOptions, mw.RequirePermission("waste:write_off:read"))

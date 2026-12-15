@@ -531,7 +531,7 @@ function ManifestDetailModal({
               <thead className="bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 <tr>
                   <th className="px-3 py-2">Nomor Buku TPS</th>
-                  <th className="px-3 py-2">Kategori Limbah</th>
+                  <th className="px-3 py-2">Jenis Limbah B3</th>
                   <th className="px-3 py-2 text-right">Berat</th>
                   <th className="px-3 py-2 text-right">Kemasan</th>
                 </tr>
@@ -541,7 +541,7 @@ function ManifestDetailModal({
                   <tr key={item.id} className="border-t border-[var(--border-card)]">
                     <td className="px-3 py-2 font-mono text-[11px] font-semibold text-[var(--text-primary)]">{item.waste_log_number}</td>
                     <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                      {item.waste_category_code} · {item.waste_category_name}
+                      {item.waste_type_code} · {item.waste_type_name}
                     </td>
                     <td className="px-3 py-2 text-right font-semibold">{formatKg(item.weight_kilogram)}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.container_count)}</td>
@@ -765,7 +765,7 @@ function ManifestCreateModal({
                   <div className="min-w-0 flex-1">
                     <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{log.waste_log_number}</p>
                     <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                      {log.waste_category_code} · {log.waste_category_name} · {formatKg(log.weight_kilogram)} · {log.container_type_label}
+                      {log.waste_type_code} · {log.waste_type_name} · {formatKg(log.weight_kilogram)} · {log.container_type_label}
                     </p>
                     <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
                       Ditimbulkan {formatDateTimeID(log.generated_at)} · Batas simpan {formatDate(log.storage_deadline_at)}

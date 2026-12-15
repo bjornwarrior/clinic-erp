@@ -227,8 +227,8 @@ func (s *Service) SubmitStockCount(ctx context.Context, id, actorID string) (*do
 	if len(writeOffs) > 0 {
 		if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", id, "WRITE_OFF_CREATED", &count.OutletID, actorID,
 			nil, nil, auditIdentity(map[string]any{
-				"status":      "SUBMITTED",
-				"write_offs":  writeOffs,
+				"status":     "SUBMITTED",
+				"write_offs": writeOffs,
 			}, count.CountNumber, "", "", "")); err != nil {
 			return nil, err
 		}

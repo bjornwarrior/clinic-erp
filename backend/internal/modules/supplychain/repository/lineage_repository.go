@@ -1070,18 +1070,18 @@ func (r *Repository) LoadAuditRows(ctx context.Context, exec DBTX, entityIDs []s
 	rows, err := exec.Query(ctx, `SELECT entity_id::text, entity_type, action,
 		COALESCE(NULLIF(actor_name, ''), 'Sistem'), created_at, COALESCE(reason, '')
 		FROM (
-			SELECT entity_id, entity_type, action, actor_name, created_at, reason
+			SELECT entity_id::text AS entity_id, entity_type, action, actor_name, created_at, reason
 			FROM purchasing.purchasing_audit_logs WHERE entity_id = ANY($1::uuid[])
 			UNION ALL
-			SELECT entity_id, entity_type::text, action, COALESCE(u.full_name, 'Sistem'), l.created_at, l.reason
+			SELECT l.entity_id::text, l.entity_type::text, l.action, COALESCE(u.full_name, 'Sistem'), l.created_at, l.reason
 			FROM inventory.inventory_audit_logs l LEFT JOIN iam.users u ON u.id = l.actor_user_id
 			WHERE l.entity_id = ANY($1::uuid[])
 			UNION ALL
-			SELECT entity_id, entity_type, action, actor_name, created_at, reason
+			SELECT entity_id::text, entity_type, action, actor_name, created_at, reason
 			FROM delivery.delivery_audit_logs WHERE entity_id = ANY($1::uuid[])
 			UNION ALL
-			SELECT entity_id, entity_type, action, actor_name, created_at, reason
-			FROM waste.waste_audit_logs WHERE entity_id = ANY($1::uuid[])
+			SELECT entity_id::text, entity_type, action, actor_name, created_at, reason
+			FROM waste.waste_audit_logs WHERE entity_id = ANY($1::text[])
 		) logs
 		ORDER BY created_at DESC
 		LIMIT 150`, entityIDs)

@@ -63,15 +63,15 @@ const itemRequestSelect = `SELECT ir.id::text, ir.item_request_number,
 	LEFT JOIN iam.users au ON au.id = ir.approved_by_head_office_user_id`
 
 var itemRequestSortColumns = map[string]string{
-	"item_request_number":  "ir.item_request_number",
+	"item_request_number":    "ir.item_request_number",
 	"requesting_outlet_name": "o.name",
-	"department_name":      "d.name",
-	"requested_by_name":    "u.full_name",
-	"purpose":              "ir.purpose",
-	"urgency":              "ir.urgency",
-	"needed_by_date":       "ir.needed_by_date",
-	"status":               "ir.status",
-	"created_at":           "ir.created_at",
+	"department_name":        "d.name",
+	"requested_by_name":      "u.full_name",
+	"purpose":                "ir.purpose",
+	"urgency":                "ir.urgency",
+	"needed_by_date":         "ir.needed_by_date",
+	"status":                 "ir.status",
+	"created_at":             "ir.created_at",
 }
 
 func itemRequestConditions(f domain.ItemRequestFilter, outletScope *int) (string, []any) {
@@ -603,37 +603,37 @@ func (r *Repository) ItemRequestOptions(ctx context.Context) (*domain.ItemReques
 // TriageLineRow is one pending request line with its real ATP so the Head
 // Office can split the demand between stock transfer and purchasing.
 type TriageLineRow struct {
-	ID                      string          `json:"id"`
-	ItemRequestID           string          `json:"item_request_id"`
-	ItemRequestNumber       string          `json:"item_request_number"`
-	RequestingOutletID      int             `json:"requesting_outlet_id"`
-	RequestingOutletName    string          `json:"requesting_outlet_name"`
-	RequestingDepartmentID  int             `json:"requesting_department_id"`
-	DepartmentName          string          `json:"department_name"`
-	Urgency                 string          `json:"urgency"`
-	NeededByDate            *string         `json:"needed_by_date"`
-	ItemType                string          `json:"item_type"`
-	ProductID               *int            `json:"product_id"`
-	IngredientID            *int            `json:"ingredient_id"`
-	ItemCode                string          `json:"item_code"`
-	ItemName                string          `json:"item_name"`
-	UnitID                  int             `json:"unit_id"`
-	UnitCode                string          `json:"unit_code"`
-	QuantityRequested       decimal.Decimal `json:"quantity_requested"`
-	QuantityRemaining       decimal.Decimal `json:"quantity_remaining"`
-	QuantityDelivered       decimal.Decimal `json:"quantity_delivered"`
-	RealATP                 decimal.Decimal `json:"real_atp"`
-	SourceOutletID          *int            `json:"source_outlet_id"`
-	DefaultSourceOutletID   *int            `json:"default_source_outlet_id"`
-	Status                  string          `json:"status"`
-	CreatedAt               time.Time       `json:"created_at"`
+	ID                     string          `json:"id"`
+	ItemRequestID          string          `json:"item_request_id"`
+	ItemRequestNumber      string          `json:"item_request_number"`
+	RequestingOutletID     int             `json:"requesting_outlet_id"`
+	RequestingOutletName   string          `json:"requesting_outlet_name"`
+	RequestingDepartmentID int             `json:"requesting_department_id"`
+	DepartmentName         string          `json:"department_name"`
+	Urgency                string          `json:"urgency"`
+	NeededByDate           *string         `json:"needed_by_date"`
+	ItemType               string          `json:"item_type"`
+	ProductID              *int            `json:"product_id"`
+	IngredientID           *int            `json:"ingredient_id"`
+	ItemCode               string          `json:"item_code"`
+	ItemName               string          `json:"item_name"`
+	UnitID                 int             `json:"unit_id"`
+	UnitCode               string          `json:"unit_code"`
+	QuantityRequested      decimal.Decimal `json:"quantity_requested"`
+	QuantityRemaining      decimal.Decimal `json:"quantity_remaining"`
+	QuantityDelivered      decimal.Decimal `json:"quantity_delivered"`
+	RealATP                decimal.Decimal `json:"real_atp"`
+	SourceOutletID         *int            `json:"source_outlet_id"`
+	DefaultSourceOutletID  *int            `json:"default_source_outlet_id"`
+	Status                 string          `json:"status"`
+	CreatedAt              time.Time       `json:"created_at"`
 }
 
 type TriageSummary struct {
-	PendingLines       int64           `json:"pending_lines"`
-	RequestedQuantity  decimal.Decimal `json:"requested_quantity"`
-	AvailableQuantity  decimal.Decimal `json:"available_quantity"`
-	ShortageQuantity   decimal.Decimal `json:"shortage_quantity"`
+	PendingLines      int64           `json:"pending_lines"`
+	RequestedQuantity decimal.Decimal `json:"requested_quantity"`
+	AvailableQuantity decimal.Decimal `json:"available_quantity"`
+	ShortageQuantity  decimal.Decimal `json:"shortage_quantity"`
 }
 
 func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter) ([]TriageLineRow, int64, *TriageSummary, error) {

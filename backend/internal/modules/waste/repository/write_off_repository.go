@@ -41,14 +41,14 @@ func (w *whereBuilder) addRaw(clause string, values ...any) {
 }
 
 var writeOffSortColumns = map[string]string{
-	"write_off_number":         "w.write_off_number",
-	"outlet_name":              "o.name",
-	"write_off_reason":         "w.write_off_reason",
-	"status":                   "w.status",
-	"total_cost_of_goods_sold_loss": "w.total_cost_of_goods_sold_loss",
+	"write_off_number":                "w.write_off_number",
+	"outlet_name":                     "o.name",
+	"write_off_reason":                "w.write_off_reason",
+	"status":                          "w.status",
+	"total_cost_of_goods_sold_loss":   "w.total_cost_of_goods_sold_loss",
 	"total_estimated_weight_kilogram": "w.total_estimated_weight_kilogram",
-	"submitted_at":             "w.submitted_at",
-	"created_at":               "w.created_at",
+	"submitted_at":                    "w.submitted_at",
+	"created_at":                      "w.created_at",
 }
 
 const writeOffSelect = `SELECT w.id::text, w.write_off_number, w.company_id, c.name, w.outlet_id, o.name,
@@ -174,7 +174,7 @@ func (r *Repository) writeOffItems(ctx context.Context, exec DBTX, writeOffID st
 		COALESCE(p.sku, g.code, ''), COALESCE(p.name, g.name, ''),
 		i.unit_id, COALESCE(u.code, ''), COALESCE(u.name, ''),
 		COALESCE(i.batch_id::text, ''), COALESCE(b.batch_number, ''), to_char(b.expiry_date, 'YYYY-MM-DD'),
-		i.waste_category_id::text, COALESCE(wc.category_code, ''), COALESCE(wc.category_name, ''),
+		i.waste_type_id, COALESCE(wt.code, ''), COALESCE(wt.name, ''),
 		i.quantity_written_off::text, i.unit_cost_of_goods_sold::text,
 		i.total_cost_of_goods_sold_loss::text, i.estimated_weight_kilogram::text,
 		i.stock_reservation_id::text, i.notes
@@ -183,7 +183,7 @@ func (r *Repository) writeOffItems(ctx context.Context, exec DBTX, writeOffID st
 		LEFT JOIN master.ingredients g ON g.id = i.ingredient_id
 		LEFT JOIN master.units u ON u.id = i.unit_id
 		LEFT JOIN inventory.item_batches b ON b.id = i.batch_id
-		LEFT JOIN waste.waste_categories wc ON wc.id = i.waste_category_id
+		LEFT JOIN master.waste_types wt ON wt.id = i.waste_type_id
 		WHERE i.stock_write_off_id = $1::uuid
 		ORDER BY COALESCE(p.name, g.name, ''), b.batch_number`, writeOffID)
 	if err != nil {
@@ -197,7 +197,7 @@ func (r *Repository) writeOffItems(ctx context.Context, exec DBTX, writeOffID st
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID,
 			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &it.UnitName,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate,
-			&it.WasteCategoryID, &it.WasteCategoryCode, &it.WasteCategoryName,
+			&it.WasteTypeID, &it.WasteTypeCode, &it.WasteTypeName,
 			&qty, &unitCost, &totalLoss, &weight,
 			&it.StockReservationID, &it.Notes); err != nil {
 			return nil, err
@@ -309,11 +309,11 @@ func (r *Repository) ReplaceWriteOffItems(ctx context.Context, exec DBTX, writeO
 	for idx, it := range items {
 		if _, err := exec.Exec(ctx, `INSERT INTO waste.stock_write_off_items
 			(stock_write_off_id, item_type, product_id, ingredient_id, unit_id, batch_id,
-			 waste_category_id, quantity_written_off, unit_cost_of_goods_sold,
+			 waste_type_id, quantity_written_off, unit_cost_of_goods_sold,
 			 total_cost_of_goods_sold_loss, estimated_weight_kilogram, notes)
-			VALUES ($1::uuid, $2, $3, $4, $5, NULLIF($6, '')::uuid, $7::uuid, $8, $9, $10, $11, $12)`,
+			VALUES ($1::uuid, $2, $3, $4, $5, NULLIF($6, '')::uuid, $7, $8, $9, $10, $11, $12)`,
 			writeOffID, it.ItemType, it.ProductID, it.IngredientID, it.UnitID, it.BatchID,
-			it.WasteCategoryID, it.QuantityWrittenOff, unitCosts[idx], losses[idx], it.EstimatedWeight, strPtr(it.Notes)); err != nil {
+			it.WasteTypeID, it.QuantityWrittenOff, unitCosts[idx], losses[idx], it.EstimatedWeight, strPtr(it.Notes)); err != nil {
 			return fmt.Errorf("simpan rincian pemusnahan: %w", err)
 		}
 	}
@@ -349,16 +349,16 @@ func (r *Repository) CreateAutomatedWriteOff(ctx context.Context, exec DBTX, num
 // InsertAutomatedWriteOffItem stores one batch line and returns its identity so
 // a WRITE_OFF reservation can be linked to it.
 func (r *Repository) InsertAutomatedWriteOffItem(ctx context.Context, exec DBTX, writeOffID string,
-	item domain.AutomatedWriteOffItem, categoryID string, unitCost, totalLoss decimal.Decimal) (string, error) {
+	item domain.AutomatedWriteOffItem, wasteTypeID int, unitCost, totalLoss decimal.Decimal) (string, error) {
 	var id string
 	err := exec.QueryRow(ctx, `INSERT INTO waste.stock_write_off_items
 		(stock_write_off_id, item_type, product_id, ingredient_id, unit_id, batch_id,
-		 waste_category_id, quantity_written_off, unit_cost_of_goods_sold,
+		 waste_type_id, quantity_written_off, unit_cost_of_goods_sold,
 		 total_cost_of_goods_sold_loss, estimated_weight_kilogram)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7::uuid, $8, $9, $10, $11)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9, $10, $11)
 		RETURNING id::text`,
 		writeOffID, item.ItemType, item.ProductID, item.IngredientID, item.UnitID, item.BatchID,
-		categoryID, item.Quantity, unitCost, totalLoss, item.EstimatedWeight).Scan(&id)
+		wasteTypeID, item.Quantity, unitCost, totalLoss, item.EstimatedWeight).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("simpan rincian pemusnahan otomatis: %w", err)
 	}
@@ -395,14 +395,14 @@ func (r *Repository) CreateDestroyOnSiteWriteOff(ctx context.Context, exec DBTX,
 // cost taken from the GRN unit price. No batch is linked because the goods were
 // never received into stock.
 func (r *Repository) InsertDestroyOnSiteItem(ctx context.Context, exec DBTX, writeOffID string,
-	item domain.DestroyOnSiteItemInput, categoryID string) error {
+	item domain.DestroyOnSiteItemInput, wasteTypeID int) error {
 	if _, err := exec.Exec(ctx, `INSERT INTO waste.stock_write_off_items
 		(stock_write_off_id, item_type, product_id, ingredient_id, unit_id, batch_id,
-		 waste_category_id, quantity_written_off, unit_cost_of_goods_sold,
+		 waste_type_id, quantity_written_off, unit_cost_of_goods_sold,
 		 total_cost_of_goods_sold_loss, estimated_weight_kilogram, notes)
-		VALUES ($1::uuid, $2, $3, $4, $5, NULL, $6::uuid, $7, $8, $9, $10, $11)`,
+		VALUES ($1::uuid, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11)`,
 		writeOffID, item.ItemType, item.ProductID, item.IngredientID, item.UnitID,
-		categoryID, item.Quantity, item.UnitPrice, item.Quantity.Mul(item.UnitPrice), item.EstimatedWeight,
+		wasteTypeID, item.Quantity, item.UnitPrice, item.Quantity.Mul(item.UnitPrice), item.EstimatedWeight,
 		"Barang ditolak QC pada penerimaan barang, dimusnahkan di tempat."); err != nil {
 		return fmt.Errorf("simpan rincian pemusnahan di tempat: %w", err)
 	}

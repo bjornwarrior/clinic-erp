@@ -10,11 +10,11 @@ import (
 )
 
 var auditSortColumns = map[string]string{
-	"created_at":    "a.created_at",
-	"entity_type":   "a.entity_type",
-	"action":        "a.action",
-	"actor_name":    "a.actor_name",
-	"outlet_name":   "o.name",
+	"created_at":      "a.created_at",
+	"entity_type":     "a.entity_type",
+	"action":          "a.action",
+	"actor_name":      "a.actor_name",
+	"outlet_name":     "o.name",
 	"document_number": "COALESCE(a.new_values->>'document_number', a.old_values->>'document_number', '')",
 }
 

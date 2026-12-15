@@ -191,7 +191,7 @@ type CostAllocationResult struct {
 type DestroyOnSiteItemInput struct {
 	GoodsReceiptItemID      string          `json:"goods_receipt_item_id"`
 	QuantityToDestroy       decimal.Decimal `json:"quantity_to_destroy"`
-	WasteCategoryID         string          `json:"waste_category_id"`
+	WasteTypeID             int             `json:"waste_type_id"`
 	EstimatedWeightKilogram decimal.Decimal `json:"estimated_weight_kilogram"`
 }
 

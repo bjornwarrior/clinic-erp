@@ -101,6 +101,26 @@ function formatUnitOption(option: ReferenceOption): string {
   return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
 }
 
+function useWasteTypeOptions() {
+  return useQuery({
+    queryKey: ['reference-options', '/master/waste-types'],
+    queryFn: async () => {
+      const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/waste-types', { params: { limit: 100, is_active: true } })
+      const payload = res.data.data
+      if (Array.isArray(payload)) return payload
+      return payload?.items ?? []
+    },
+    staleTime: 60_000,
+  })
+}
+
+function formatWasteTypeOption(option: ReferenceOption): string {
+  const code = option.code
+  const label = option.name
+  const parts = [code ? '[' + String(code) + ']' : '', label ? String(label) : ''].filter(Boolean)
+  return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
+}
+
 
 function emptyForm(): CreateIngredientPayload {
   return {
@@ -117,6 +137,7 @@ function emptyForm(): CreateIngredientPayload {
     requires_cold_chain: false,
     requires_doctor_approval: false,
     min_stock_alert: 0,
+    default_waste_type_id: null,
     is_active: true,
   }
 }
@@ -136,6 +157,7 @@ function toForm(item: Ingredient): CreateIngredientPayload {
     requires_cold_chain: item.requires_cold_chain,
     requires_doctor_approval: item.requires_doctor_approval,
     min_stock_alert: item.min_stock_alert,
+    default_waste_type_id: item.default_waste_type_id ?? null,
     is_active: item.is_active,
   }
 }
@@ -159,6 +181,7 @@ export function IngredientFormModal({ item, onClose, onSaved }: IngredientFormMo
   const CategoryOptions = useCategoryOptions()
   const BrandOptions = useBrandOptions()
   const UnitOptions = useUnitOptions()
+  const WasteTypeOptions = useWasteTypeOptions()
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -362,6 +385,29 @@ export function IngredientFormModal({ item, onClose, onSaved }: IngredientFormMo
               <option value="">Pilih Unit...</option>
               {UnitOptions.data?.map((option) => (
                 <option key={option.id} value={option.id}>{formatUnitOption(option)}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="field-default_waste_type_id" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              Jenis Limbah B3 Default
+            </label>
+            <select
+              id="field-default_waste_type_id"
+              value={form.default_waste_type_id === null || form.default_waste_type_id === undefined || form.default_waste_type_id === 0 ? '' : String(form.default_waste_type_id) }
+              required={false}
+              onChange={(e) => {
+                const raw = e.target.value
+                setForm((prev) => ({
+                  ...prev,
+                  default_waste_type_id: raw === '' ? null : Number(raw),
+                }))
+              }}
+              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Tidak ada default</option>
+              {WasteTypeOptions.data?.map((option) => (
+                <option key={option.id} value={option.id}>{formatWasteTypeOption(option)}</option>
               ))}
             </select>
           </div>

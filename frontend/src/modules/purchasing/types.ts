@@ -867,7 +867,7 @@ export interface ReturnableBillOption {
 export interface DestroyOnSiteItemInput {
   goods_receipt_item_id: string
   quantity_to_destroy: number
-  waste_category_id: string
+  waste_type_id: number
   estimated_weight_kilogram: number
 }
 

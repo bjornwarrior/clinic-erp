@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/username/project-erp/backend/internal/shared/dbtx"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/waste/domain"
+	"github.com/username/project-erp/backend/internal/shared/dbtx"
 )
 
 var (
@@ -123,7 +123,7 @@ func (r *Repository) InsertAudit(ctx context.Context, exec DBTX, entityType, ent
 	outletID *int, reason *string, oldValues, newValues any) error {
 	_, err := exec.Exec(ctx, `INSERT INTO waste.waste_audit_logs
 		(entity_type, entity_id, action, actor_user_id, actor_name, outlet_id, reason, old_values, new_values)
-		VALUES ($1, $2::uuid, $3, NULLIF($4, '')::uuid,
+		VALUES ($1, $2, $3, NULLIF($4, '')::uuid,
 			(SELECT full_name FROM iam.users WHERE id = NULLIF($4, '')::uuid),
 			$5, $6, $7, $8)`,
 		entityType, entityID, action, actorID, outletID, reason, jsonOrNull(oldValues), jsonOrNull(newValues))
@@ -133,19 +133,30 @@ func (r *Repository) InsertAudit(ctx context.Context, exec DBTX, entityType, ent
 	return nil
 }
 
-func (r *Repository) Categories(ctx context.Context, exec DBTX) ([]domain.WasteCategory, error) {
-	rows, err := exec.Query(ctx, `SELECT id::text, category_code, category_name, hazard_classification,
-		max_storage_days, default_unit_code, handling_instructions, is_active, created_at, updated_at
-		FROM waste.waste_categories ORDER BY category_code ASC`)
+func wasteTypeColumnsSQL() string {
+	return `id, code, name, waste_class, hazard_classification, max_storage_days,
+		default_unit_code, handling_instructions, is_active, created_at, updated_at`
+}
+
+func scanWasteType(sc rowScanner) (domain.WasteType, error) {
+	var wt domain.WasteType
+	err := sc.Scan(&wt.ID, &wt.Code, &wt.Name, &wt.WasteClass, &wt.HazardClassification,
+		&wt.MaxStorageDays, &wt.DefaultUnitCode, &wt.HandlingInstructions, &wt.IsActive,
+		&wt.CreatedAt, &wt.UpdatedAt)
+	return wt, err
+}
+
+func (r *Repository) WasteTypes(ctx context.Context, exec DBTX) ([]domain.WasteType, error) {
+	rows, err := exec.Query(ctx, `SELECT `+wasteTypeColumnsSQL()+`
+		FROM master.waste_types ORDER BY code ASC`)
 	if err != nil {
-		return nil, fmt.Errorf("ambil kategori limbah: %w", err)
+		return nil, fmt.Errorf("ambil jenis limbah: %w", err)
 	}
 	defer rows.Close()
-	out := make([]domain.WasteCategory, 0)
+	out := make([]domain.WasteType, 0)
 	for rows.Next() {
-		var c domain.WasteCategory
-		if err := rows.Scan(&c.ID, &c.CategoryCode, &c.CategoryName, &c.HazardClassification,
-			&c.MaxStorageDays, &c.DefaultUnitCode, &c.HandlingInstructions, &c.IsActive, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		c, err := scanWasteType(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -153,68 +164,28 @@ func (r *Repository) Categories(ctx context.Context, exec DBTX) ([]domain.WasteC
 	return out, rows.Err()
 }
 
-func (r *Repository) CategoryByID(ctx context.Context, exec DBTX, id string) (*domain.WasteCategory, error) {
-	var c domain.WasteCategory
-	err := exec.QueryRow(ctx, `SELECT id::text, category_code, category_name, hazard_classification,
-		max_storage_days, default_unit_code, handling_instructions, is_active, created_at, updated_at
-		FROM waste.waste_categories WHERE id = $1::uuid`, id).
-		Scan(&c.ID, &c.CategoryCode, &c.CategoryName, &c.HazardClassification,
-			&c.MaxStorageDays, &c.DefaultUnitCode, &c.HandlingInstructions, &c.IsActive, &c.CreatedAt, &c.UpdatedAt)
+func (r *Repository) WasteTypeByID(ctx context.Context, exec DBTX, id int) (*domain.WasteType, error) {
+	c, err := scanWasteType(exec.QueryRow(ctx, `SELECT `+wasteTypeColumnsSQL()+`
+		FROM master.waste_types WHERE id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ambil kategori limbah: %w", err)
+		return nil, fmt.Errorf("ambil jenis limbah: %w", err)
 	}
 	return &c, nil
 }
 
-func (r *Repository) CategoryByCode(ctx context.Context, exec DBTX, code string) (*domain.WasteCategory, error) {
-	var c domain.WasteCategory
-	err := exec.QueryRow(ctx, `SELECT id::text, category_code, category_name, hazard_classification,
-		max_storage_days, default_unit_code, handling_instructions, is_active, created_at, updated_at
-		FROM waste.waste_categories WHERE category_code = $1`, code).
-		Scan(&c.ID, &c.CategoryCode, &c.CategoryName, &c.HazardClassification,
-			&c.MaxStorageDays, &c.DefaultUnitCode, &c.HandlingInstructions, &c.IsActive, &c.CreatedAt, &c.UpdatedAt)
+func (r *Repository) WasteTypeByCode(ctx context.Context, exec DBTX, code string) (*domain.WasteType, error) {
+	c, err := scanWasteType(exec.QueryRow(ctx, `SELECT `+wasteTypeColumnsSQL()+`
+		FROM master.waste_types WHERE code = $1`, strings.ToUpper(strings.TrimSpace(code))))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ambil kategori limbah: %w", err)
+		return nil, fmt.Errorf("ambil jenis limbah: %w", err)
 	}
 	return &c, nil
-}
-
-func (r *Repository) SaveCategory(ctx context.Context, exec DBTX, input map[string]any, id string) (string, error) {
-	if id != "" {
-		_, err := exec.Exec(ctx, `UPDATE waste.waste_categories SET
-			category_code = $2, category_name = $3, hazard_classification = $4, max_storage_days = $5,
-			default_unit_code = $6, handling_instructions = $7, is_active = $8, updated_at = NOW()
-			WHERE id = $1::uuid`,
-			id, input["category_code"], input["category_name"], input["hazard_classification"],
-			input["max_storage_days"], input["default_unit_code"], input["handling_instructions"], input["is_active"])
-		if err != nil {
-			if isDuplicate(err) {
-				return "", ErrDuplicate
-			}
-			return "", fmt.Errorf("perbarui kategori limbah: %w", err)
-		}
-		return id, nil
-	}
-	var newID string
-	err := exec.QueryRow(ctx, `INSERT INTO waste.waste_categories
-		(category_code, category_name, hazard_classification, max_storage_days,
-		 default_unit_code, handling_instructions, is_active)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id::text`,
-		input["category_code"], input["category_name"], input["hazard_classification"],
-		input["max_storage_days"], input["default_unit_code"], input["handling_instructions"], input["is_active"]).Scan(&newID)
-	if err != nil {
-		if isDuplicate(err) {
-			return "", ErrDuplicate
-		}
-		return "", fmt.Errorf("buat kategori limbah: %w", err)
-	}
-	return newID, nil
 }
 
 func isDuplicate(err error) bool {
@@ -224,25 +195,36 @@ func isDuplicate(err error) bool {
 
 func (r *Repository) Options(ctx context.Context) (*domain.Options, error) {
 	out := &domain.Options{
-		Categories: make([]domain.WasteCategory, 0),
-		Companies:  make([]domain.Option, 0),
-		Outlets:    make([]domain.Option, 0),
-		Transporters: make([]domain.VendorOption, 0),
-		ContainerTypes: []domain.Option{
-			{Code: "SAFETY_BOX", Name: "Safety Box Tahan Tusuk"},
-			{Code: "YELLOW_BIOHAZARD_BAG", Name: "Kantong Biohazard Kuning"},
-			{Code: "BROWN_PHARMA_BAG", Name: "Kantong Farmasi Cokelat"},
-			{Code: "RIGID_DRUM", Name: "Drum Rigid Bahan Kimia"},
-			{Code: "OTHER", Name: "Kemasan Lainnya"},
-		},
+		WasteTypes:     make([]domain.WasteType, 0),
+		Companies:      make([]domain.Option, 0),
+		Outlets:        make([]domain.Option, 0),
+		Transporters:   make([]domain.VendorOption, 0),
+		ContainerTypes: make([]domain.Option, 0),
 	}
-	categories, err := r.Categories(ctx, r.db)
+	wasteTypes, err := r.WasteTypes(ctx, r.db)
 	if err != nil {
 		return nil, err
 	}
-	out.Categories = categories
+	out.WasteTypes = wasteTypes
 
-	rows, err := r.db.Query(ctx, `SELECT id, code, name FROM master.companies WHERE is_active = true ORDER BY name`)
+	rows, err := r.db.Query(ctx, `SELECT id, code, name FROM master.waste_container_types WHERE is_active = true ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var o domain.Option
+		if err := rows.Scan(&o.ID, &o.Code, &o.Name); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out.ContainerTypes = append(out.ContainerTypes, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = r.db.Query(ctx, `SELECT id, code, name FROM master.companies WHERE is_active = true ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -350,25 +332,25 @@ func (r *Repository) VialItems(ctx context.Context) ([]domain.EmptyContainerItem
 	return out, rows.Err()
 }
 
-func (r *Repository) ProductIdentity(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int) (code, name, wasteCategory string, err error) {
+func (r *Repository) ProductIdentity(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int) (code, name string, wasteTypeID *int, err error) {
 	if itemType == "PRODUCT" {
 		if productID == nil {
-			return "", "", "", ErrInvalidInput
+			return "", "", nil, ErrInvalidInput
 		}
-		err = exec.QueryRow(ctx, `SELECT sku, name, COALESCE(default_waste_category_code, '')
-			FROM master.products WHERE id = $1`, *productID).Scan(&code, &name, &wasteCategory)
+		err = exec.QueryRow(ctx, `SELECT sku, name, default_waste_type_id
+			FROM master.products WHERE id = $1`, *productID).Scan(&code, &name, &wasteTypeID)
 	} else {
 		if ingredientID == nil {
-			return "", "", "", ErrInvalidInput
+			return "", "", nil, ErrInvalidInput
 		}
-		err = exec.QueryRow(ctx, `SELECT code, name, COALESCE(default_waste_category_code, '')
-			FROM master.ingredients WHERE id = $1`, *ingredientID).Scan(&code, &name, &wasteCategory)
+		err = exec.QueryRow(ctx, `SELECT code, name, default_waste_type_id
+			FROM master.ingredients WHERE id = $1`, *ingredientID).Scan(&code, &name, &wasteTypeID)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", "", ErrNotFound
+		return "", "", nil, ErrNotFound
 	}
 	if err != nil {
-		return "", "", "", fmt.Errorf("ambil identitas item: %w", err)
+		return "", "", nil, fmt.Errorf("ambil identitas item: %w", err)
 	}
-	return code, name, wasteCategory, nil
+	return code, name, wasteTypeID, nil
 }
