@@ -12,6 +12,9 @@ type StockCountItem struct {
 	BatchID       *string  `json:"batch_id"`
 	BatchNumber   *string  `json:"batch_number"`
 	SystemQty     float64  `json:"system_qty"`
+	GoodQuantity  float64  `json:"good_quantity"`
+	DamagedQuantity float64 `json:"damaged_quantity"`
+	ExpiredQuantity float64 `json:"expired_quantity"`
 	PhysicalQty   float64  `json:"physical_qty"`
 	VarianceQty   float64  `json:"variance_qty"`
 	UnitCost      *float64 `json:"unit_cost"`
@@ -43,6 +46,15 @@ type StockCountRow struct {
 	SurplusQty          float64          `json:"surplus_qty"`
 	DeficitQty          float64          `json:"deficit_qty"`
 	NetVarianceQty      float64          `json:"net_variance_qty"`
+	WriteOffs           []StockCountWriteOff `json:"write_offs"`
+}
+
+// StockCountWriteOff links an opname session to the write-offs it produced.
+type StockCountWriteOff struct {
+	ID             string `json:"id"`
+	WriteOffNumber string `json:"write_off_number"`
+	WriteOffReason string `json:"write_off_reason"`
+	Status         string `json:"status"`
 }
 
 type StockCountCreateRequest struct {
@@ -55,7 +67,13 @@ type StockCountCreateRequest struct {
 }
 
 type StockCountItemUpdate struct {
-	ID          string  `json:"id"`
+	ID              string  `json:"id"`
+	GoodQuantity    float64 `json:"good_quantity" validate:"gte=0"`
+	DamagedQuantity float64 `json:"damaged_quantity" validate:"gte=0"`
+	ExpiredQuantity float64 `json:"expired_quantity" validate:"gte=0"`
+	// PhysicalQty is kept for backward compatibility with older clients that
+	// only send a single physical count. When the split columns are present
+	// they take precedence.
 	PhysicalQty float64 `json:"physical_qty" validate:"gte=0"`
 	InputUnitID *int    `json:"input_unit_id" validate:"omitempty,gt=0"`
 	Note        *string `json:"note"`

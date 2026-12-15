@@ -41,6 +41,7 @@ var documentTypeLabels = map[string]string{
 	"DEBIT_NOTE":       "Nota Debit",
 	"STOCK_WRITE_OFF":  "Pemusnahan Stok",
 	"WASTE_MANIFEST":   "Manifest Pengangkutan B3",
+	"STOCK_OPNAME":     "Stock Opname",
 }
 
 func documentTypeLabel(value string) string {
@@ -107,7 +108,7 @@ var supportedTypes = map[string]bool{
 	"ITEM_REQUEST": true, "PURCHASE_REQUEST": true, "PURCHASE_ORDER": true,
 	"GOODS_RECEIPT": true, "STOCK_TRANSFER": true, "SHIPMENT": true,
 	"VENDOR_BILL": true, "DEBIT_NOTE": true,
-	"STOCK_WRITE_OFF": true, "WASTE_MANIFEST": true,
+	"STOCK_WRITE_OFF": true, "WASTE_MANIFEST": true, "STOCK_OPNAME": true,
 }
 
 func (s *Service) Lineage(ctx context.Context, f domain.LineageFilter) (*domain.LineageResult, error) {

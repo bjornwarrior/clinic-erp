@@ -226,6 +226,22 @@ func (r *Repository) debitNoteItems(ctx context.Context, exec DBTX, debitNoteID 
 	return out, nil
 }
 
+// LatestVendorBillIDForOrder resolves the newest vendor bill linked to a
+// purchase order, used when a financial debit note must be attached to a bill.
+func (r *Repository) LatestVendorBillIDForOrder(ctx context.Context, exec DBTX, purchaseOrderID string) (*string, error) {
+	var id string
+	err := exec.QueryRow(ctx, `SELECT id::text FROM purchasing.vendor_bills
+		WHERE purchase_order_id = $1::uuid AND payment_status <> 'CANCELLED'
+		ORDER BY created_at DESC LIMIT 1`, purchaseOrderID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil faktur pemasok terakhir: %w", err)
+	}
+	return &id, nil
+}
+
 func (r *Repository) CreateDebitNote(ctx context.Context, exec DBTX, input domain.DebitNoteInput, number, actorID string,
 	subtotal, total decimal.Decimal) (string, error) {
 	var id string

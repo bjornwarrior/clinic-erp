@@ -6,7 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
+	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
+	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
 )
 
 func (s *Service) ListStockCounts(ctx context.Context, f domain.StockCountFilter, outletScope *int) (*PageResult[domain.StockCountRow], error) {
@@ -110,17 +113,31 @@ func (s *Service) UpdateStockCountItems(ctx context.Context, id string, req doma
 		if !ok {
 			return nil, fmt.Errorf("%w: baris opname tidak ditemukan", ErrNotFound)
 		}
-		qty := raw.PhysicalQty
-		if qty < 0 {
+		good, damaged, expired := raw.GoodQuantity, raw.DamagedQuantity, raw.ExpiredQuantity
+		// Backward compatibility: an older client only sends physical_qty.
+		if good == 0 && damaged == 0 && expired == 0 && raw.PhysicalQty > 0 {
+			good = raw.PhysicalQty
+		}
+		if good < 0 || damaged < 0 || expired < 0 {
 			return nil, fmt.Errorf("%w: hitung fisik tidak boleh negatif", ErrInvalidRequest)
 		}
-		if err := applyInputUnit(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, raw.InputUnitID, &qty, nil); err != nil {
+		if err := applyInputUnit(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, raw.InputUnitID, &good, nil); err != nil {
 			return nil, err
 		}
-		if _, err := s.repo.UpdateStockCountItemPhysical(ctx, tx, raw.ID, qty, trimmedPtr(raw.Note)); err != nil {
+		if err := applyInputUnit(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, raw.InputUnitID, &damaged, nil); err != nil {
 			return nil, err
 		}
-		updated = append(updated, map[string]any{"id": raw.ID, "physical_qty": qty, "system_qty": line.SystemQty})
+		if err := applyInputUnit(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, raw.InputUnitID, &expired, nil); err != nil {
+			return nil, err
+		}
+		physical := good + damaged + expired
+		if err := s.repo.UpdateStockCountItemQuantities(ctx, tx, raw.ID, good, damaged, expired, trimmedPtr(raw.Note)); err != nil {
+			return nil, err
+		}
+		updated = append(updated, map[string]any{
+			"id": raw.ID, "good_quantity": good, "damaged_quantity": damaged,
+			"expired_quantity": expired, "physical_qty": physical, "system_qty": line.SystemQty,
+		})
 	}
 	updatedValues := auditIdentity(map[string]any{"updated_lines": updated}, count.CountNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", id, "UPDATED", &count.OutletID, actorID, nil,
@@ -203,6 +220,20 @@ func (s *Service) SubmitStockCount(ctx context.Context, id, actorID string) (*do
 		}
 	}
 
+	writeOffs, err := s.createOpnameWriteOffs(ctx, tx, count, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if len(writeOffs) > 0 {
+		if err := s.repo.InsertAudit(ctx, tx, "STOCK_COUNT", id, "WRITE_OFF_CREATED", &count.OutletID, actorID,
+			nil, nil, auditIdentity(map[string]any{
+				"status":      "SUBMITTED",
+				"write_offs":  writeOffs,
+			}, count.CountNumber, "", "", "")); err != nil {
+			return nil, err
+		}
+	}
+
 	result, err := s.repo.GetStockCount(ctx, tx, id, false)
 	if err != nil {
 		return nil, err
@@ -211,6 +242,98 @@ func (s *Service) SubmitStockCount(ctx context.Context, id, actorID string) (*do
 		return nil, fmt.Errorf("commit finalisasi opname: %w", err)
 	}
 	return result, nil
+}
+
+// createOpnameWriteOffs turns damaged and expired opname lines into SUBMITTED
+// write-offs, one document per reason, and reserves the affected batches so the
+// Real ATP drops immediately. Batches fully damaged/expired are quarantined.
+func (s *Service) createOpnameWriteOffs(ctx context.Context, tx repository.DBTX, count *domain.StockCountRow, actorID string) ([]map[string]any, error) {
+	if s.writeOffs == nil {
+		return nil, nil
+	}
+	type bucket struct {
+		reason string
+		items  []wastedomain.AutomatedWriteOffItem
+	}
+	buckets := map[string]*bucket{
+		"DAMAGED_IN_STORAGE": {reason: "DAMAGED_IN_STORAGE"},
+		"EXPIRED":            {reason: "EXPIRED"},
+	}
+	quarantine := map[string]bool{}
+	for _, it := range count.Items {
+		if it.BatchID == nil || strings.TrimSpace(*it.BatchID) == "" {
+			continue
+		}
+		weightGram := s.repo.ItemWeightGram(ctx, tx, it.ItemType, it.ProductID, it.IngredientID)
+		if it.DamagedQuantity > 0 {
+			b := buckets["DAMAGED_IN_STORAGE"]
+			b.items = append(b.items, wastedomain.AutomatedWriteOffItem{
+				ItemType: it.ItemType, ProductID: it.ProductID, IngredientID: it.IngredientID,
+				BatchID: *it.BatchID, Quantity: decimal.NewFromFloat(it.DamagedQuantity),
+				EstimatedWeight: decimal.NewFromFloat(it.DamagedQuantity * weightGram / 1000),
+			})
+		}
+		if it.ExpiredQuantity > 0 {
+			b := buckets["EXPIRED"]
+			b.items = append(b.items, wastedomain.AutomatedWriteOffItem{
+				ItemType: it.ItemType, ProductID: it.ProductID, IngredientID: it.IngredientID,
+				BatchID: *it.BatchID, Quantity: decimal.NewFromFloat(it.ExpiredQuantity),
+				EstimatedWeight: decimal.NewFromFloat(it.ExpiredQuantity * weightGram / 1000),
+			})
+		}
+		if it.GoodQuantity <= 0 && (it.DamagedQuantity+it.ExpiredQuantity) > 0 && it.PhysicalQty > 0 {
+			quarantine[*it.BatchID] = true
+		}
+	}
+	if len(buckets["DAMAGED_IN_STORAGE"].items) == 0 && len(buckets["EXPIRED"].items) == 0 {
+		return nil, nil
+	}
+	companyID, err := s.repo.OutletCompanyID(ctx, tx, count.OutletID)
+	if err != nil {
+		return nil, err
+	}
+	created := make([]map[string]any, 0, 2)
+	for _, key := range []string{"DAMAGED_IN_STORAGE", "EXPIRED"} {
+		b := buckets[key]
+		if len(b.items) == 0 {
+			continue
+		}
+		notes := fmt.Sprintf("Temuan opname %s: %d baris %s", count.CountNumber, len(b.items), writeOffReasonText(key))
+		res, err := s.writeOffs.CreateAutomatedWriteOff(ctx, tx, wastedomain.AutomatedWriteOffInput{
+			CompanyID:            companyID,
+			OutletID:             count.OutletID,
+			WriteOffReason:       b.reason,
+			ReasonNotes:          notes,
+			SourceType:           "STOCK_OPNAME",
+			SourceDocumentID:     count.ID,
+			SourceDocumentNumber: count.CountNumber,
+			Items:                b.items,
+		}, actorID)
+		if err != nil {
+			return nil, err
+		}
+		created = append(created, map[string]any{
+			"write_off_id": res.ID, "write_off_number": res.Number,
+			"write_off_reason": key, "line_count": len(b.items),
+		})
+	}
+	for batchID := range quarantine {
+		if err := s.repo.SetBatchActive(ctx, tx, batchID, false); err != nil {
+			return nil, err
+		}
+	}
+	return created, nil
+}
+
+func writeOffReasonText(reason string) string {
+	switch reason {
+	case "DAMAGED_IN_STORAGE":
+		return "barang rusak"
+	case "EXPIRED":
+		return "barang kedaluwarsa"
+	default:
+		return "barang tidak layak"
+	}
 }
 
 // ---------------------------------------------------------------------------

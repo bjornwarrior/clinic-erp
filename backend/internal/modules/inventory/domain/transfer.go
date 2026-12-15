@@ -100,6 +100,13 @@ type TransferReceiveItem struct {
 type TransferReceiveRequest struct {
 	Notes *string               `json:"notes"`
 	Items []TransferReceiveItem `json:"items" validate:"required,min=1,dive"`
+	// Delivery metadata lets a damaged internal transfer open a write-off that
+	// points back to the proof-of-delivery shipment.
+	ShipmentID             *string `json:"shipment_id"`
+	ShipmentNumber         *string `json:"shipment_number"`
+	DamageEvidencePhotoURL *string `json:"damage_evidence_photo_url"`
+	CourierName            *string `json:"courier_name"`
+	CourierType            *string `json:"courier_type"`
 }
 
 type TransferFilter struct {

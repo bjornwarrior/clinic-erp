@@ -220,6 +220,12 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			FROM waste.stock_write_offs w JOIN master.outlets o ON o.id = w.outlet_id
 			WHERE w.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
 			&node.OutletName, &node.VendorName, &amount, &node.Description)
+	case "STOCK_OPNAME":
+		err = exec.QueryRow(ctx, `SELECT c.count_number, c.status, COALESCE(c.counted_at, c.created_at), o.name, '', 0::text,
+			'Stock opname ' || c.count_type
+			FROM inventory.stock_counts c JOIN master.outlets o ON o.id = c.outlet_id
+			WHERE c.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
+			&node.OutletName, &node.VendorName, &amount, &node.Description)
 	case "WASTE_MANIFEST":
 		err = exec.QueryRow(ctx, `SELECT m.manifest_number, m.status, m.created_at, o.name, v.name,
 			m.total_weight_kilogram::text, COALESCE(m.festronik_manifest_number, 'Manifest pengangkutan B3')
@@ -445,7 +451,11 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			FROM purchasing.goods_receipt_items gri
 			JOIN waste.stock_write_off_items swi ON swi.batch_id = gri.batch_id
 			JOIN waste.stock_write_offs w ON w.id = swi.stock_write_off_id
-			WHERE gri.goods_receipt_id = $1::uuid`, id)
+			WHERE gri.goods_receipt_id = $1::uuid
+			UNION
+			SELECT w.id::text FROM waste.stock_write_offs w
+			WHERE w.source_type IN ('GOODS_RECEIPT_REJECTION', 'DELIVERY_POD')
+			  AND w.source_document_id = $1::uuid`, id)
 		if err != nil {
 			return nil, err
 		}
@@ -494,6 +504,35 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		if referenceID != "" {
 			add(referenceType, referenceID, "Mengirim dokumen referensi")
 		}
+		wofRows, err := exec.Query(ctx, `SELECT id::text FROM waste.stock_write_offs
+			WHERE source_type = 'DELIVERY_POD' AND source_document_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for wofRows.Next() {
+			var wofID string
+			if err := wofRows.Scan(&wofID); err != nil {
+				wofRows.Close()
+				return nil, err
+			}
+			add("STOCK_WRITE_OFF", wofID, "Barang rusak dalam perjalanan")
+		}
+		wofRows.Close()
+	case "STOCK_OPNAME":
+		rows, err := exec.Query(ctx, `SELECT id::text FROM waste.stock_write_offs
+			WHERE source_type = 'STOCK_OPNAME' AND source_document_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var wofID string
+			if err := rows.Scan(&wofID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("STOCK_WRITE_OFF", wofID, "Temuan rusak atau kedaluwarsa")
+		}
+		rows.Close()
 	case "VENDOR_BILL":
 		var poID string
 		var grID *string
@@ -535,6 +574,36 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("VENDOR_BILL", *billID, "Mengurangi faktur")
 		}
 	case "STOCK_WRITE_OFF":
+		var sourceType, sourceID *string
+		if err := exec.QueryRow(ctx, `SELECT source_type, source_document_id::text
+			FROM waste.stock_write_offs WHERE id = $1::uuid`, id).Scan(&sourceType, &sourceID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if sourceID != nil {
+			switch strings.ToUpper(strings.TrimSpace(stringValuePtr(sourceType))) {
+			case "STOCK_OPNAME":
+				add("STOCK_OPNAME", *sourceID, "Berasal dari stock opname")
+			case "DELIVERY_POD":
+				add("SHIPMENT", *sourceID, "Berasal dari bukti terima pengiriman")
+			case "GOODS_RECEIPT_REJECTION":
+				add("GOODS_RECEIPT", *sourceID, "Berasal dari penolakan QC penerimaan")
+			}
+			if strings.EqualFold(stringValuePtr(sourceType), "GOODS_RECEIPT_REJECTION") {
+				debitRows, err := exec.Query(ctx, `SELECT id::text FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, *sourceID)
+				if err != nil {
+					return nil, err
+				}
+				for debitRows.Next() {
+					var debitID string
+					if err := debitRows.Scan(&debitID); err != nil {
+						debitRows.Close()
+						return nil, err
+					}
+					add("DEBIT_NOTE", debitID, "Dikreditkan melalui nota debit")
+				}
+				debitRows.Close()
+			}
+		}
 		rows, err := exec.Query(ctx, `SELECT DISTINCT gr.id::text
 			FROM waste.stock_write_off_items swi
 			JOIN purchasing.goods_receipt_items gri ON gri.batch_id = swi.batch_id
@@ -589,4 +658,11 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		rows.Close()
 	}
 	return out, nil
+}
+
+func stringValuePtr(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

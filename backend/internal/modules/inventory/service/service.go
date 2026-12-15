@@ -11,6 +11,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
 	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
+	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
 )
 
 var (
@@ -23,9 +24,23 @@ var (
 
 type Service struct {
 	repo *repository.Repository
+	// writeOffs is injected at wiring time so opname damage/expiry and delivery
+	// POD damage can open a write-off in the same transaction.
+	writeOffs WriteOffCreator
 }
 
-func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+// WriteOffCreator is implemented by the waste service.
+type WriteOffCreator interface {
+	CreateAutomatedWriteOff(ctx context.Context, tx repository.DBTX, input wastedomain.AutomatedWriteOffInput, actorID string) (*wastedomain.SystemWriteOffResult, error)
+}
+
+func New(repo *repository.Repository, creators ...WriteOffCreator) *Service {
+	svc := &Service{repo: repo}
+	if len(creators) > 0 {
+		svc.writeOffs = creators[0]
+	}
+	return svc
+}
 
 // auditIdentity decorates an audit payload with the human-readable identifiers
 // that the Audit Inventory page renders as badges. Empty values are skipped so

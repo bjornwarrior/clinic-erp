@@ -8,6 +8,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
+	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
 )
 
 var (
@@ -19,9 +20,23 @@ var (
 
 type Service struct {
 	repo *repository.Repository
+	// writeOffs is injected at wiring time so the QC destroy-on-site pipeline
+	// can create a non-stock write-off in the same DBTX.
+	writeOffs WriteOffCreator
 }
 
-func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+// WriteOffCreator is implemented by the waste service.
+type WriteOffCreator interface {
+	CreateDestroyOnSiteWriteOff(ctx context.Context, tx repository.DBTX, input wastedomain.DestroyOnSiteInput, actorID string) (*wastedomain.SystemWriteOffResult, error)
+}
+
+func New(repo *repository.Repository, creators ...WriteOffCreator) *Service {
+	svc := &Service{repo: repo}
+	if len(creators) > 0 {
+		svc.writeOffs = creators[0]
+	}
+	return svc
+}
 
 type PageResult[T any] struct {
 	Items   []T   `json:"items"`

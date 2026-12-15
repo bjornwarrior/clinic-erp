@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/username/project-erp/backend/internal/shared/dbtx"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -24,11 +25,7 @@ var (
 
 // DBTX is shared by pgxpool and pgx.Tx so every waste mutation (document,
 // stock reservation, ledger, and audit) commits atomically.
-type DBTX interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+type DBTX = dbtx.DBTX
 
 type rowScanner interface{ Scan(dest ...any) error }
 
