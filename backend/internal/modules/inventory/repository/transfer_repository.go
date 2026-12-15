@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 )
 
@@ -176,12 +177,17 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		return nil
 	}
 	rows, err := exec.Query(ctx, `SELECT ti.id::text, ti.stock_transfer_id::text, ti.item_type, ti.product_id, ti.ingredient_id,
-		COALESCE(p.unit_id, i.unit_id), COALESCE(p.sku, i.code), COALESCE(p.name, i.name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
+		ti.device_id, dv.device_name, dv.serial_number,
+		COALESCE(p.unit_id, i.unit_id, (SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1)),
+		COALESCE(p.sku, i.code, CASE WHEN ti.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, dv.device_name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
 		ti.quantity_requested::float8, ti.quantity_sent::float8, ti.quantity_received::float8, ti.quantity_damaged::float8,
-		ti.unit_cost::float8, COALESCE(u.code, '')
+		ti.unit_cost::float8,
+		COALESCE(u.code, CASE WHEN ti.item_type = 'DEVICE' THEN 'PCS' ELSE '' END)
 		FROM inventory.stock_transfer_items ti
 		LEFT JOIN master.products p ON p.id = ti.product_id
 		LEFT JOIN master.ingredients i ON i.id = ti.ingredient_id
+		LEFT JOIN master.devices dv ON dv.id = ti.device_id
 		LEFT JOIN inventory.item_batches b ON b.id = ti.batch_id
 		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
 		WHERE ti.stock_transfer_id = ANY($1::uuid[])
@@ -194,7 +200,9 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 	for rows.Next() {
 		var parent string
 		var it domain.TransferItem
-		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID, &it.UnitID, &it.ItemCode, &it.ItemName,
+		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.DeviceID, &it.DeviceName, &it.DeviceSerialNumber,
+			&it.UnitID, &it.ItemCode, &it.ItemName,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate, &it.QuantityRequested, &it.QuantitySent,
 			&it.QuantityReceived, &it.QuantityDamaged, &it.UnitCost, &it.UnitCode); err != nil {
 			return err
@@ -299,12 +307,30 @@ func (r *Repository) UpdateTransferItemShipped(ctx context.Context, exec DBTX, i
 	return nil
 }
 
+// AllocateTransferDevices exposes the triage device allocator so manual
+// transfers can also lock AVAILABLE units out of the source outlet.
+func (r *Repository) AllocateTransferDevices(ctx context.Context, exec DBTX, transferID string, referenceDeviceID *int, quantity decimal.Decimal) ([]string, error) {
+	return r.allocateTransferDevices(ctx, exec, transferID, referenceDeviceID, quantity)
+}
+
 func (r *Repository) UpdateTransferItemReceived(ctx context.Context, exec DBTX, id string, received, damaged float64) error {
 	_, err := exec.Exec(ctx, `UPDATE inventory.stock_transfer_items
 		SET quantity_received = quantity_received + $1, quantity_damaged = quantity_damaged + $2 WHERE id = $3::uuid`,
 		received, damaged, id)
 	if err != nil {
 		return fmt.Errorf("perbarui item terima: %w", err)
+	}
+	return nil
+}
+
+// MoveDeviceOutlet transfers a device unit to the destination outlet and sets
+// its operational status (AVAILABLE when received whole, MAINTENANCE when
+// damaged in transit).
+func (r *Repository) MoveDeviceOutlet(ctx context.Context, exec DBTX, deviceID, outletID int, status string) error {
+	_, err := exec.Exec(ctx, `UPDATE master.devices
+		SET outlet_id = $2, operational_status = $3, updated_at = NOW() WHERE id = $1`, deviceID, outletID, status)
+	if err != nil {
+		return fmt.Errorf("pindahkan perangkat antar cabang: %w", err)
 	}
 	return nil
 }

@@ -3,51 +3,93 @@ package device
 
 import (
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 type Device struct {
-	ID           int        `json:"id"`
-	OutletID     int        `json:"outlet_id"`
-	DeviceCode   string     `json:"device_code"`
-	DeviceName   string     `json:"device_name"`
-	DeviceType   string     `json:"device_type"`
-	SerialNumber *string    `json:"serial_number"`
-	IsActive     bool       `json:"is_active"`
-	LastSeenAt   *time.Time `json:"last_seen_at"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
-	OutletCode   *string    `json:"outlet_code,omitempty"`
-	OutletName   *string    `json:"outlet_name,omitempty"`
+	ID                  int              `json:"id"`
+	OutletID            int              `json:"outlet_id"`
+	OutletCode          *string          `json:"outlet_code,omitempty"`
+	OutletName          *string          `json:"outlet_name,omitempty"`
+	DeviceCode          string           `json:"device_code"`
+	DeviceName          string           `json:"device_name"`
+	DeviceType          string           `json:"device_type"`
+	SerialNumber        *string          `json:"serial_number"`
+	Brand               *string          `json:"brand,omitempty"`
+	ModelName           *string          `json:"model_name,omitempty"`
+	RoomID              *int             `json:"room_id,omitempty"`
+	RoomName            *string          `json:"room_name,omitempty"`
+	OperationalStatus   string           `json:"operational_status"`
+	PurchaseDate        *string          `json:"purchase_date,omitempty"`
+	WarrantyExpiresAt   *string          `json:"warranty_expires_at,omitempty"`
+	AcquisitionCost     *decimal.Decimal `json:"acquisition_cost,omitempty"`
+	ItemRequestID       *string          `json:"item_request_id,omitempty"`
+	ItemRequestNumber   *string          `json:"item_request_number,omitempty"`
+	PurchaseOrderID     *string          `json:"purchase_order_id,omitempty"`
+	PurchaseOrderNumber *string          `json:"purchase_order_number,omitempty"`
+	GoodsReceiptID      *string          `json:"goods_receipt_id,omitempty"`
+	GoodsReceiptNumber  *string          `json:"goods_receipt_number,omitempty"`
+	IsActive            bool             `json:"is_active"`
+	LastSeenAt          *time.Time       `json:"last_seen_at"`
+	CreatedAt           time.Time        `json:"created_at"`
+	UpdatedAt           time.Time        `json:"updated_at"`
 }
 
 type CreateDeviceRequest struct {
-	OutletID     int        `json:"outlet_id" validate:"required,gt=0"`
-	DeviceCode   string     `json:"device_code" validate:"required,max=50"`
-	DeviceName   string     `json:"device_name" validate:"required,max=150"`
-	DeviceType   string     `json:"device_type" validate:"omitempty,max=30"`
-	SerialNumber *string    `json:"serial_number" validate:"omitempty,max=100"`
-	IsActive     bool       `json:"is_active" validate:"omitempty"`
-	LastSeenAt   *time.Time `json:"last_seen_at" validate:"omitempty"`
+	OutletID          int              `json:"outlet_id" validate:"required,gt=0"`
+	DeviceCode        string           `json:"device_code" validate:"required,max=50"`
+	DeviceName        string           `json:"device_name" validate:"required,max=150"`
+	DeviceType        string           `json:"device_type" validate:"omitempty,max=30"`
+	SerialNumber      *string          `json:"serial_number" validate:"omitempty,max=100"`
+	Brand             *string          `json:"brand" validate:"omitempty,max=100"`
+	ModelName         *string          `json:"model_name" validate:"omitempty,max=150"`
+	RoomID            *int             `json:"room_id"`
+	OperationalStatus string           `json:"operational_status" validate:"omitempty,max=30"`
+	PurchaseDate      *string          `json:"purchase_date"`
+	WarrantyExpiresAt *string          `json:"warranty_expires_at"`
+	AcquisitionCost   *decimal.Decimal `json:"acquisition_cost"`
+	IsActive          bool             `json:"is_active" validate:"omitempty"`
+	LastSeenAt        *time.Time       `json:"last_seen_at" validate:"omitempty"`
 }
 
 type UpdateDeviceRequest struct {
-	OutletID     int        `json:"outlet_id" validate:"required,gt=0"`
-	DeviceCode   string     `json:"device_code" validate:"required,max=50"`
-	DeviceName   string     `json:"device_name" validate:"required,max=150"`
-	DeviceType   string     `json:"device_type" validate:"omitempty,max=30"`
-	SerialNumber *string    `json:"serial_number" validate:"omitempty,max=100"`
-	IsActive     bool       `json:"is_active" validate:"omitempty"`
-	LastSeenAt   *time.Time `json:"last_seen_at" validate:"omitempty"`
+	OutletID          int              `json:"outlet_id" validate:"required,gt=0"`
+	DeviceCode        string           `json:"device_code" validate:"required,max=50"`
+	DeviceName        string           `json:"device_name" validate:"required,max=150"`
+	DeviceType        string           `json:"device_type" validate:"omitempty,max=30"`
+	SerialNumber      *string          `json:"serial_number" validate:"omitempty,max=100"`
+	Brand             *string          `json:"brand" validate:"omitempty,max=100"`
+	ModelName         *string          `json:"model_name" validate:"omitempty,max=150"`
+	RoomID            *int             `json:"room_id"`
+	OperationalStatus string           `json:"operational_status" validate:"omitempty,max=30"`
+	PurchaseDate      *string          `json:"purchase_date"`
+	WarrantyExpiresAt *string          `json:"warranty_expires_at"`
+	AcquisitionCost   *decimal.Decimal `json:"acquisition_cost"`
+	IsActive          bool             `json:"is_active" validate:"omitempty"`
+	LastSeenAt        *time.Time       `json:"last_seen_at" validate:"omitempty"`
+}
+
+type RetireDeviceRequest struct {
+	WasteTypeID *int    `json:"waste_type_id"`
+	WeightKg    decimal.Decimal `json:"weight_kg"`
+	Notes       *string `json:"notes"`
 }
 
 type ListDeviceFilter struct {
-	Search    string `query:"search"`
-	Page      int    `query:"page"`
-	Limit     int    `query:"limit"`
-	SortBy    string `query:"sort_by"`
-	SortOrder string `query:"sort_order"`
-	OutletID  *int   `query:"outlet_id"`
-	IsActive  *bool  `query:"is_active"`
+	Search              string `query:"search"`
+	Page                int    `query:"page"`
+	Limit               int    `query:"limit"`
+	SortBy              string `query:"sort_by"`
+	SortOrder           string `query:"sort_order"`
+	OutletID            *int   `query:"outlet_id"`
+	IsActive            *bool  `query:"is_active"`
+	DeviceType          string `query:"device_type"`
+	OperationalStatus   string `query:"operational_status"`
+	RoomID              *int   `query:"room_id"`
+	Brand               string `query:"brand"`
+	WarrantyExpiresFrom string `query:"warranty_expires_from"`
+	WarrantyExpiresTo   string `query:"warranty_expires_to"`
 }
 
 type ListDeviceResponse struct {
@@ -55,4 +97,24 @@ type ListDeviceResponse struct {
 	Total int64    `json:"total"`
 	Page  int      `json:"page"`
 	Limit int      `json:"limit"`
+}
+
+type RoomOption struct {
+	ID       int     `json:"id"`
+	Code     *string `json:"code,omitempty"`
+	Name     string  `json:"name"`
+	OutletID int     `json:"outlet_id"`
+}
+
+type WasteTypeOption struct {
+	ID   int    `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type DeviceOptions struct {
+	Rooms      []RoomOption      `json:"rooms"`
+	WasteTypes []WasteTypeOption `json:"waste_types"`
+	DeviceTypes []string         `json:"device_types"`
+	Statuses    []string         `json:"operational_statuses"`
 }

@@ -83,6 +83,9 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 		if err := validateItemReference(item.ItemType, item.ProductID, item.IngredientID); err != nil {
 			return zero, zero, zero, zero, err
 		}
+		if err := normalizeDeviceMetadata(item.ItemType, &item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel); err != nil {
+			return zero, zero, zero, zero, err
+		}
 		if item.UnitID <= 0 || !positive(item.QuantityOrdered) {
 			return zero, zero, zero, zero, fmt.Errorf("%w: satuan dan kuantitas pesanan wajib valid", ErrInvalidInput)
 		}
@@ -147,6 +150,9 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 			}
 			if !sameItemRef(item.ItemType, item.ProductID, item.IngredientID, ref.ItemType, ref.ProductID, ref.IngredientID) {
 				return zero, zero, zero, zero, fmt.Errorf("%w: item PO tidak sesuai dengan item PR", ErrInvalidInput)
+			}
+			if item.ItemType == "DEVICE" && !deviceNameMatches(item.DeviceName, ref.DeviceName) {
+				return zero, zero, zero, zero, fmt.Errorf("%w: nama perangkat PO tidak sesuai dengan item PR", ErrInvalidInput)
 			}
 			used := reserved[refID]
 			if used.Add(item.QuantityOrdered).GreaterThan(ref.RemainingQuantity) {

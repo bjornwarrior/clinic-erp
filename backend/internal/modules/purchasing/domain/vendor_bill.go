@@ -129,20 +129,25 @@ type ForceApproveInput struct {
 
 // PurchaseOrderMatchLine is one PO line with its accepted receipt quantity.
 type PurchaseOrderMatchLine struct {
-	ID               string
-	ItemType         string
-	ProductID        *int
-	IngredientID     *int
-	ItemCode         string
-	ItemName         string
-	UnitID           int
-	UnitCode         string
-	UnitName         string
-	QuantityOrdered  decimal.Decimal
-	UnitPrice        decimal.Decimal
-	DiscountAmount   decimal.Decimal
-	TaxRate          decimal.Decimal
-	QuantityAccepted decimal.Decimal
+	ID                string
+	ItemType          string
+	ProductID         *int
+	IngredientID      *int
+	DeviceType        *string
+	DeviceName        *string
+	DeviceBrand       *string
+	DeviceModel       *string
+	ReferenceDeviceID *int
+	ItemCode          string
+	ItemName          string
+	UnitID            int
+	UnitCode          string
+	UnitName          string
+	QuantityOrdered   decimal.Decimal
+	UnitPrice         decimal.Decimal
+	DiscountAmount    decimal.Decimal
+	TaxRate           decimal.Decimal
+	QuantityAccepted  decimal.Decimal
 }
 
 // PurchaseOrderMatchContext is the PO snapshot consumed by the matching engine.

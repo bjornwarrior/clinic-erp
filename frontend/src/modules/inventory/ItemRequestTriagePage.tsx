@@ -21,6 +21,8 @@ import { formatDate, formatNumber } from '../catalog/format'
 import { humanize, itemRequestStatusLabel, itemRequestStatusTone } from '../inventory/format'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
+import { deviceApi } from '../master/device/api'
+import { deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem, TriageFilter, TriageLineRow, TriageSummary } from '../inventory/types'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
 import { todayISO } from '../purchasing/format'
@@ -334,6 +336,11 @@ function ItemRequestTriageContent() {
                       <td className="px-3 py-3 text-xs">
                         <span className="font-semibold text-[var(--text-primary)]">{row.item_name}</span>
                         <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{row.item_code}</span>
+                        {row.item_type === 'DEVICE' && (
+                          <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                            {[deviceTypeLabel(row.device_type), row.device_brand, row.device_model].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
                         {row.requesting_outlet_name}
@@ -378,6 +385,7 @@ function ItemRequestTriageContent() {
           onClose={() => setActiveLine(null)}
           onSubmit={(line, draft) => {
             const substituted =
+              line.item_type !== 'DEVICE' &&
               draft.fulfilledItem &&
               ((line.item_type === 'PRODUCT' && draft.fulfilledItem.product_id !== line.product_id) ||
                 (line.item_type === 'INGREDIENT' && draft.fulfilledItem.ingredient_id !== line.ingredient_id))
@@ -554,11 +562,24 @@ function FulfillModal({
   })
 
   const sourceOutletId = draft.channel === 'STOCK_TRANSFER' ? draft.sourceOutletId : central?.id ?? ''
+  const isDevice = line.item_type === 'DEVICE'
   const substituted = useMemo(() => {
-    if (!draft.fulfilledItem) return false
+    if (isDevice || !draft.fulfilledItem) return false
     if (line.item_type === 'PRODUCT') return draft.fulfilledItem.product_id !== line.product_id
     return draft.fulfilledItem.ingredient_id !== line.ingredient_id
-  }, [draft.fulfilledItem, line])
+  }, [draft.fulfilledItem, line, isDevice])
+
+  const deviceAvailability = useQuery({
+    queryKey: ['triage-device-availability', sourceOutletId],
+    queryFn: () =>
+      deviceApi.list({
+        outlet_id: sourceOutletId === '' ? '' : Number(sourceOutletId),
+        operational_status: 'AVAILABLE',
+        limit: 100,
+      }),
+    enabled: isDevice && sourceOutletId !== '',
+  })
+  const availableDevices = deviceAvailability.data?.data ?? []
 
   return (
     <Modal
@@ -627,16 +648,57 @@ function FulfillModal({
               </SelectInput>
             </Field>
           )}
-          <Field label="Item Pengganti (Opsional)">
-            <DebouncedItemSelect
-              outletId={sourceOutletId}
-              value={draft.fulfilledItem}
-              onChange={(item) => setDraft((current) => ({ ...current, fulfilledItem: item }))}
-              ariaLabel="Pilih item pengganti"
-              placeholder="Biarkan kosong bila sesuai permintaan"
-            />
-          </Field>
+          {isDevice ? (
+            <Field label="Spesifikasi Perangkat">
+              <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5 text-xs text-[var(--text-primary)]">
+                <span className="font-semibold">{line.item_name}</span>
+                <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                  {[deviceTypeLabel(line.device_type), line.device_brand, line.device_model].filter(Boolean).join(' · ') || 'Perangkat'}
+                </span>
+                <span className="mt-1 block text-[10px] text-[var(--text-secondary)]">
+                  Sistem memilih unit fisik berstatus Tersedia dari cabang sumber secara otomatis.
+                </span>
+              </div>
+            </Field>
+          ) : (
+            <Field label="Item Pengganti (Opsional)">
+              <DebouncedItemSelect
+                outletId={sourceOutletId}
+                value={draft.fulfilledItem}
+                onChange={(item) => setDraft((current) => ({ ...current, fulfilledItem: item }))}
+                ariaLabel="Pilih item pengganti"
+                placeholder="Biarkan kosong bila sesuai permintaan"
+              />
+            </Field>
+          )}
         </div>
+
+        {isDevice && draft.channel === 'STOCK_TRANSFER' && (
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+              <span>Unit Tersedia di Cabang Sumber</span>
+              <Badge tone={availableDevices.length > 0 ? 'success' : 'danger'}>{availableDevices.length} unit</Badge>
+            </div>
+            {deviceAvailability.isLoading ? (
+              <p className="text-xs text-[var(--text-secondary)]">Memuat unit perangkat...</p>
+            ) : availableDevices.length === 0 ? (
+              <p className="text-xs text-[var(--text-secondary)]">
+                Tidak ada unit tersedia. Gunakan saluran Permintaan Pembelian untuk pengadaan perangkat baru.
+              </p>
+            ) : (
+              <ul className="grid gap-1.5 sm:grid-cols-2">
+                {availableDevices.map((device) => (
+                  <li key={device.id} className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
+                    <span className="block font-semibold text-[var(--text-primary)]">{device.device_name}</span>
+                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+                      {[device.device_code, device.serial_number].filter(Boolean).join(' · ')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         {substituted && (
           <Field label="Alasan Substitusi" required>

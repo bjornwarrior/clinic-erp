@@ -73,6 +73,19 @@ func (s *Service) CreateTransfer(ctx context.Context, req domain.TransferCreateR
 	firstItemName, firstItemCode, firstBatchNumber := "", "", ""
 	for _, raw := range req.Items {
 		item := raw
+		if strings.EqualFold(strings.TrimSpace(item.ItemType), "DEVICE") {
+			if item.Quantity <= 0 {
+				return nil, fmt.Errorf("%w: kuantitas transfer harus lebih dari 0", ErrInvalidRequest)
+			}
+			if _, err := s.repo.AllocateTransferDevices(ctx, tx, transferID, item.DeviceID,
+				decimal.NewFromFloat(item.Quantity)); err != nil {
+				return nil, err
+			}
+			if firstItemName == "" {
+				firstItemName, firstItemCode = "Perangkat", "DEV"
+			}
+			continue
+		}
 		itemType, err := normalizeItemRefs(item.ItemType, &item.ProductID, &item.IngredientID)
 		if err != nil {
 			return nil, err
@@ -155,6 +168,9 @@ func (s *Service) ApproveTransfer(ctx context.Context, id, actorID string) (*dom
 	requested := map[atpKey]float64{}
 	order := make([]atpKey, 0, len(transfer.Items))
 	for _, item := range transfer.Items {
+		if strings.EqualFold(item.ItemType, "DEVICE") {
+			continue
+		}
 		k := atpKey{itemType: item.ItemType, itemID: itemIDFor(item.ItemType, item.ProductID, item.IngredientID)}
 		if _, seen := requested[k]; !seen {
 			order = append(order, k)
@@ -180,6 +196,9 @@ func (s *Service) ApproveTransfer(ctx context.Context, id, actorID string) (*dom
 	}
 	expiry := time.Now().Add(48 * time.Hour)
 	for _, item := range transfer.Items {
+		if strings.EqualFold(item.ItemType, "DEVICE") {
+			continue
+		}
 		itemID := itemIDFor(item.ItemType, item.ProductID, item.IngredientID)
 		ref := transfer.TransferNumber
 		need := item.QuantityRequested
@@ -288,6 +307,13 @@ func (s *Service) ShipTransfer(ctx context.Context, id string, req domain.Transf
 		}
 		if qty > line.QuantityRequested+1e-9 {
 			return nil, fmt.Errorf("%w: kuantitas kirim melebihi permintaan", ErrInvalidRequest)
+		}
+
+		if strings.EqualFold(line.ItemType, "DEVICE") {
+			if err := s.repo.UpdateTransferItemShipped(ctx, tx, line.ID, qty, 0, nil); err != nil {
+				return nil, err
+			}
+			continue
 		}
 
 		itemID := itemIDFor(line.ItemType, line.ProductID, line.IngredientID)
@@ -471,6 +497,7 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	}
 	receivedLayers := make([]receivedLayer, 0)
 	damagedLayers := make([]transferDamagedLayer, 0)
+	damagedDevices := make([]int, 0)
 
 	for _, line := range transfer.Items {
 		recvReq, ok := requestByItem[line.ID]
@@ -487,6 +514,28 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 		if recvReq.QuantityReceived+recvReq.QuantityDamaged > remaining+1e-9 {
 			return nil, fmt.Errorf("%w: total terima dan rusak melebihi kuantitas kirim", ErrInvalidRequest)
+		}
+
+		if strings.EqualFold(line.ItemType, "DEVICE") {
+			if line.DeviceID == nil {
+				return nil, fmt.Errorf("%w: perangkat pada baris transfer tidak ditemukan", ErrInvalidRequest)
+			}
+			status := "AVAILABLE"
+			if recvReq.QuantityDamaged > 0 {
+				status = "MAINTENANCE"
+			}
+			if recvReq.QuantityReceived > 0 || recvReq.QuantityDamaged > 0 {
+				if err := s.repo.MoveDeviceOutlet(ctx, tx, *line.DeviceID, transfer.TargetOutletID, status); err != nil {
+					return nil, err
+				}
+			}
+			if recvReq.QuantityDamaged > 0 {
+				damagedDevices = append(damagedDevices, *line.DeviceID)
+			}
+			if err := s.repo.UpdateTransferItemReceived(ctx, tx, line.ID, recvReq.QuantityReceived, recvReq.QuantityDamaged); err != nil {
+				return nil, err
+			}
+			continue
 		}
 
 		if line.BatchID == nil || strings.TrimSpace(*line.BatchID) == "" {
@@ -673,6 +722,11 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	}
 	if len(damagedLayers) > 0 {
 		if err := s.createTransferDamageWriteOff(ctx, tx, transfer, damagedLayers, req, actorID); err != nil {
+			return nil, err
+		}
+	}
+	if len(damagedDevices) > 0 {
+		if err := s.createTransferDeviceDamageWriteOff(ctx, tx, transfer, damagedDevices, req, actorID); err != nil {
 			return nil, err
 		}
 	}
@@ -910,4 +964,64 @@ func (s *Service) createTransferDamageWriteOff(ctx context.Context, tx repositor
 			"source_type":      "Bukti Terima Pengiriman",
 			"shipment_number":  sourceNumber,
 		}, transfer.TransferNumber, "", "", ""))
+}
+
+// createTransferDeviceDamageWriteOff opens a non-stock e-waste write-off for
+// devices damaged in transit. Each damaged unit arrives at the destination in
+// MAINTENANCE and is logged into the B3 waste book; no batch stock is deducted
+// because devices are tracked per unit, not per batch.
+func (s *Service) createTransferDeviceDamageWriteOff(ctx context.Context, tx repository.DBTX,
+	transfer *domain.TransferRow, deviceIDs []int,
+	req domain.TransferReceiveRequest, actorID string) error {
+	if s.writeOffs == nil || len(deviceIDs) == 0 {
+		return nil
+	}
+	companyID, err := s.repo.OutletCompanyID(ctx, tx, transfer.TargetOutletID)
+	if err != nil {
+		return err
+	}
+	items := make([]wastedomain.AutomatedWriteOffItem, 0, len(deviceIDs))
+	for _, deviceID := range deviceIDs {
+		id := deviceID
+		items = append(items, wastedomain.AutomatedWriteOffItem{
+			ItemType: "DEVICE",
+			DeviceID: &id,
+			Quantity: decimal.NewFromInt(1),
+			// Perangkat belum memiliki berat master; 1 kg per unit adalah
+			// perkiraan konservatif untuk manifest e-waste dan dapat
+			// disesuaikan saat penyerahan limbah.
+			EstimatedWeight: decimal.NewFromInt(1),
+		})
+	}
+	sourceID := transfer.ID
+	sourceNumber := transfer.TransferNumber
+	if req.ShipmentID != nil && strings.TrimSpace(*req.ShipmentID) != "" {
+		sourceID = strings.TrimSpace(*req.ShipmentID)
+	}
+	if req.ShipmentNumber != nil && strings.TrimSpace(*req.ShipmentNumber) != "" {
+		sourceNumber = strings.TrimSpace(*req.ShipmentNumber)
+	}
+	notes := "Perangkat rusak dalam perjalanan transfer " + transfer.TransferNumber
+	res, err := s.writeOffs.CreateAutomatedWriteOff(ctx, tx, wastedomain.AutomatedWriteOffInput{
+		CompanyID:            companyID,
+		OutletID:             transfer.TargetOutletID,
+		WriteOffReason:       "DAMAGED_IN_TRANSIT",
+		ReasonNotes:          notes,
+		EvidencePhotoURL:     req.DamageEvidencePhotoURL,
+		SourceType:           "DELIVERY_POD",
+		SourceDocumentID:     sourceID,
+		SourceDocumentNumber: sourceNumber,
+		Items:                items,
+	}, actorID)
+	if err != nil {
+		return err
+	}
+	return s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", transfer.ID, "DAMAGE_WRITE_OFF", &transfer.TargetOutletID, actorID,
+		&notes, nil, auditIdentity(map[string]any{
+			"status":           res.Number,
+			"write_off_number": res.Number,
+			"source_type":      "Bukti Terima Pengiriman",
+			"shipment_number":  sourceNumber,
+			"item_type":        "Perangkat",
+		}, transfer.TransferNumber, "", "Perangkat", "DEV"))
 }

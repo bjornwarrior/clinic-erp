@@ -762,14 +762,21 @@ type threeWayAggregate struct {
 	poAmount     decimal.Decimal
 	grnQuantity  decimal.Decimal
 	grnAmount    decimal.Decimal
+	deviceCodes  map[string]bool
+	deviceSerial map[string]bool
 }
 
-func itemKey(itemType string, productID, ingredientID *int) string {
+func itemKey(itemType string, productID, ingredientID *int, name string) string {
 	if strings.EqualFold(itemType, "PRODUCT") && productID != nil {
 		return "PRODUCT:" + intToString(*productID)
 	}
 	if strings.EqualFold(itemType, "INGREDIENT") && ingredientID != nil {
 		return "INGREDIENT:" + intToString(*ingredientID)
+	}
+	if strings.EqualFold(itemType, "DEVICE") {
+		// Device lines are identified by their specification name because each
+		// unit carries its own generated DEV- code but many units share a line.
+		return "DEVICE:" + strings.ToLower(strings.TrimSpace(name))
 	}
 	return strings.ToUpper(strings.TrimSpace(itemType)) + ":0"
 }
@@ -788,16 +795,27 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 	aggregates := map[string]*threeWayAggregate{}
 	order := make([]string, 0)
 	for _, row := range rows {
-		key := itemKey(row.ItemType, row.ProductID, row.IngredientID)
+		key := itemKey(row.ItemType, row.ProductID, row.IngredientID, row.ItemName)
 		aggregate, ok := aggregates[key]
 		if !ok {
 			aggregate = &threeWayAggregate{
 				itemType: row.ItemType, productID: row.ProductID, ingredientID: row.IngredientID,
 				code: row.ItemCode, name: row.ItemName, unit: row.UnitCode,
 				irNumbers: map[string]bool{}, prNumbers: map[string]bool{}, grnNumbers: map[string]bool{}, poIDs: map[string]bool{},
+				deviceCodes: map[string]bool{}, deviceSerial: map[string]bool{},
 			}
 			aggregates[key] = aggregate
 			order = append(order, key)
+		}
+		for _, code := range row.DeviceCodes {
+			if strings.TrimSpace(code) != "" {
+				aggregate.deviceCodes[code] = true
+			}
+		}
+		for _, serial := range row.DeviceSerials {
+			if strings.TrimSpace(serial) != "" {
+				aggregate.deviceSerial[serial] = true
+			}
 		}
 		if row.IRNumber != "" {
 			aggregate.irNumbers[row.IRNumber] = true
@@ -822,7 +840,7 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 		amount  decimal.Decimal
 	}{}
 	for _, row := range debitRows {
-		key := itemKey(row.ItemType, row.ProductID, row.IngredientID)
+		key := itemKey(row.ItemType, row.ProductID, row.IngredientID, row.ItemName)
 		entry := debitByItem[key]
 		if entry.numbers == nil {
 			entry.numbers = map[string]bool{}
@@ -834,7 +852,7 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 
 	destinationsByItem := map[string][]domain.PostGRNDestination{}
 	for _, row := range transferRows {
-		key := itemKey(row.ItemType, row.ProductID, row.IngredientID)
+		key := itemKey(row.ItemType, row.ProductID, row.IngredientID, row.ItemName)
 		destinationsByItem[key] = append(destinationsByItem[key], domain.PostGRNDestination{
 			DocumentNumber: row.TransferNumber,
 			OutletName:     row.OutletName,
@@ -870,6 +888,9 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 		if strings.EqualFold(aggregate.itemType, "INGREDIENT") {
 			itemTypeLabel = "Bahan"
 		}
+		if strings.EqualFold(aggregate.itemType, "DEVICE") {
+			itemTypeLabel = "Perangkat"
+		}
 		destinations := destinationsByItem[key]
 		if destinations == nil {
 			destinations = []domain.PostGRNDestination{}
@@ -879,6 +900,8 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 			ItemName:            aggregate.name,
 			ItemTypeLabel:       itemTypeLabel,
 			UnitCode:            aggregate.unit,
+			DeviceCodes:         sortedKeys(aggregate.deviceCodes),
+			DeviceSerials:       sortedKeys(aggregate.deviceSerial),
 			SourceIRNumbers:     sortedKeys(aggregate.irNumbers),
 			SourcePRNumbers:     sortedKeys(aggregate.prNumbers),
 			POQuantity:          aggregate.poQuantity,

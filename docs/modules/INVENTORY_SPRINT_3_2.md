@@ -308,3 +308,34 @@ flowchart LR
 - UI `/inventory/opname`: tiga kolom numerik, kolom **Total Fisik** dan **Selisih** terhitung, banner hasil posting berisi tautan `WOF-...` ke `/waste/write-offs?search=...`.
 
 Pengujian: `TestStockOpnameDamageAndExpiryCreateWriteOff` (Go) dan skenario Playwright `stock opname splits damaged units into a submitted write-off without an adjustment` — PASS.
+
+## 13. Siklus Perangkat (DEVICE) pada Permintaan Barang & Transfer (Gelombang 2)
+
+Permintaan barang kini menerima baris **DEVICE** di samping `PRODUCT` dan `INGREDIENT`. Baris perangkat membawa metadata spesifikasi (jenis, nama, merek, model) dan opsional `reference_device_id` untuk menyalin spesifikasi unit yang sudah terdaftar. Perangkat tidak memiliki batch/saldo kuantitas; setiap unit fisik dilacak melalui `master.devices`.
+
+```mermaid
+sequenceDiagram
+    participant Cabang
+    participant Triage
+    participant Transfer
+    participant POD
+    Cabang->>Triage: IR DEVICE (spesifikasi + unit acuan)
+    alt Stok unit tersedia
+        Triage->>Transfer: Buat transfer + kunci unit AVAILABLE
+        Note over Transfer: device IN_TRANSIT, stock_transfer_items.device_id
+        Transfer->>POD: Kirim & terima
+        alt Unit baik
+            POD->>POD: outlet_id = cabang peminta, AVAILABLE
+        else Unit rusak
+            POD->>POD: MAINTENANCE + WOF e-waste non-stok
+        end
+    else Perlu pengadaan
+        Triage->>Triage: Teruskan metadata ke PR
+    end
+```
+
+- **Item Request:** `inventory.item_request_items` menyimpan `device_type`, `device_name`, `device_brand`, `device_model`, dan `reference_device_id`; UI menyediakan tombol **Tambah Perangkat** serta pemilih **Spesifikasi Acuan** yang menyalin data perangkat eksisting.
+- **Triage:** daftar menampilkan Real ATP berupa jumlah unit `AVAILABLE` di cabang sumber. Jalur transfer mengunci unit konkret (satu baris transfer per unit, kuantitas 1), mengisi `stock_transfer_items.device_id`, dan mengubah status perangkat menjadi `IN_TRANSIT`. Jalur pengadaan meneruskan seluruh metadata perangkat ke `purchasing.purchase_request_items` (tunggal maupun massal).
+- **Penerimaan transfer:** unit baik dipindahkan ke cabang peminta sebagai `AVAILABLE`; unit rusak menjadi `MAINTENANCE` dan otomatis membuka WOF non-stok (`deducts_inventory = false`, `source_type = DELIVERY_POD`) dengan baris `device_id` pada `waste.stock_write_off_items`.
+
+Pengujian Go: `TestDeviceProcurementGrantsRegisteredUnits`, `TestDeviceTransitTriageMovesUnitToBranch`, dan `TestDeviceTransitDamageCreatesMaintenanceWriteOff` — PASS.

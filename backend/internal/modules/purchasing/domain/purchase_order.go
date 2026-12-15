@@ -81,6 +81,7 @@ type LinkedDeliveryShipmentItem struct {
 	ItemType         string          `json:"item_type"`
 	ProductID        *int            `json:"product_id"`
 	IngredientID     *int            `json:"ingredient_id"`
+	DeviceID         *int            `json:"device_id"`
 	UnitID           int             `json:"unit_id"`
 	QuantityShipped  decimal.Decimal `json:"quantity_shipped"`
 	QuantityReceived decimal.Decimal `json:"quantity_received"`
@@ -95,6 +96,11 @@ type PurchaseOrderItemRow struct {
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
+	DeviceType            *string         `json:"device_type,omitempty"`
+	DeviceName            *string         `json:"device_name,omitempty"`
+	DeviceBrand           *string         `json:"device_brand,omitempty"`
+	DeviceModel           *string         `json:"device_model,omitempty"`
+	ReferenceDeviceID     *int            `json:"reference_device_id,omitempty"`
 	ItemCode              string          `json:"item_code"`
 	ItemName              string          `json:"item_name"`
 	UnitID                int             `json:"unit_id"`
@@ -121,6 +127,11 @@ type PurchaseOrderItemInput struct {
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
+	DeviceType            *string         `json:"device_type"`
+	DeviceName            *string         `json:"device_name"`
+	DeviceBrand           *string         `json:"device_brand"`
+	DeviceModel           *string         `json:"device_model"`
+	ReferenceDeviceID     *int            `json:"reference_device_id"`
 	UnitID                int             `json:"unit_id"`
 	QuantityOrdered       decimal.Decimal `json:"quantity_ordered"`
 	UnitPrice             decimal.Decimal `json:"unit_price"`

@@ -42,6 +42,7 @@ type StockWriteOffItem struct {
 	ItemType            string          `json:"item_type"`
 	ProductID           *int            `json:"product_id"`
 	IngredientID        *int            `json:"ingredient_id"`
+	DeviceID            *int            `json:"device_id"`
 	ItemCode            string          `json:"item_code"`
 	ItemName            string          `json:"item_name"`
 	UnitID              int             `json:"unit_id"`
@@ -135,6 +136,7 @@ type AutomatedWriteOffItem struct {
 	ItemType        string          `json:"item_type"`
 	ProductID       *int            `json:"product_id"`
 	IngredientID    *int            `json:"ingredient_id"`
+	DeviceID        *int            `json:"device_id"`
 	UnitID          int             `json:"unit_id"`
 	BatchID         string          `json:"batch_id"`
 	WasteTypeID     *int            `json:"waste_type_id"`
@@ -180,6 +182,17 @@ type DestroyOnSiteInput struct {
 	EvidencePhotoURL   string                   `json:"evidence_photo_url"`
 	Notes              string                   `json:"notes"`
 	Items              []DestroyOnSiteItemInput `json:"items"`
+}
+
+// DeviceWriteOffInfo carries the identity and cost of a device pulled into an
+// automated write-off. Devices are tracked per physical unit, not per batch.
+type DeviceWriteOffInfo struct {
+	DeviceID        int
+	DeviceCode      string
+	DeviceName      string
+	UnitID          int
+	AcquisitionCost decimal.Decimal
+	OutletID        int
 }
 
 // SystemWriteOffResult carries the generated document identity back upstream.

@@ -56,6 +56,9 @@ func (s *Service) validatePurchaseRequest(input *domain.PurchaseRequestInput) er
 		if err := validateItemReference(item.ItemType, item.ProductID, item.IngredientID); err != nil {
 			return err
 		}
+		if err := normalizeDeviceMetadata(item.ItemType, &item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel); err != nil {
+			return err
+		}
 		if item.UnitID <= 0 {
 			return fmt.Errorf("%w: satuan item wajib dipilih", ErrInvalidInput)
 		}

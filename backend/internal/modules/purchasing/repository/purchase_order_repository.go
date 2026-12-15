@@ -402,7 +402,7 @@ func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, ro
 
 	for i := range shipments {
 		iRows, err := exec.Query(ctx, `
-			SELECT si.item_type, si.product_id, si.ingredient_id, si.unit_id,
+			SELECT si.item_type, si.product_id, si.ingredient_id, si.device_id, si.unit_id,
 			       si.quantity_shipped::text, si.quantity_received::text, si.quantity_damaged::text
 			FROM delivery.shipment_items si
 			WHERE si.shipment_id = $1::uuid
@@ -414,7 +414,7 @@ func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, ro
 		for iRows.Next() {
 			var it domain.LinkedDeliveryShipmentItem
 			var qs, qr, qd string
-			if err := iRows.Scan(&it.ItemType, &it.ProductID, &it.IngredientID, &it.UnitID, &qs, &qr, &qd); err != nil {
+			if err := iRows.Scan(&it.ItemType, &it.ProductID, &it.IngredientID, &it.DeviceID, &it.UnitID, &qs, &qr, &qd); err != nil {
 				iRows.Close()
 				return err
 			}
@@ -436,7 +436,9 @@ func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, ro
 func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID string) ([]domain.PurchaseOrderItemRow, error) {
 	rows, err := exec.Query(ctx, `SELECT poi.id::text, poi.purchase_order_id::text, poi.purchase_request_item_id::text,
 		poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		poi.device_type, poi.device_name, poi.device_brand, poi.device_model, poi.reference_device_id,
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name),
 		poi.unit_id, u.code, u.name,
 		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
 		poi.tax_amount::text, poi.subtotal_amount::text, poi.quantity_received::text,
@@ -449,7 +451,7 @@ func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID 
 		LEFT JOIN master.products p ON p.id = poi.product_id
 		LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
 		WHERE poi.purchase_order_id = $1
-		ORDER BY COALESCE(p.name, i.name)`, orderID)
+		ORDER BY COALESCE(p.name, i.name, poi.device_name)`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item pesanan: %w", err)
 	}
@@ -459,7 +461,9 @@ func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID 
 		var item domain.PurchaseOrderItemRow
 		var qty, price, disc, rate, tax, subtotal, received, remaining, weight, volume string
 		if err := rows.Scan(&item.ID, &item.PurchaseOrderID, &item.PurchaseRequestItemID, &item.ItemType,
-			&item.ProductID, &item.IngredientID, &item.ItemCode, &item.ItemName,
+			&item.ProductID, &item.IngredientID,
+			&item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel, &item.ReferenceDeviceID,
+			&item.ItemCode, &item.ItemName,
 			&item.UnitID, &item.UnitCode, &item.UnitName, &qty, &price, &disc, &rate, &tax, &subtotal,
 			&received, &remaining, &item.BuyerCompanyID, &weight, &volume, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
@@ -507,11 +511,13 @@ func (r *Repository) CreatePurchaseOrder(ctx context.Context, exec DBTX, input d
 	for _, item := range input.Items {
 		var itemID string
 		if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_order_items
-			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
+			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id,
+			 device_type, device_name, device_brand, device_model, reference_device_id, unit_id,
 			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			RETURNING id::text`,
 			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID,
 			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
 			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID).Scan(&itemID); err != nil {
 			return "", fmt.Errorf("simpan item pesanan: %w", err)
@@ -555,11 +561,13 @@ func (r *Repository) UpdatePurchaseOrder(ctx context.Context, exec DBTX, id stri
 	for _, item := range input.Items {
 		var itemID string
 		if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_order_items
-			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
+			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id,
+			 device_type, device_name, device_brand, device_model, reference_device_id, unit_id,
 			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			RETURNING id::text`,
 			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID,
 			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
 			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID).Scan(&itemID); err != nil {
 			return fmt.Errorf("simpan item pesanan: %w", err)

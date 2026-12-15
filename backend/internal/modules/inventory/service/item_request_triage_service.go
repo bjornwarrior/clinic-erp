@@ -106,8 +106,7 @@ func (s *Service) BulkTriagePurchaseRequests(ctx context.Context, input domain.B
 		if !qty.GreaterThan(decimal.Zero) {
 			continue
 		}
-		itemID, err := s.repo.AddPurchaseRequestItemRaw(ctx, tx, purchaseRequestID, line.ItemType,
-			line.ProductID, line.IngredientID, line.UnitID, qty, companyID)
+		itemID, err := s.repo.AddPurchaseRequestItemRaw(ctx, tx, purchaseRequestID, line, line.UnitID, qty, companyID)
 		if err != nil {
 			return nil, err
 		}

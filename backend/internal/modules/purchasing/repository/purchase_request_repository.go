@@ -62,8 +62,8 @@ func purchaseRequestConditions(f domain.PurchaseRequestFilter, outletScope *int)
 	if v := strings.TrimSpace(f.Search); v != "" {
 		pattern := "%" + v + "%"
 		conditions = append(conditions, fmt.Sprintf(
-			"(pr.purchase_request_number ILIKE %s OR u.full_name ILIKE %s OR COALESCE(pr.notes, '') ILIKE %s OR d.name ILIKE %s OR o.name ILIKE %s)",
-			argument(idx), argument(idx), argument(idx), argument(idx), argument(idx)))
+			"(pr.purchase_request_number ILIKE %s OR u.full_name ILIKE %s OR COALESCE(pr.notes, '') ILIKE %s OR d.name ILIKE %s OR o.name ILIKE %s OR EXISTS (SELECT 1 FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id AND COALESCE(pri.device_name, '') ILIKE %s))",
+			argument(idx), argument(idx), argument(idx), argument(idx), argument(idx), argument(idx)))
 		args = append(args, pattern)
 		idx++
 	}
@@ -204,7 +204,9 @@ func (r *Repository) GetPurchaseRequest(ctx context.Context, exec DBTX, id strin
 func (r *Repository) purchaseRequestItems(ctx context.Context, exec DBTX, requestID string) ([]domain.PurchaseRequestItemRow, error) {
 	rows, err := exec.Query(ctx, `SELECT pri.id::text, pri.purchase_request_id::text, pri.item_type,
 		pri.product_id, pri.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		pri.device_type, pri.device_name, pri.device_brand, pri.device_model, pri.reference_device_id,
+		COALESCE(p.sku, i.code, CASE WHEN pri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, pri.device_name),
 		pri.unit_id, u.code, u.name,
 		pri.quantity_requested::text, pri.quantity_ordered::text,
 		GREATEST(pri.quantity_requested - pri.quantity_ordered, 0)::text,
@@ -214,7 +216,7 @@ func (r *Repository) purchaseRequestItems(ctx context.Context, exec DBTX, reques
 		LEFT JOIN master.products p ON p.id = pri.product_id
 		LEFT JOIN master.ingredients i ON i.id = pri.ingredient_id
 		WHERE pri.purchase_request_id = $1
-		ORDER BY COALESCE(p.name, i.name)`, requestID)
+		ORDER BY COALESCE(p.name, i.name, pri.device_name)`, requestID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item permintaan: %w", err)
 	}
@@ -224,6 +226,7 @@ func (r *Repository) purchaseRequestItems(ctx context.Context, exec DBTX, reques
 		var item domain.PurchaseRequestItemRow
 		var req, ord, rem string
 		if err := rows.Scan(&item.ID, &item.PurchaseRequestID, &item.ItemType, &item.ProductID, &item.IngredientID,
+			&item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel, &item.ReferenceDeviceID,
 			&item.ItemCode, &item.ItemName, &item.UnitID, &item.UnitCode, &item.UnitName,
 			&req, &ord, &rem, &item.BuyerCompanyID, &item.Notes, &item.CreatedAt); err != nil {
 			return nil, err
@@ -276,9 +279,11 @@ func (r *Repository) UpdatePurchaseRequest(ctx context.Context, exec DBTX, id st
 func (r *Repository) insertPurchaseRequestItems(ctx context.Context, exec DBTX, requestID string, items []domain.PurchaseRequestItemInput) error {
 	for _, item := range items {
 		if _, err := exec.Exec(ctx, `INSERT INTO purchasing.purchase_request_items
-			(purchase_request_id, item_type, product_id, ingredient_id, unit_id, quantity_requested, buyer_company_id, notes)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			requestID, item.ItemType, item.ProductID, item.IngredientID, item.UnitID,
+			(purchase_request_id, item_type, product_id, ingredient_id, device_type, device_name, device_brand, device_model,
+			 reference_device_id, unit_id, quantity_requested, buyer_company_id, notes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			requestID, item.ItemType, item.ProductID, item.IngredientID, item.DeviceType, item.DeviceName,
+			item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID, item.UnitID,
 			item.QuantityRequested, item.BuyerCompanyID, item.Notes); err != nil {
 			return fmt.Errorf("simpan item permintaan: %w", err)
 		}

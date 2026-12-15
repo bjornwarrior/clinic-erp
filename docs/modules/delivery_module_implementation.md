@@ -467,3 +467,13 @@ flowchart LR
 
 - Go: `TestLineageItemRequestSplitsIntoTransitAndPurchaseRequest`, `TestLineagePurchaseOrderConsolidatesRequestsReceiptsAndBill`, `TestLineageStockTransferWithManyUpstreamRequests` PASS.
 - Playwright `delivery-and-lineage.spec.ts`: 9/9 PASS — mencakup pencarian/pil filter, empat KPI, delapan tahap + banner segitiga, zoom, unduh PNG & JPEG, fokus dokumen, dan tiga tab matriks, sekaligus memastikan tidak ada UUID mentah, garis bawah, atau dump JSON.
+
+## 14. Pengiriman & POD Perangkat (Gelombang 2)
+
+`delivery.shipment_items` kini menyimpan `device_id` untuk baris perangkat. Pencarian referensi (`GET /delivery/references/search`) dan rincian referensi (`PO`/`GRN`/`TRANSFER`/`DEBIT NOTE`) mengembalikan metadata perangkat sehingga surat jalan menampilkan nama unit dan nomor seri alih-alih baris kosong.
+
+- Rekonsiliasi surat jalan mencocokkan baris perangkat berdasarkan `device_id`.
+- Bukti terima (POD) dengan unit perangkat rusak memindahkan unit ke cabang tujuan berstatus `MAINTENANCE` dan membuka WOF e-waste non-stok yang menunjuk ke surat jalan/transfer.
+- Kode perangkat `DEV-...` ikut tampil pada kartu alur dokumen dan matriks item.
+
+Pengujian Go: `TestDeviceTransitDamageCreatesMaintenanceWriteOff` (transfer → POD rusak → MAINTENANCE + WOF) — PASS.

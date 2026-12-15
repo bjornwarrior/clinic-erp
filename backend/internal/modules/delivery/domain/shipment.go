@@ -76,6 +76,9 @@ type ShipmentItemRow struct {
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
+	DeviceID              *int            `json:"device_id,omitempty"`
+	DeviceName            *string         `json:"device_name,omitempty"`
+	DeviceSerialNumber    *string         `json:"device_serial_number,omitempty"`
 	ItemCode              string          `json:"item_code"`
 	ItemName              string          `json:"item_name"`
 	UnitID                int             `json:"unit_id"`
@@ -166,6 +169,7 @@ type ShipmentItemInput struct {
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
+	DeviceID              *int            `json:"device_id"`
 	UnitID                int             `json:"unit_id"`
 	BatchID               *string         `json:"batch_id"`
 	QuantityShipped       decimal.Decimal `json:"quantity_shipped"`
@@ -311,6 +315,9 @@ type ReferenceItem struct {
 	ItemType              string  `json:"item_type"`
 	ProductID             *int    `json:"product_id"`
 	IngredientID          *int    `json:"ingredient_id"`
+	DeviceID              *int    `json:"device_id,omitempty"`
+	DeviceName            *string `json:"device_name,omitempty"`
+	DeviceSerialNumber    *string `json:"device_serial_number,omitempty"`
 	ItemCode              string  `json:"item_code"`
 	ItemName              string  `json:"item_name"`
 	UnitID                int     `json:"unit_id"`

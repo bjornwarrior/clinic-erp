@@ -296,8 +296,9 @@ func writeOffStatusLabel(status string) string {
 
 func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentID string) ([]domain.ShipmentItemRow, error) {
 	rows, err := exec.Query(ctx, `SELECT si.id::text, si.shipment_id::text, si.stock_transfer_item_id::text,
-		si.item_type, si.product_id, si.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), si.unit_id, u.code, si.batch_id::text, ib.batch_number,
+		si.item_type, si.product_id, si.ingredient_id, si.device_id, dv.device_name, dv.serial_number,
+		COALESCE(p.sku, i.code, CASE WHEN si.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, dv.device_name), si.unit_id, u.code, si.batch_id::text, ib.batch_number,
 		si.quantity_shipped::text, si.quantity_received::text, si.quantity_damaged::text,
 		si.unit_value_amount::text,
 		COALESCE(NULLIF(si.weight_gram, 0), p.weight_gram, i.weight_gram, 0)::text,
@@ -307,8 +308,9 @@ func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentI
 		JOIN master.units u ON u.id = si.unit_id
 		LEFT JOIN master.products p ON p.id = si.product_id
 		LEFT JOIN master.ingredients i ON i.id = si.ingredient_id
+		LEFT JOIN master.devices dv ON dv.id = si.device_id
 		LEFT JOIN inventory.item_batches ib ON ib.id = si.batch_id
-		WHERE si.shipment_id = $1 ORDER BY COALESCE(p.name, i.name)`, shipmentID)
+		WHERE si.shipment_id = $1 ORDER BY COALESCE(p.name, i.name, dv.device_name)`, shipmentID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item pengiriman: %w", err)
 	}
@@ -318,6 +320,7 @@ func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentI
 		var it domain.ShipmentItemRow
 		var qty, received, damaged, value, weight, volume string
 		if err := rows.Scan(&it.ID, &it.ShipmentID, &it.StockTransferItemID, &it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.DeviceID, &it.DeviceName, &it.DeviceSerialNumber,
 			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &it.BatchID, &it.BatchNumber,
 			&qty, &received, &damaged, &value, &weight, &volume, &it.CreatedAt); err != nil {
 			return nil, err
@@ -446,10 +449,10 @@ func (r *Repository) CreateShipment(ctx context.Context, exec DBTX, input domain
 	}
 	for _, item := range input.Items {
 		if _, err := exec.Exec(ctx, `INSERT INTO delivery.shipment_items
-			(shipment_id, item_type, product_id, ingredient_id, unit_id, batch_id,
+			(shipment_id, item_type, product_id, ingredient_id, device_id, unit_id, batch_id,
 			 quantity_shipped, unit_value_amount, weight_gram, volume_cubic_centimeter)
-			VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9, $10)`,
-			id, item.ItemType, item.ProductID, item.IngredientID, item.UnitID, item.BatchID,
+			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, $9, $10, $11)`,
+			id, item.ItemType, item.ProductID, item.IngredientID, item.DeviceID, item.UnitID, item.BatchID,
 			item.QuantityShipped, item.UnitValueAmount, item.WeightGram, item.VolumeCubicCentimeter); err != nil {
 			return "", fmt.Errorf("simpan item surat jalan: %w", err)
 		}
@@ -477,6 +480,7 @@ func (r *Repository) CreateShipment(ctx context.Context, exec DBTX, input domain
 			  AND matched.item_type = si.item_type
 			  AND matched.product_id IS NOT DISTINCT FROM si.product_id
 			  AND matched.ingredient_id IS NOT DISTINCT FROM si.ingredient_id
+			  AND matched.device_id IS NOT DISTINCT FROM si.device_id
 			  AND matched.batch_id IS NOT DISTINCT FROM si.batch_id`, input.ReferenceID, id); err != nil {
 			return "", fmt.Errorf("tautkan item surat jalan ke item transfer: %w", err)
 		}
@@ -978,6 +982,7 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 		detail.PartnerName, detail.PartnerAddress, detail.PartnerPhone = vendorName, vendorAddress, vendorPhone
 		detail.TargetOutletID, detail.TargetOutletName = &outletID, &outletName
 		itemQuery = `SELECT poi.id::text, poi.item_type, poi.product_id, poi.ingredient_id,
+			NULL::int, NULL::varchar, NULL::varchar,
 			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
 			poi.unit_id, COALESCE(u.code, ''),
 			NULL::text, NULL::varchar, NULL::text,
@@ -1013,6 +1018,7 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 		detail.PartnerName, detail.PartnerAddress, detail.PartnerPhone = vendorName, vendorAddress, vendorPhone
 		detail.TargetOutletID, detail.TargetOutletName = &outletID, &outletName
 		itemQuery = `SELECT gri.id::text, gri.item_type, gri.product_id, gri.ingredient_id,
+			NULL::int, NULL::varchar, NULL::varchar,
 			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
 			gri.unit_id, COALESCE(u.code, ''),
 			gri.batch_id::text, gri.batch_number, gri.expiry_date::text,
@@ -1045,8 +1051,11 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 		detail.SourceOutletID, detail.SourceOutletName = &sourceID, &sourceName
 		detail.TargetOutletID, detail.TargetOutletName = &targetID, &targetName
 		itemQuery = `SELECT sti.id::text, sti.item_type, sti.product_id, sti.ingredient_id,
-			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
-			COALESCE(p.unit_id, i.unit_id), COALESCE(u.code, ''),
+			sti.device_id, dv.device_name, dv.serial_number,
+			COALESCE(p.sku, i.code, CASE WHEN sti.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+			COALESCE(p.name, i.name, dv.device_name),
+			COALESCE(p.unit_id, i.unit_id, (SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1)),
+			COALESCE(u.code, CASE WHEN sti.item_type = 'DEVICE' THEN 'PCS' ELSE '' END),
 			sti.batch_id::text, b.batch_number, b.expiry_date::text,
 			sti.quantity_requested::float8, sti.quantity_sent::float8,
 			GREATEST(sti.quantity_requested - sti.quantity_sent, 0)::float8,
@@ -1056,6 +1065,7 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 			FROM inventory.stock_transfer_items sti
 			LEFT JOIN master.products p ON p.id = sti.product_id
 			LEFT JOIN master.ingredients i ON i.id = sti.ingredient_id
+			LEFT JOIN master.devices dv ON dv.id = sti.device_id
 			LEFT JOIN inventory.item_batches b ON b.id = sti.batch_id
 			LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
 			WHERE sti.stock_transfer_id = $1::uuid
@@ -1080,6 +1090,7 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 		detail.PartnerName, detail.PartnerAddress, detail.PartnerPhone = vendorName, vendorAddress, vendorPhone
 		detail.SourceOutletID, detail.SourceOutletName = &outletID, &outletName
 		itemQuery = `SELECT dni.id::text, dni.item_type, dni.product_id, dni.ingredient_id,
+			NULL::int, NULL::varchar, NULL::varchar,
 			COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''),
 			dni.unit_id, COALESCE(u.code, ''),
 			dni.batch_id::text, COALESCE(dni.batch_number, b.batch_number), b.expiry_date::text,
@@ -1106,6 +1117,7 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 	for rows.Next() {
 		var it domain.ReferenceItem
 		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.DeviceID, &it.DeviceName, &it.DeviceSerialNumber,
 			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate,
 			&it.QuantityReference, &it.QuantityShipped, &it.RemainingQuantity,

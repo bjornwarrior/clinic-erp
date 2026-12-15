@@ -148,6 +148,8 @@ export interface ThreeWayItem {
   debit_note_number: string
   debit_note_amount: string
   post_grn_destinations: PostGRNDestination[]
+  device_codes?: string[]
+  device_serials?: string[]
 }
 
 export interface BranchFulfillmentItem {

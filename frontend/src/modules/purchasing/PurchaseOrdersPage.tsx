@@ -32,6 +32,7 @@ import {
 } from '../catalog/ui'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
@@ -39,6 +40,7 @@ import { ConfirmActionModal, type ConfirmActionTone } from './components/Confirm
 import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
 import { formatDateID, formatDateTimeWIB, formatQty, orderStatusLabel, orderStatusTone, todayISO, toNumber } from './format'
 import type {
+  ItemType,
   PurchaseOrderFilter,
   PurchaseOrderItemPayload,
   PurchaseOrderPayload,
@@ -114,7 +116,7 @@ interface OrderLine {
   item: SearchItem | null
   itemName: string
   itemCode: string
-  itemType: 'PRODUCT' | 'INGREDIENT'
+  itemType: ItemType
   productId: number | null
   ingredientId: number | null
   unitId: string
@@ -705,6 +707,11 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
                       <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</p>
+                      {item.item_type === 'DEVICE' && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(item.device_type), item.device_brand, item.device_model].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">{item.unit_name}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_ordered)}</td>

@@ -139,6 +139,8 @@ type ThreeWayItem struct {
 	ItemName            string               `json:"item_name"`
 	ItemTypeLabel       string               `json:"item_type_label"`
 	UnitCode            string               `json:"unit_code"`
+	DeviceCodes         []string             `json:"device_codes,omitempty"`
+	DeviceSerials       []string             `json:"device_serials,omitempty"`
 	SourceIRNumbers     []string             `json:"source_ir_numbers"`
 	SourcePRNumbers     []string             `json:"source_pr_numbers"`
 	POQuantity          decimal.Decimal      `json:"po_quantity"`

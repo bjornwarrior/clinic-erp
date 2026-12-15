@@ -4,6 +4,7 @@ import { Check, Minus, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../../api/client'
 import { deviceApi } from './api'
+import { DEVICE_STATUS_OPTIONS, DEVICE_TYPE_OPTIONS, deviceStatusLabel } from './labels'
 import type { CreateDevicePayload, Device } from './types'
 
 interface ReferenceOption {
@@ -40,6 +41,10 @@ function FieldToggle({ checked, indeterminate = false, onChange, label }: FieldT
   )
 }
 
+const STATUS_OPTIONS: Array<{ value: string; label: string }> = DEVICE_STATUS_OPTIONS.map((status) => ({
+  value: status,
+  label: deviceStatusLabel(status),
+}))
 
 function useOutletOptions() {
   return useQuery({
@@ -59,14 +64,20 @@ function formatOutletOption(option: ReferenceOption): string {
   return parts.length > 0 ? parts.join(' ') : '#' + String(option.id)
 }
 
-
 function emptyForm(): CreateDevicePayload {
   return {
     outlet_id: 0,
     device_code: '',
     device_name: '',
-    device_type: "POS",
+    device_type: 'MEDICAL',
     serial_number: null,
+    brand: null,
+    model_name: null,
+    room_id: null,
+    operational_status: 'AVAILABLE',
+    purchase_date: null,
+    warranty_expires_at: null,
+    acquisition_cost: null,
     is_active: true,
     last_seen_at: '',
   }
@@ -79,14 +90,34 @@ function toForm(item: Device): CreateDevicePayload {
     device_name: item.device_name,
     device_type: item.device_type,
     serial_number: item.serial_number,
+    brand: item.brand ?? null,
+    model_name: item.model_name ?? null,
+    room_id: item.room_id ?? null,
+    operational_status: item.operational_status ?? 'AVAILABLE',
+    purchase_date: item.purchase_date ?? null,
+    warranty_expires_at: item.warranty_expires_at ?? null,
+    acquisition_cost:
+      item.acquisition_cost === null || item.acquisition_cost === undefined || item.acquisition_cost === ''
+        ? null
+        : Number(item.acquisition_cost),
     is_active: item.is_active,
     last_seen_at: item.last_seen_at ? item.last_seen_at.slice(0, 16) : '',
   }
 }
 
 function buildPayload(form: CreateDevicePayload): CreateDevicePayload {
+  const optional = (value?: string | null) => {
+    const trimmed = value?.trim()
+    return trimmed ? trimmed : null
+  }
   return {
     ...form,
+    serial_number: optional(form.serial_number),
+    brand: optional(form.brand),
+    model_name: optional(form.model_name),
+    purchase_date: optional(form.purchase_date),
+    warranty_expires_at: optional(form.warranty_expires_at),
+    acquisition_cost: form.acquisition_cost === null || Number.isNaN(form.acquisition_cost) ? null : form.acquisition_cost,
     last_seen_at: form.last_seen_at ? new Date(form.last_seen_at).toISOString() : null,
   }
 }
@@ -102,31 +133,47 @@ export function DeviceFormModal({ item, onClose, onSaved }: DeviceFormModalProps
   const [form, setForm] = useState<CreateDevicePayload>(() => (item ? toForm(item) : emptyForm()))
   const [error, setError] = useState<string | null>(null)
   const OutletOptions = useOutletOptions()
+  const optionsQuery = useQuery({
+    queryKey: ['master-device-options', form.outlet_id],
+    queryFn: () => deviceApi.options(form.outlet_id > 0 ? form.outlet_id : ''),
+  })
+
+  const rooms = (optionsQuery.data?.rooms ?? []).filter(
+    (room) => form.outlet_id <= 0 || room.outlet_id === form.outlet_id,
+  )
 
   const saveMutation = useMutation({
     mutationFn: () => {
       const payload = buildPayload(form)
       return item ? deviceApi.update(item.id, payload) : deviceApi.create(payload)
     },
-    onSuccess: () => onSaved(isEdit ? 'Data device berhasil diperbarui.' : 'Data device baru berhasil dibuat.'),
-    onError: (err) => setError(extractErrorMessage(err, 'Gagal menyimpan data device')),
+    onSuccess: () => onSaved(isEdit ? 'Data perangkat berhasil diperbarui.' : 'Data perangkat baru berhasil dibuat.'),
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal menyimpan data perangkat')),
   })
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     setError(null)
+    if (form.outlet_id <= 0) {
+      setError('Cabang wajib dipilih.')
+      return
+    }
     saveMutation.mutate()
   }
 
+  const inputClass =
+    'w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none'
+  const labelClass = 'mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]'
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
         <div className="mb-5 flex items-center justify-between border-b border-[var(--border-card)] pb-4">
           <div>
             <h2 className="text-lg font-bold text-[var(--text-primary)]">
-              {isEdit ? 'Edit Hardware Devices' : 'Tambah Hardware Devices'}
+              {isEdit ? 'Edit Perangkat' : 'Tambah Perangkat'}
             </h2>
-            <p className="text-xs text-[var(--text-secondary)]">Lengkapi data device di bawah ini.</p>
+            <p className="text-xs text-[var(--text-secondary)]">Lengkapi identitas, penempatan, dan data pengadaan perangkat.</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]">
             <X className="h-5 w-5" />
@@ -140,134 +187,187 @@ export function DeviceFormModal({ item, onClose, onSaved }: DeviceFormModalProps
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="field-outlet_id" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Outlet <span className="text-rose-500">*</span>
-            </label>
-            <select
-              id="field-outlet_id"
-			  value={form.outlet_id === null || form.outlet_id === undefined || form.outlet_id === 0 ? '' : String(form.outlet_id) }
-			  required={true}
-              onChange={(e) => {
-                const raw = e.target.value
-                setForm((prev) => ({
-                  ...prev,
-                  outlet_id: raw === '' ? 0 : Number(raw),
-                }))
-              }}
-              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-            >
-              <option value="">Pilih Outlet...</option>
-              {OutletOptions.data?.map((option) => (
-                <option key={option.id} value={option.id}>{formatOutletOption(option)}</option>
-              ))}
-            </select>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <label htmlFor="field-outlet_id" className={labelClass}>
+                Cabang <span className="text-rose-500">*</span>
+              </label>
+              <select
+                id="field-outlet_id"
+                value={form.outlet_id === null || form.outlet_id === undefined || form.outlet_id === 0 ? '' : String(form.outlet_id)}
+                required
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setForm((prev) => ({ ...prev, outlet_id: raw === '' ? 0 : Number(raw), room_id: null }))
+                }}
+                className={inputClass}
+              >
+                <option value="">Pilih Cabang...</option>
+                {OutletOptions.data?.map((option) => (
+                  <option key={option.id} value={option.id}>{formatOutletOption(option)}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="field-room_id" className={labelClass}>Ruangan</label>
+              <select
+                id="field-room_id"
+                value={form.room_id ? String(form.room_id) : ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, room_id: e.target.value ? Number(e.target.value) : null }))}
+                className={inputClass}
+              >
+                <option value="">Belum ditentukan</option>
+                {rooms.map((room) => (
+                  <option key={room.id} value={room.id}>{room.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="field-device_code" className={labelClass}>
+                Kode Perangkat <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="field-device_code"
+                type="text"
+                required
+                maxLength={50}
+                value={form.device_code ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, device_code: e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-device_name" className={labelClass}>
+                Nama Perangkat <span className="text-rose-500">*</span>
+              </label>
+              <input
+                id="field-device_name"
+                type="text"
+                required
+                maxLength={150}
+                value={form.device_name ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, device_name: e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-device_type" className={labelClass}>Jenis Perangkat</label>
+              <select
+                id="field-device_type"
+                value={form.device_type ?? 'OTHER'}
+                onChange={(e) => setForm((prev) => ({ ...prev, device_type: e.target.value }))}
+                className={inputClass}
+              >
+                {DEVICE_TYPE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="field-operational_status" className={labelClass}>Status Operasional</label>
+              <select
+                id="field-operational_status"
+                value={form.operational_status ?? 'AVAILABLE'}
+                onChange={(e) => setForm((prev) => ({ ...prev, operational_status: e.target.value }))}
+                className={inputClass}
+              >
+                {STATUS_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="field-serial_number" className={labelClass}>Nomor Seri</label>
+              <input
+                id="field-serial_number"
+                type="text"
+                maxLength={100}
+                value={form.serial_number ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, serial_number: e.target.value === '' ? null : e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-brand" className={labelClass}>Merek</label>
+              <input
+                id="field-brand"
+                type="text"
+                maxLength={100}
+                value={form.brand ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, brand: e.target.value === '' ? null : e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-model_name" className={labelClass}>Model</label>
+              <input
+                id="field-model_name"
+                type="text"
+                maxLength={150}
+                value={form.model_name ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, model_name: e.target.value === '' ? null : e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-purchase_date" className={labelClass}>Tanggal Perolehan</label>
+              <input
+                id="field-purchase_date"
+                type="date"
+                value={form.purchase_date ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, purchase_date: e.target.value === '' ? null : e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-warranty_expires_at" className={labelClass}>Garansi Berakhir</label>
+              <input
+                id="field-warranty_expires_at"
+                type="date"
+                value={form.warranty_expires_at ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, warranty_expires_at: e.target.value === '' ? null : e.target.value }))}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-acquisition_cost" className={labelClass}>Biaya Perolehan (Rp)</label>
+              <input
+                id="field-acquisition_cost"
+                type="number"
+                min="0"
+                step="0.0001"
+                value={form.acquisition_cost === null || form.acquisition_cost === undefined ? '' : String(form.acquisition_cost)}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    acquisition_cost: e.target.value === '' ? null : Number(e.target.value),
+                  }))
+                }
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="field-last_seen_at" className={labelClass}>Terakhir Terlihat</label>
+              <input
+                id="field-last_seen_at"
+                type="datetime-local"
+                value={form.last_seen_at ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, last_seen_at: e.target.value }))}
+                className={inputClass}
+              />
+            </div>
           </div>
+
           <div>
-            <label htmlFor="field-device_code" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Device Code <span className="text-rose-500">*</span>
-            </label>
-            <input
-              id="field-device_code"
-              type="text"
-              required={true}
-              maxLength={50}
-              value={form.device_code ?? ''}
-              onChange={(e) => {
-                const val = e.target.value
-                setForm((prev) => ({
-                  ...prev,
-                  device_code: val,
-                }))
-              }}
-              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label htmlFor="field-device_name" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Device Name <span className="text-rose-500">*</span>
-            </label>
-            <input
-              id="field-device_name"
-              type="text"
-              required={true}
-              maxLength={150}
-              value={form.device_name ?? ''}
-              onChange={(e) => {
-                const val = e.target.value
-                setForm((prev) => ({
-                  ...prev,
-                  device_name: val,
-                }))
-              }}
-              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label htmlFor="field-device_type" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Device Type
-            </label>
-            <input
-              id="field-device_type"
-              type="text"
-              required={false}
-              maxLength={30}
-              value={form.device_type ?? ''}
-              onChange={(e) => {
-                const val = e.target.value
-                setForm((prev) => ({
-                  ...prev,
-                  device_type: val,
-                }))
-              }}
-              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label htmlFor="field-serial_number" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Serial Number
-            </label>
-            <input
-              id="field-serial_number"
-              type="text"
-              required={false}
-              maxLength={100}
-              value={form.serial_number ?? ''}
-              onChange={(e) => {
-                const val = e.target.value
-                setForm((prev) => ({
-                  ...prev,
-                  serial_number: val === '' ? null : val,
-                }))
-              }}
-              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label htmlFor="field-is_active" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Is Active
-            </label>
+            <label htmlFor="field-is_active" className={labelClass}>Status Aktif</label>
             <div className="flex items-center gap-3 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2.5">
               <FieldToggle
                 checked={Boolean(form.is_active)}
-                label="Is Active"
+                label="Status Aktif"
                 onChange={() => setForm((prev) => ({ ...prev, is_active: !prev.is_active }))}
               />
               <span className="text-xs font-medium text-[var(--text-secondary)]">{form.is_active ? 'Aktif' : 'Nonaktif'}</span>
             </div>
-          </div>
-          <div>
-            <label htmlFor="field-last_seen_at" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-              Last Seen At
-            </label>
-            <input
-              id="field-last_seen_at"
-              type="datetime-local"
-              required={false}
-              value={form.last_seen_at ?? ''}
-              onChange={(e) => setForm((prev) => ({ ...prev, last_seen_at: e.target.value }))}
-              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-            />
           </div>
 
           <div className="flex justify-end gap-2.5 border-t border-[var(--border-card)] pt-4">

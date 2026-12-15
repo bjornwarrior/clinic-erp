@@ -198,7 +198,8 @@ func (r *Repository) getVendorBillTx(ctx context.Context, exec DBTX, id string) 
 // lines proportionally to the ordered line value (last line absorbs rounding).
 func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID string, billSubtotal decimal.Decimal) ([]domain.VendorBillItemComparison, error) {
 	rows, err := exec.Query(ctx, `SELECT poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name),
 		poi.unit_id, u.code, u.name,
 		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
 		COALESCE((SELECT SUM(gri.quantity_accepted)
@@ -213,7 +214,7 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 		WHERE poi.purchase_order_id = (
 			SELECT purchase_order_id FROM purchasing.vendor_bills WHERE id = $1
 		)
-		ORDER BY COALESCE(p.name, i.name)`, billID)
+		ORDER BY COALESCE(p.name, i.name, poi.device_name)`, billID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil perbandingan item faktur: %w", err)
 	}
@@ -378,7 +379,9 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 	out.LatestReceiptID = receiptID
 
 	rows, err := exec.Query(ctx, `SELECT poi.id::text, poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		poi.device_type, poi.device_name, poi.device_brand, poi.device_model, poi.reference_device_id,
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name),
 		poi.unit_id, u.code, u.name,
 		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
 		COALESCE((SELECT SUM(gri.quantity_accepted)
@@ -391,7 +394,7 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 		LEFT JOIN master.products p ON p.id = poi.product_id
 		LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
 		WHERE poi.purchase_order_id = $1
-		ORDER BY COALESCE(p.name, i.name)`, orderID)
+		ORDER BY COALESCE(p.name, i.name, poi.device_name)`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item pesanan untuk pencocokan: %w", err)
 	}
@@ -400,6 +403,7 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 		var l domain.PurchaseOrderMatchLine
 		var qty, price, discount, taxRate, accepted string
 		if err := rows.Scan(&l.ID, &l.ItemType, &l.ProductID, &l.IngredientID,
+			&l.DeviceType, &l.DeviceName, &l.DeviceBrand, &l.DeviceModel, &l.ReferenceDeviceID,
 			&l.ItemCode, &l.ItemName, &l.UnitID, &l.UnitCode, &l.UnitName,
 			&qty, &price, &discount, &taxRate, &accepted); err != nil {
 			return nil, err

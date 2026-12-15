@@ -48,6 +48,11 @@ type PurchaseRequestItemRow struct {
 	ItemType          string          `json:"item_type"`
 	ProductID         *int            `json:"product_id"`
 	IngredientID      *int            `json:"ingredient_id"`
+	DeviceType        *string         `json:"device_type,omitempty"`
+	DeviceName        *string         `json:"device_name,omitempty"`
+	DeviceBrand       *string         `json:"device_brand,omitempty"`
+	DeviceModel       *string         `json:"device_model,omitempty"`
+	ReferenceDeviceID *int            `json:"reference_device_id,omitempty"`
 	ItemCode          string          `json:"item_code"`
 	ItemName          string          `json:"item_name"`
 	UnitID            int             `json:"unit_id"`
@@ -66,6 +71,11 @@ type PurchaseRequestItemInput struct {
 	ItemType          string          `json:"item_type"`
 	ProductID         *int            `json:"product_id"`
 	IngredientID      *int            `json:"ingredient_id"`
+	DeviceType        *string         `json:"device_type"`
+	DeviceName        *string         `json:"device_name"`
+	DeviceBrand       *string         `json:"device_brand"`
+	DeviceModel       *string         `json:"device_model"`
+	ReferenceDeviceID *int            `json:"reference_device_id"`
 	UnitID            int             `json:"unit_id"`
 	QuantityRequested decimal.Decimal `json:"quantity_requested"`
 	BuyerCompanyID    int             `json:"buyer_company_id"`

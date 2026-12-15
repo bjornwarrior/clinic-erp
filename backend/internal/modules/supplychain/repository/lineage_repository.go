@@ -810,6 +810,8 @@ type ThreeWayItemRow struct {
 	GRNAmount           decimal.Decimal
 	GRNNumbers          []string
 	GRNRejectedQuantity decimal.Decimal
+	DeviceCodes         []string
+	DeviceSerials       []string
 }
 
 func (r *Repository) LoadThreeWayItemRows(ctx context.Context, exec DBTX, purchaseOrderIDs []string) ([]ThreeWayItemRow, error) {
@@ -820,10 +822,19 @@ func (r *Repository) LoadThreeWayItemRows(ctx context.Context, exec DBTX, purcha
 		COALESCE(pr.id::text, ''), COALESCE(pr.purchase_request_number, ''),
 		COALESCE(ir.id::text, ''), COALESCE(ir.item_request_number, ''),
 		poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''), COALESCE(u.code, ''),
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name), COALESCE(u.code, ''),
 		poi.quantity_ordered::text, poi.unit_price::text, (poi.quantity_ordered * poi.unit_price)::text,
 		COALESCE(g.grn_qty, 0)::text, COALESCE(g.grn_amount, 0)::text,
-		COALESCE(g.grn_numbers, ARRAY[]::text[]), COALESCE(g.rejected_qty, 0)::text
+		COALESCE(g.grn_numbers, ARRAY[]::text[]), COALESCE(g.rejected_qty, 0)::text,
+		COALESCE((SELECT array_agg(dv.device_code ORDER BY dv.device_code)
+			FROM purchasing.goods_receipt_items gri
+			JOIN master.devices dv ON dv.id = ANY(gri.created_device_ids)
+			WHERE gri.purchase_order_item_id = poi.id), ARRAY[]::text[]),
+		COALESCE((SELECT array_agg(dv.serial_number ORDER BY dv.serial_number)
+			FROM purchasing.goods_receipt_items gri
+			JOIN master.devices dv ON dv.id = ANY(gri.created_device_ids)
+			WHERE gri.purchase_order_item_id = poi.id AND dv.serial_number IS NOT NULL), ARRAY[]::text[])
 		FROM purchasing.purchase_order_items poi
 		JOIN purchasing.purchase_orders po ON po.id = poi.purchase_order_id
 		LEFT JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
@@ -845,7 +856,7 @@ func (r *Repository) LoadThreeWayItemRows(ctx context.Context, exec DBTX, purcha
 			GROUP BY gri.purchase_order_item_id
 		) g ON g.purchase_order_item_id = poi.id
 		WHERE po.id = ANY($1::uuid[])
-		ORDER BY po.purchase_order_number, COALESCE(p.name, i.name)`, purchaseOrderIDs)
+		ORDER BY po.purchase_order_number, COALESCE(p.name, i.name, poi.device_name)`, purchaseOrderIDs)
 	if err != nil {
 		return nil, fmt.Errorf("muat matriks item three-way: %w", err)
 	}
@@ -857,7 +868,8 @@ func (r *Repository) LoadThreeWayItemRows(ctx context.Context, exec DBTX, purcha
 		var poQty, poPrice, poAmount, grnQty, grnAmount, rejected string
 		if err := rows.Scan(&row.POID, &row.PONumber, &row.PRID, &row.PRNumber, &row.IRID, &row.IRNumber,
 			&row.ItemType, &row.ProductID, &row.IngredientID, &row.ItemCode, &row.ItemName, &row.UnitCode,
-			&poQty, &poPrice, &poAmount, &grnQty, &grnAmount, &row.GRNNumbers, &rejected); err != nil {
+			&poQty, &poPrice, &poAmount, &grnQty, &grnAmount, &row.GRNNumbers, &rejected,
+			&row.DeviceCodes, &row.DeviceSerials); err != nil {
 			return nil, err
 		}
 		row.POQuantity = dec(poQty)
@@ -914,6 +926,7 @@ type DebitNoteItemRow struct {
 	ItemType        string
 	ProductID       *int
 	IngredientID    *int
+	ItemName        string
 	Quantity        decimal.Decimal
 	Amount          decimal.Decimal
 }
@@ -923,11 +936,14 @@ func (r *Repository) LoadDebitNoteItemRows(ctx context.Context, exec DBTX, debit
 		return []DebitNoteItemRow{}, nil
 	}
 	rows, err := exec.Query(ctx, `SELECT dn.debit_note_number, dni.item_type, dni.product_id, dni.ingredient_id,
+		COALESCE(p.name, i.name, dni.device_name),
 		SUM(dni.quantity_returned)::text, SUM(dni.subtotal_amount)::text
 		FROM purchasing.debit_note_items dni
 		JOIN purchasing.debit_notes dn ON dn.id = dni.debit_note_id
+		LEFT JOIN master.products p ON p.id = dni.product_id
+		LEFT JOIN master.ingredients i ON i.id = dni.ingredient_id
 		WHERE dn.id = ANY($1::uuid[])
-		GROUP BY dn.debit_note_number, dni.item_type, dni.product_id, dni.ingredient_id`, debitNoteIDs)
+		GROUP BY dn.debit_note_number, dni.item_type, dni.product_id, dni.ingredient_id, p.name, i.name, dni.device_name`, debitNoteIDs)
 	if err != nil {
 		return nil, fmt.Errorf("muat item nota debit pada alur: %w", err)
 	}
@@ -936,7 +952,7 @@ func (r *Repository) LoadDebitNoteItemRows(ctx context.Context, exec DBTX, debit
 	for rows.Next() {
 		var row DebitNoteItemRow
 		var qty, amount string
-		if err := rows.Scan(&row.DebitNoteNumber, &row.ItemType, &row.ProductID, &row.IngredientID, &qty, &amount); err != nil {
+		if err := rows.Scan(&row.DebitNoteNumber, &row.ItemType, &row.ProductID, &row.IngredientID, &row.ItemName, &qty, &amount); err != nil {
 			return nil, err
 		}
 		row.Quantity = dec(qty)
@@ -953,6 +969,7 @@ type TransferDestinationRow struct {
 	ItemType        string
 	ProductID       *int
 	IngredientID    *int
+	ItemName        string
 	Quantity        decimal.Decimal
 }
 
@@ -961,10 +978,15 @@ func (r *Repository) LoadTransferDestinationRows(ctx context.Context, exec DBTX,
 		return []TransferDestinationRow{}, nil
 	}
 	rows, err := exec.Query(ctx, `SELECT st.source_purchase_order_id::text, st.transfer_number, o.name,
-		sti.item_type, sti.product_id, sti.ingredient_id, sti.quantity_requested::text
+		sti.item_type, sti.product_id, sti.ingredient_id,
+		COALESCE(p.name, i.name, dv.device_name),
+		sti.quantity_requested::text
 		FROM inventory.stock_transfers st
 		JOIN inventory.stock_transfer_items sti ON sti.stock_transfer_id = st.id
 		JOIN master.outlets o ON o.id = st.target_outlet_id
+		LEFT JOIN master.products p ON p.id = sti.product_id
+		LEFT JOIN master.ingredients i ON i.id = sti.ingredient_id
+		LEFT JOIN master.devices dv ON dv.id = sti.device_id
 		WHERE st.source_purchase_order_id = ANY($1::uuid[])
 		ORDER BY st.transfer_number`, purchaseOrderIDs)
 	if err != nil {
@@ -975,7 +997,8 @@ func (r *Repository) LoadTransferDestinationRows(ctx context.Context, exec DBTX,
 	for rows.Next() {
 		var row TransferDestinationRow
 		var qty string
-		if err := rows.Scan(&row.PurchaseOrderID, &row.TransferNumber, &row.OutletName, &row.ItemType, &row.ProductID, &row.IngredientID, &qty); err != nil {
+		if err := rows.Scan(&row.PurchaseOrderID, &row.TransferNumber, &row.OutletName, &row.ItemType,
+			&row.ProductID, &row.IngredientID, &row.ItemName, &qty); err != nil {
 			return nil, err
 		}
 		row.Quantity = dec(qty)
@@ -1010,7 +1033,9 @@ func (r *Repository) LoadBranchFulfillmentRows(ctx context.Context, exec DBTX, i
 	}
 	rows, err := exec.Query(ctx, `SELECT ir.id::text, ir.item_request_number, o.name, o.code,
 		iri.item_type, iri.product_id, iri.ingredient_id,
-		COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''), COALESCE(u.code, ''),
+		COALESCE(p.sku, i.code, CASE WHEN iri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, iri.device_name),
+		COALESCE(u.code, CASE WHEN iri.item_type = 'DEVICE' THEN 'PCS' ELSE '' END),
 		iri.quantity_requested::text,
 		COALESCE(SUM(CASE WHEN f.fulfillment_channel = 'STOCK_TRANSFER' THEN f.allocated_quantity ELSE 0 END), 0)::text,
 		COALESCE(SUM(CASE WHEN f.fulfillment_channel = 'PURCHASE_REQUEST' THEN f.allocated_quantity ELSE 0 END), 0)::text,
@@ -1026,9 +1051,9 @@ func (r *Repository) LoadBranchFulfillmentRows(ctx context.Context, exec DBTX, i
 		LEFT JOIN inventory.stock_transfer_items sti ON sti.id = f.stock_transfer_item_id
 		WHERE ir.id = ANY($1::uuid[])
 		GROUP BY ir.id, ir.item_request_number, o.name, o.code, iri.id, iri.item_type, iri.product_id, iri.ingredient_id,
-		         p.sku, i.code, p.name, i.name, u.code, iri.quantity_requested,
+		         p.sku, i.code, p.name, i.name, iri.device_name, u.code, iri.quantity_requested,
 		         iri.quantity_transferred, iri.quantity_purchased, iri.quantity_delivered
-		ORDER BY ir.item_request_number, COALESCE(p.name, i.name)`, itemRequestIDs)
+		ORDER BY ir.item_request_number, COALESCE(p.name, i.name, iri.device_name)`, itemRequestIDs)
 	if err != nil {
 		return nil, fmt.Errorf("muat pemenuhan cabang: %w", err)
 	}

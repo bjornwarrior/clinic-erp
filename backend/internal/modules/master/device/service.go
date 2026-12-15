@@ -3,7 +3,17 @@ package device
 
 import (
 	"context"
+	"fmt"
+	"strings"
 )
+
+var validDeviceTypes = map[string]bool{
+	"POS": true, "EDC": true, "SCANNER": true, "RFID": true, "PRINTER": true, "MEDICAL": true, "OTHER": true,
+}
+
+var validOperationalStatuses = map[string]bool{
+	"AVAILABLE": true, "IN_TRANSIT": true, "IN_USE": true, "MAINTENANCE": true, "RETIRED": true,
+}
 
 type Service struct {
 	repo *Repository
@@ -13,7 +23,33 @@ func NewService(repo *Repository) *Service {
 	return &Service{repo: repo}
 }
 
+func normalizeDeviceFields(deviceType, status string) (string, string, error) {
+	deviceType = strings.ToUpper(strings.TrimSpace(deviceType))
+	if deviceType == "" {
+		deviceType = "OTHER"
+	}
+	if !validDeviceTypes[deviceType] {
+		return "", "", fmt.Errorf("%w: jenis perangkat tidak dikenal", ErrInvalid)
+	}
+	status = strings.ToUpper(strings.TrimSpace(status))
+	if status == "" {
+		status = "AVAILABLE"
+	}
+	if !validOperationalStatuses[status] {
+		return "", "", fmt.Errorf("%w: status operasional perangkat tidak dikenal", ErrInvalid)
+	}
+	return deviceType, status, nil
+}
+
 func (s *Service) Create(ctx context.Context, req CreateDeviceRequest) (*Device, error) {
+	deviceType, status, err := normalizeDeviceFields(req.DeviceType, req.OperationalStatus)
+	if err != nil {
+		return nil, err
+	}
+	req.DeviceType, req.OperationalStatus = deviceType, status
+	if req.AcquisitionCost != nil && req.AcquisitionCost.IsNegative() {
+		return nil, fmt.Errorf("%w: biaya perolehan tidak boleh negatif", ErrInvalid)
+	}
 	return s.repo.Create(ctx, req)
 }
 
@@ -43,9 +79,25 @@ func (s *Service) List(ctx context.Context, filter ListDeviceFilter) (*ListDevic
 }
 
 func (s *Service) Update(ctx context.Context, id int, req UpdateDeviceRequest) (*Device, error) {
+	deviceType, status, err := normalizeDeviceFields(req.DeviceType, req.OperationalStatus)
+	if err != nil {
+		return nil, err
+	}
+	req.DeviceType, req.OperationalStatus = deviceType, status
+	if req.AcquisitionCost != nil && req.AcquisitionCost.IsNegative() {
+		return nil, fmt.Errorf("%w: biaya perolehan tidak boleh negatif", ErrInvalid)
+	}
 	return s.repo.Update(ctx, id, req)
 }
 
 func (s *Service) Delete(ctx context.Context, id int) error {
 	return s.repo.Delete(ctx, id)
+}
+
+func (s *Service) Retire(ctx context.Context, id int, req RetireDeviceRequest, actorID string) (*Device, error) {
+	return s.repo.Retire(ctx, id, req, actorID)
+}
+
+func (s *Service) Options(ctx context.Context, outletID *int) (*DeviceOptions, error) {
+	return s.repo.Options(ctx, outletID)
 }

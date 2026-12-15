@@ -7,6 +7,9 @@ type TransferItem struct {
 	ItemType             string   `json:"item_type"`
 	ProductID            *int     `json:"product_id"`
 	IngredientID         *int     `json:"ingredient_id"`
+	DeviceID             *int     `json:"device_id,omitempty"`
+	DeviceName           *string  `json:"device_name,omitempty"`
+	DeviceSerialNumber   *string  `json:"device_serial_number,omitempty"`
 	UnitID               int      `json:"unit_id"`
 	ItemCode             string   `json:"item_code"`
 	ItemName             string   `json:"item_name"`
@@ -59,9 +62,10 @@ type TransferRow struct {
 }
 
 type TransferItemRequest struct {
-	ItemType     string  `json:"item_type" validate:"required,oneof=PRODUCT INGREDIENT"`
+	ItemType     string  `json:"item_type" validate:"required,oneof=PRODUCT INGREDIENT DEVICE"`
 	ProductID    *int    `json:"product_id" validate:"omitempty,gt=0"`
 	IngredientID *int    `json:"ingredient_id" validate:"omitempty,gt=0"`
+	DeviceID     *int    `json:"device_id" validate:"omitempty,gt=0"`
 	Quantity     float64 `json:"quantity" validate:"required,gt=0"`
 	InputUnitID  *int    `json:"input_unit_id" validate:"omitempty,gt=0"`
 	BatchID      *string `json:"batch_id"`

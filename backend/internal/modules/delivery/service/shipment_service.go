@@ -291,8 +291,12 @@ func validateItemReference(itemType string, productID, ingredientID *int) error 
 		if ingredientID == nil || *ingredientID <= 0 || productID != nil {
 			return fmt.Errorf("%w: referensi bahan baku tidak valid", ErrInvalidInput)
 		}
+	case "DEVICE":
+		if productID != nil || ingredientID != nil {
+			return fmt.Errorf("%w: referensi perangkat tidak boleh memakai produk/bahan", ErrInvalidInput)
+		}
 	default:
-		return fmt.Errorf("%w: jenis item harus Produk atau Bahan Baku", ErrInvalidInput)
+		return fmt.Errorf("%w: jenis item harus Produk, Bahan Baku, atau Perangkat", ErrInvalidInput)
 	}
 	return nil
 }
@@ -538,6 +542,9 @@ func resolveTransferItemID(item domain.ShipmentItemRow, items []inventorydomain.
 			continue
 		}
 		if item.BatchID != nil && (candidate.BatchID == nil || *candidate.BatchID != *item.BatchID) {
+			continue
+		}
+		if item.DeviceID != nil && (candidate.DeviceID == nil || *candidate.DeviceID != *item.DeviceID) {
 			continue
 		}
 		return candidate.ID

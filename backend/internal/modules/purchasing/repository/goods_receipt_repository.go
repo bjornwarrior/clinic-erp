@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
@@ -243,12 +245,16 @@ func (r *Repository) IncrementRejectedResolvedQuantity(ctx context.Context, exec
 func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID string) ([]domain.GoodsReceiptItemRow, error) {
 	rows, err := exec.Query(ctx, `SELECT gri.id::text, gri.goods_receipt_id::text, gri.purchase_order_item_id::text,
 		gri.item_type, gri.product_id, gri.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		gri.device_type, gri.device_name, gri.device_brand, gri.device_model, gri.reference_device_id,
+		COALESCE(p.sku, i.code, CASE WHEN gri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, gri.device_name),
 		gri.unit_id, u.code, u.name,
 		gri.quantity_ordered::text, gri.quantity_received::text, gri.quantity_accepted::text, gri.quantity_rejected::text,
 		gri.rejected_resolved_quantity::text,
 		gri.batch_id::text, gri.batch_number, gri.expiry_date::text, gri.rejection_reason,
 		COALESCE(gri.serial_numbers::text, '[]'),
+		COALESCE(gri.device_serial_numbers::text, '[]'),
+		gri.created_device_ids,
 		(SELECT bs.quantity::text
 			FROM inventory.batch_stocks bs
 			JOIN purchasing.goods_receipts gr2 ON gr2.id = gri.goods_receipt_id
@@ -264,7 +270,7 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 		LEFT JOIN master.products p ON p.id = gri.product_id
 		LEFT JOIN master.ingredients i ON i.id = gri.ingredient_id
 		WHERE gri.goods_receipt_id = $1
-		ORDER BY COALESCE(p.name, i.name)`, receiptID)
+		ORDER BY COALESCE(p.name, i.name, gri.device_name)`, receiptID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item penerimaan: %w", err)
 	}
@@ -273,12 +279,15 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 	for rows.Next() {
 		var item domain.GoodsReceiptItemRow
 		var qtyOrdered, qtyReceived, qtyAccepted, qtyRejected, qtyResolved, weight, volume, price, discount string
-		var serialRaw string
+		var serialRaw, deviceSerialRaw string
 		var availableBatch *string
 		if err := rows.Scan(&item.ID, &item.GoodsReceiptID, &item.PurchaseOrderItemID, &item.ItemType,
-			&item.ProductID, &item.IngredientID, &item.ItemCode, &item.ItemName,
+			&item.ProductID, &item.IngredientID,
+			&item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel, &item.ReferenceDeviceID,
+			&item.ItemCode, &item.ItemName,
 			&item.UnitID, &item.UnitCode, &item.UnitName, &qtyOrdered, &qtyReceived, &qtyAccepted, &qtyRejected, &qtyResolved,
-			&item.BatchID, &item.BatchNumber, &item.ExpiryDate, &item.RejectionReason, &serialRaw, &availableBatch,
+			&item.BatchID, &item.BatchNumber, &item.ExpiryDate, &item.RejectionReason, &serialRaw, &deviceSerialRaw,
+			&item.CreatedDeviceIDs, &availableBatch,
 			&weight, &volume, &price, &discount, &item.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -300,6 +309,7 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 		item.UnitPrice = dec(price)
 		item.DiscountAmount = dec(discount)
 		item.SerialNumbers = parseStringArray(serialRaw)
+		item.DeviceUnits = parseDeviceUnits(deviceSerialRaw)
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -346,16 +356,20 @@ func (r *Repository) CreateGoodsReceipt(ctx context.Context, exec DBTX, input do
 	}
 	for _, item := range input.Items {
 		if _, err := exec.Exec(ctx, `INSERT INTO purchasing.goods_receipt_items
-			(goods_receipt_id, purchase_order_item_id, item_type, product_id, ingredient_id, unit_id,
-			 quantity_ordered, quantity_received, quantity_accepted, quantity_rejected,
-			 batch_number, expiry_date, rejection_reason, serial_numbers)
-			VALUES ($1, $2::uuid, $3, $4, $5, $6,
+			(goods_receipt_id, purchase_order_item_id, item_type, product_id, ingredient_id,
+			 device_type, device_name, device_brand, device_model, reference_device_id,
+			 unit_id, quantity_ordered, quantity_received, quantity_accepted, quantity_rejected,
+			 batch_number, expiry_date, rejection_reason, serial_numbers, device_serial_numbers)
+			VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10,
+				$11,
 				(SELECT quantity_ordered FROM purchasing.purchase_order_items WHERE id = $2::uuid),
-				$7, $8, $9, $10, NULLIF($11, '')::date, $12, $13::jsonb)`,
-			id, item.PurchaseOrderItemID, item.ItemType, item.ProductID, item.IngredientID, item.UnitID,
+				$12, $13, $14, $15, NULLIF($16, '')::date, $17, $18::jsonb, $19::jsonb)`,
+			id, item.PurchaseOrderItemID, item.ItemType, item.ProductID, item.IngredientID,
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID,
+			item.UnitID,
 			item.QuantityReceived, item.QuantityAccepted, item.QuantityRejected,
 			item.BatchNumber, stringPtrValue(item.ExpiryDate), item.RejectionReason,
-			stringArrayJSON(item.SerialNumbers)); err != nil {
+			stringArrayJSON(item.SerialNumbers), deviceUnitsJSON(item.DeviceUnits)); err != nil {
 			return "", fmt.Errorf("simpan item penerimaan: %w", err)
 		}
 	}
@@ -423,6 +437,104 @@ func (r *Repository) SetGoodsReceiptCancelled(ctx context.Context, exec DBTX, id
 func (r *Repository) SetGoodsReceiptItemBatch(ctx context.Context, exec DBTX, id, batchID string) error {
 	_, err := exec.Exec(ctx, `UPDATE purchasing.goods_receipt_items SET batch_id = $2::uuid WHERE id = $1`, id, batchID)
 	return err
+}
+
+// DeviceRegistration is the resolved payload used to create one master.devices
+// row when a DEVICE line is posted at goods receipt.
+type DeviceRegistration struct {
+	OutletID          int
+	DeviceCode        string
+	DeviceName        string
+	DeviceType        string
+	SerialNumber      string
+	Brand             *string
+	ModelName         *string
+	RoomID            *int
+	OperationalStatus string
+	PurchaseDate      *string
+	WarrantyExpiresAt *string
+	AcquisitionCost   decimal.Decimal
+	ItemRequestID     *string
+	PurchaseOrderID   *string
+	GoodsReceiptID    *string
+}
+
+// NextDeviceCode allocates the next DEV-YYYYMM-XXXX serial code. The sequence
+// is per month and independent from the numeric identity key.
+func (r *Repository) NextDeviceCode(ctx context.Context, exec DBTX) (string, error) {
+	prefix := "DEV-" + time.Now().Format("200601") + "-"
+	var last string
+	if err := exec.QueryRow(ctx, `SELECT COALESCE(MAX((regexp_match(device_code, '(\d{4})$'))[1]::int), 0)::text
+		FROM master.devices WHERE device_code LIKE $1`, prefix+"%").Scan(&last); err != nil {
+		return "", fmt.Errorf("nomor perangkat: %w", err)
+	}
+	n, _ := strconv.Atoi(last)
+	return fmt.Sprintf("%s%04d", prefix, n+1), nil
+}
+
+// RegisterDevice inserts one physical device unit captured from a posted GRN.
+func (r *Repository) RegisterDevice(ctx context.Context, exec DBTX, input DeviceRegistration) (int, error) {
+	status := strings.ToUpper(strings.TrimSpace(input.OperationalStatus))
+	if status == "" {
+		status = "AVAILABLE"
+	}
+	var id int
+	if err := exec.QueryRow(ctx, `INSERT INTO master.devices
+		(outlet_id, device_code, device_name, device_type, serial_number, brand, model_name, room_id,
+		 operational_status, purchase_date, warranty_expires_at, acquisition_cost,
+		 item_request_id, purchase_order_id, goods_receipt_id, is_active)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::date, NULLIF($11, '')::date, $12,
+		 NULLIF($13, '')::uuid, NULLIF($14, '')::uuid, NULLIF($15, '')::uuid, true)
+		RETURNING id`,
+		input.OutletID, input.DeviceCode, input.DeviceName, input.DeviceType, input.SerialNumber,
+		input.Brand, input.ModelName, input.RoomID, status, stringPtrValue(input.PurchaseDate),
+		stringPtrValue(input.WarrantyExpiresAt), input.AcquisitionCost,
+		stringPtrValue(input.ItemRequestID), stringPtrValue(input.PurchaseOrderID),
+		stringPtrValue(input.GoodsReceiptID)).Scan(&id); err != nil {
+		if isUniqueViolation(err) {
+			return 0, fmt.Errorf("%w: nomor seri %s sudah terdaftar", ErrDuplicate, input.SerialNumber)
+		}
+		return 0, fmt.Errorf("registrasi perangkat: %w", err)
+	}
+	return id, nil
+}
+
+func (r *Repository) SetGoodsReceiptItemDevices(ctx context.Context, exec DBTX, itemID string, createdIDs []int) error {
+	_, err := exec.Exec(ctx, `UPDATE purchasing.goods_receipt_items
+		SET created_device_ids = $2 WHERE id = $1`, itemID, intArrayEmpty(createdIDs))
+	if err != nil {
+		return fmt.Errorf("tautkan perangkat ke penerimaan: %w", err)
+	}
+	return nil
+}
+
+// ItemRequestIDForOrder walks PO -> PR to find the originating item request so
+// registered devices keep a complete document lineage.
+func (r *Repository) ItemRequestIDForOrder(ctx context.Context, exec DBTX, orderID string) (*string, error) {
+	var id *string
+	err := exec.QueryRow(ctx, `SELECT COALESCE(pr.item_request_id::text,
+			(SELECT l.item_request_id::text
+			 FROM inventory.item_request_purchase_request_links l
+			 WHERE l.purchase_request_id = pr.id
+			 ORDER BY l.created_at ASC, l.id ASC LIMIT 1))
+		FROM purchasing.purchase_orders po
+		JOIN purchasing.purchase_requests pr ON pr.id = po.purchase_request_id
+		WHERE po.id = $1::uuid`, orderID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil permintaan barang asal: %w", err)
+	}
+	return id, nil
+}
+
+func (r *Repository) DeviceSerialInUse(ctx context.Context, exec DBTX, serial string) (bool, error) {
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM master.devices WHERE serial_number = $1)`, serial).Scan(&exists); err != nil {
+		return false, fmt.Errorf("periksa nomor seri perangkat: %w", err)
+	}
+	return exists, nil
 }
 
 func (r *Repository) UpsertInventoryBatch(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int,

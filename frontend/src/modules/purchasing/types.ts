@@ -3,7 +3,18 @@
 // pada format.ts sebelum melakukan aritmetika presentasi.
 
 export type DecimalValue = string | number
-export type ItemType = 'PRODUCT' | 'INGREDIENT'
+export type ItemType = 'PRODUCT' | 'INGREDIENT' | 'DEVICE'
+
+/** Metadata carried by DEVICE procurement lines (null/absent for PRODUCT & INGREDIENT). */
+export interface DeviceLineMeta {
+  device_type?: string | null
+  device_name?: string | null
+  device_brand?: string | null
+  device_model?: string | null
+  reference_device_id?: number | null
+  device_serial_numbers?: string[] | null
+  created_device_ids?: number[] | null
+}
 
 export interface MasterOption {
   id: number
@@ -34,7 +45,7 @@ export interface PurchasingOptions {
 
 // --- Purchase Request -------------------------------------------------------
 
-export interface PurchaseRequestItem {
+export interface PurchaseRequestItem extends DeviceLineMeta {
   id: string
   purchase_request_id: string
   item_type: ItemType
@@ -131,7 +142,7 @@ export interface PurchaseRequestSummary {
 
 // --- Purchase Order ---------------------------------------------------------
 
-export interface PurchaseOrderItem {
+export interface PurchaseOrderItem extends DeviceLineMeta {
   id: string
   purchase_order_id: string
   purchase_request_item_id: string | null
@@ -283,11 +294,13 @@ export interface PurchaseOrderSummary {
 
 // --- Goods Receipt ----------------------------------------------------------
 
-export interface GoodsReceiptItem {
+export interface GoodsReceiptItem extends DeviceLineMeta {
   id: string
   goods_receipt_id: string
   purchase_order_item_id: string
   item_type: ItemType
+  device_units?: DeviceUnitPayload[]
+  created_device_ids?: number[]
   product_id: number | null
   ingredient_id: number | null
   item_code: string
@@ -372,7 +385,13 @@ export interface GoodsReceiptFilter {
   limit?: number
 }
 
-export interface GoodsReceiptItemPayload {
+export interface DeviceUnitPayload {
+  serial_number: string
+  warranty_expires_at: string | null
+  room_id: number | null
+}
+
+export interface GoodsReceiptItemPayload extends DeviceLineMeta {
   purchase_order_item_id: string
   item_type: ItemType
   product_id: number | null
@@ -385,6 +404,7 @@ export interface GoodsReceiptItemPayload {
   expiry_date: string | null
   rejection_reason: string | null
   serial_numbers: string[]
+  device_units?: DeviceUnitPayload[]
 }
 
 export interface GoodsReceiptPayload {
@@ -455,7 +475,7 @@ export interface PurchasingAuditRow {
 
 // --- Vendor Bill & Three-Way Matching ---------------------------------------
 
-export interface VendorBillItemComparison {
+export interface VendorBillItemComparison extends DeviceLineMeta {
   item_type: ItemType
   product_id: number | null
   ingredient_id: number | null

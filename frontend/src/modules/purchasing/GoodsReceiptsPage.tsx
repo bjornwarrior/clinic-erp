@@ -21,6 +21,8 @@ import {
   TextInput,
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { deviceApi } from '../master/device/api'
+import { deviceTypeLabel } from '../master/device/labels'
 import { purchasingApi } from './api'
 import { wasteApi } from '../waste/api'
 import type { WasteType } from '../waste/types'
@@ -565,10 +567,23 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
                 {items.map((item) => (
                   <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
-                      <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                        {item.item_type === 'DEVICE' && <Badge tone="info">DEV</Badge>}
+                      </div>
                       <p className="font-mono text-[10px] text-[var(--text-secondary)]">
                         {item.item_code} · {item.unit_name}
                       </p>
+                      {item.item_type === 'DEVICE' && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(item.device_type), item.device_brand, item.device_model].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                      {item.item_type === 'DEVICE' && (item.device_units?.length ?? 0) > 0 && (
+                        <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          SN: {item.device_units?.map((unit) => unit.serial_number).join(', ')}
+                        </p>
+                      )}
                       {item.rejection_reason && <p className="mt-0.5 text-[10px] text-rose-500">Alasan tolak: {item.rejection_reason}</p>}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-xs text-[var(--text-secondary)]">{item.batch_number ?? '-'}</td>
@@ -858,6 +873,12 @@ function DestroyOnSiteModal({
   )
 }
 
+interface ReceiptDeviceUnit {
+  serialNumber: string
+  warrantyExpiresAt: string
+  roomId: string
+}
+
 interface ReceiptLine {
   key: string
   orderItem: PurchaseOrderItem
@@ -867,6 +888,7 @@ interface ReceiptLine {
   batchNumber: string
   expiryDate: string
   rejectionReason: string
+  deviceUnits: ReceiptDeviceUnit[]
 }
 
 function ReceiptFormModal({
@@ -896,6 +918,37 @@ function ReceiptFormModal({
   const [error, setError] = useState<string | null>(null)
   const loadedOrderRef = useRef('')
 
+  const deviceOptionsQuery = useQuery({
+    queryKey: ['master-device-options', outletId],
+    queryFn: () => deviceApi.options(outletId ?? ''),
+    enabled: Boolean(outletId),
+  })
+  const roomOptions = (deviceOptionsQuery.data?.rooms ?? []).filter(
+    (room) => !outletId || room.outlet_id === outletId,
+  )
+
+  const syncDeviceUnits = (units: ReceiptDeviceUnit[], count: number): ReceiptDeviceUnit[] => {
+    const target = Math.max(0, count)
+    const next = units.slice(0, target)
+    while (next.length < target) {
+      next.push({ serialNumber: '', warrantyExpiresAt: '', roomId: '' })
+    }
+    return next
+  }
+
+  const updateDeviceUnit = (lineKey: string, unitIndex: number, patch: Partial<ReceiptDeviceUnit>) => {
+    setLines((current) =>
+      current.map((row) =>
+        row.key === lineKey
+          ? {
+              ...row,
+              deviceUnits: row.deviceUnits.map((unit, index) => (index === unitIndex ? { ...unit, ...patch } : unit)),
+            }
+          : row,
+      ),
+    )
+  }
+
   const orderQuery = useQuery({
     queryKey: ['purchasing-order', orderId],
     queryFn: () => purchasingApi.getOrder(orderId),
@@ -906,8 +959,7 @@ function ReceiptFormModal({
   const hasDeliveryFreight = order?.has_delivery_freight === true
   const linkedShipments = order?.linked_shipments ?? []
 
-  const loadOrderLines = (selected: PurchaseOrderRow, preferredShipmentId = '') => {
-    const pod =
+  const loadOrderLines = (selected: PurchaseOrderRow, preferredShipmentId = '') => {    const pod =
       (selected.linked_shipments ?? []).find((shipment) => shipment.id === preferredShipmentId) ??
       (selected.linked_shipments ?? [])[0]
     const podItems = new Map(
@@ -947,6 +999,14 @@ function ReceiptFormModal({
             batchNumber: '',
             expiryDate: '',
             rejectionReason,
+            deviceUnits:
+              item.item_type === 'DEVICE'
+                ? Array.from({ length: Math.max(0, Math.round(accepted)) }, () => ({
+                    serialNumber: '',
+                    warrantyExpiresAt: '',
+                    roomId: '',
+                  }))
+                : [],
           }
         }),
     )
@@ -1003,11 +1063,37 @@ function ReceiptFormModal({
       if (received > toNumber(line.orderItem.remaining_quantity)) {
         throw new Error(`Kuantitas ${line.orderItem.item_name} melebihi sisa pesanan.`)
       }
+      const isDevice = line.orderItem.item_type === 'DEVICE'
+      if (isDevice) {
+        if (!Number.isInteger(accepted)) {
+          throw new Error(`Kuantitas baik perangkat ${line.orderItem.item_name} harus bilangan bulat.`)
+        }
+        if (line.deviceUnits.length !== accepted) {
+          throw new Error(`Nomor seri perangkat ${line.orderItem.item_name} harus ${accepted} unit.`)
+        }
+        const seen = new Set<string>()
+        for (const unit of line.deviceUnits) {
+          const serial = unit.serialNumber.trim()
+          if (!serial) {
+            throw new Error(`Nomor seri perangkat ${line.orderItem.item_name} wajib diisi lengkap.`)
+          }
+          const key = serial.toLowerCase()
+          if (seen.has(key)) {
+            throw new Error(`Nomor seri ${serial} duplikat dalam penerimaan.`)
+          }
+          seen.add(key)
+        }
+      }
       return {
         purchase_order_item_id: line.orderItem.id,
         item_type: line.orderItem.item_type,
         product_id: line.orderItem.product_id,
         ingredient_id: line.orderItem.ingredient_id,
+        device_type: line.orderItem.device_type ?? null,
+        device_name: line.orderItem.device_name ?? null,
+        device_brand: line.orderItem.device_brand ?? null,
+        device_model: line.orderItem.device_model ?? null,
+        reference_device_id: line.orderItem.reference_device_id ?? null,
         unit_id: line.orderItem.unit_id,
         quantity_received: received,
         quantity_accepted: accepted,
@@ -1015,7 +1101,14 @@ function ReceiptFormModal({
         batch_number: line.batchNumber.trim() || null,
         expiry_date: line.expiryDate || null,
         rejection_reason: line.rejectionReason.trim() || null,
-        serial_numbers: [],
+        serial_numbers: isDevice ? line.deviceUnits.map((unit) => unit.serialNumber.trim()) : [],
+        device_units: isDevice
+          ? line.deviceUnits.map((unit) => ({
+              serial_number: unit.serialNumber.trim(),
+              warranty_expires_at: unit.warrantyExpiresAt || null,
+              room_id: unit.roomId ? Number(unit.roomId) : null,
+            }))
+          : undefined,
       }
     })
     return {
@@ -1224,7 +1317,19 @@ function ReceiptFormModal({
                         const accepted = event.target.value
                         const rejectedNumber = Number(line.quantityReceived || 0) - Number(accepted || 0)
                         setLines((current) =>
-                          current.map((row) => (row.key === line.key ? { ...row, quantityAccepted: accepted, quantityRejected: String(Math.max(0, rejectedNumber)) } : row)),
+                          current.map((row) =>
+                            row.key === line.key
+                              ? {
+                                  ...row,
+                                  quantityAccepted: accepted,
+                                  quantityRejected: String(Math.max(0, rejectedNumber)),
+                                  deviceUnits:
+                                    row.orderItem.item_type === 'DEVICE'
+                                      ? syncDeviceUnits(row.deviceUnits, Math.max(0, Math.round(Number(accepted || 0))))
+                                      : row.deviceUnits,
+                                }
+                              : row,
+                          ),
                         )
                       }}
                     />
@@ -1242,30 +1347,62 @@ function ReceiptFormModal({
                         const rejected = event.target.value
                         const acceptedNumber = Number(line.quantityReceived || 0) - Number(rejected || 0)
                         setLines((current) =>
-                          current.map((row) => (row.key === line.key ? { ...row, quantityRejected: rejected, quantityAccepted: String(Math.max(0, acceptedNumber)) } : row)),
+                          current.map((row) =>
+                            row.key === line.key
+                              ? {
+                                  ...row,
+                                  quantityRejected: rejected,
+                                  quantityAccepted: String(Math.max(0, acceptedNumber)),
+                                  deviceUnits:
+                                    row.orderItem.item_type === 'DEVICE'
+                                      ? syncDeviceUnits(row.deviceUnits, Math.max(0, Math.round(acceptedNumber)))
+                                      : row.deviceUnits,
+                                }
+                              : row,
+                          ),
                         )
                       }}
                     />
                   </Field>
                 </div>
-                <div className="md:col-span-2">
-                  <Field label="Nomor Batch">
-                    <TextInput
-                      value={line.batchNumber}
-                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, batchNumber: event.target.value } : row)))}
-                      placeholder="Otomatis bila kosong"
-                    />
-                  </Field>
-                </div>
-                <div className="md:col-span-2">
-                  <Field label="Kedaluwarsa">
-                    <TextInput
-                      type="date"
-                      value={line.expiryDate}
-                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, expiryDate: event.target.value } : row)))}
-                    />
-                  </Field>
-                </div>
+                {line.orderItem.item_type === 'DEVICE' ? (
+                  <div className="md:col-span-4">
+                    <Field label="Metadata Perangkat">
+                      <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs text-[var(--text-primary)]">
+                        <span className="font-semibold">{line.orderItem.item_name}</span>
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(line.orderItem.device_type), line.orderItem.device_brand, line.orderItem.device_model]
+                            .filter(Boolean)
+                            .join(' · ') || 'Perangkat'}
+                        </span>
+                        <span className="mt-1 block text-[10px] text-[var(--text-secondary)]">
+                          Kode perangkat (DEV-) dibuat otomatis saat penerimaan diposting.
+                        </span>
+                      </div>
+                    </Field>
+                  </div>
+                ) : (
+                  <>
+                    <div className="md:col-span-2">
+                      <Field label="Nomor Batch">
+                        <TextInput
+                          value={line.batchNumber}
+                          onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, batchNumber: event.target.value } : row)))}
+                          placeholder="Otomatis bila kosong"
+                        />
+                      </Field>
+                    </div>
+                    <div className="md:col-span-2">
+                      <Field label="Kedaluwarsa">
+                        <TextInput
+                          type="date"
+                          value={line.expiryDate}
+                          onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, expiryDate: event.target.value } : row)))}
+                        />
+                      </Field>
+                    </div>
+                  </>
+                )}
                 <div className="md:col-span-2">
                   <Field label="Alasan Tolak">
                     <TextInput
@@ -1276,6 +1413,76 @@ function ReceiptFormModal({
                     />
                   </Field>
                 </div>
+                {line.orderItem.item_type === 'DEVICE' && (
+                  <div className="md:col-span-12">
+                    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge tone="info">DEV</Badge>
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                            Unit Perangkat Baik ({line.deviceUnits.length})
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          Satu nomor seri per unit fisik, wajib unik.
+                        </span>
+                      </div>
+                      {line.deviceUnits.length === 0 ? (
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Tidak ada unit baik untuk didaftarkan. Naikkan kuantitas baik untuk mengisi nomor seri.
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[640px] text-left text-xs">
+                            <thead>
+                              <tr className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                                <th className="px-2 py-1.5">#</th>
+                                <th className="px-2 py-1.5">Nomor Seri</th>
+                                <th className="px-2 py-1.5">Garansi Berakhir</th>
+                                <th className="px-2 py-1.5">Ruangan</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {line.deviceUnits.map((unit, unitIndex) => (
+                                <tr key={unitIndex} className="border-t border-[var(--border-card)]">
+                                  <td className="px-2 py-1.5 text-[var(--text-secondary)]">{unitIndex + 1}</td>
+                                  <td className="px-2 py-1.5">
+                                    <TextInput
+                                      value={unit.serialNumber}
+                                      aria-label={`Nomor seri unit ${unitIndex + 1} ${line.orderItem.item_name}`}
+                                      onChange={(event) => updateDeviceUnit(line.key, unitIndex, { serialNumber: event.target.value })}
+                                      placeholder="SN perangkat"
+                                    />
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <TextInput
+                                      type="date"
+                                      value={unit.warrantyExpiresAt}
+                                      aria-label={`Garansi unit ${unitIndex + 1} ${line.orderItem.item_name}`}
+                                      onChange={(event) => updateDeviceUnit(line.key, unitIndex, { warrantyExpiresAt: event.target.value })}
+                                    />
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <SelectInput
+                                      value={unit.roomId}
+                                      aria-label={`Ruangan unit ${unitIndex + 1} ${line.orderItem.item_name}`}
+                                      onChange={(event) => updateDeviceUnit(line.key, unitIndex, { roomId: event.target.value })}
+                                    >
+                                      <option value="">Belum ditentukan</option>
+                                      {roomOptions.map((room) => (
+                                        <option key={room.id} value={room.id}>{room.name}</option>
+                                      ))}
+                                    </SelectInput>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

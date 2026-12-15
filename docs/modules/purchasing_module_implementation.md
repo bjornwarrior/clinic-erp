@@ -815,3 +815,27 @@ Penerimaan barang dengan kuantitas ditolak kini dapat langsung dimusnahkan di lo
 - UI `/purchasing/receipts`: banner peringatan **sisa barang ditolak**, tombol **Musnahkan di Tempat**, modal berisi skema penyelesaian, foto bukti, kuantitas per baris, dan catatan; setelah sukses muncul toast serta badge **Pemusnahan di Tempat Terkait** berisi tautan `WOF-...`.
 
 Pengujian: `TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote`, `TestDebitNoteConsumesRemainingRejectedQuantity` (Go) dan skenario Playwright `QC menolak barang lalu memusnahkan di tempat dan menerbitkan nota debit otomatis` — PASS.
+
+## 15. Pengadaan Perangkat (DEVICE) End-to-End (Gelombang 2)
+
+Baris **DEVICE** kini mengalir penuh dari Item Request hingga faktur pemasok dan alur dokumen. Metadata perangkat (`device_type`, `device_name`, `device_brand`, `device_model`, `reference_device_id`) disimpan pada item PR, PO, GRN, dan nota debit; kolom tersebut `NULL` untuk baris `PRODUCT`/`INGREDIENT` sehingga perilaku lama tidak berubah.
+
+```mermaid
+flowchart LR
+    IR[IR DEVICE] --> T[Triage]
+    T -->|transit| TR[Transfer unit]
+    T -->|pengadaan| PR[PR DEVICE]
+    PR --> PO[PO DEVICE]
+    PO --> GRN[GRN + nomor seri per unit]
+    GRN --> D[master.devices<br/>DEV-YYYYMM-XXXX]
+    GRN --> VB[Faktur Pemasok<br/>3-way match]
+    D --> LIN[Alur Dokumen 8 tahap]
+    VB --> LIN
+```
+
+- **PR → PO:** metadata perangkat diteruskan apa adanya; PO tetap menyimpan `purchase_request_item_id` untuk penelusuran.
+- **GRN:** untuk `DEVICE`, `PostGoodsReceipt` mewajibkan `len(device_units) == quantity_accepted` (bilangan bulat), nomor seri unik di dalam penerimaan dan terhadap registri, lalu **tidak** menyentuh batch, saldo, atau valuasi. Setiap unit dicatat sebagai `master.devices` dengan kode `DEV-YYYYMM-XXXX`, status `AVAILABLE`, metadata pabrikan/ruangan/garansi, `acquisition_cost` = harga satuan bersih PO + porsi ongkir GRN, serta tautan `item_request_id`/`purchase_order_id`/`goods_receipt_id`. Daftar id disimpan pada `goods_receipt_items.created_device_ids`.
+- **Faktur Pemasok:** three-way match membandingkan kuantitas/nilai PO ↔ GRN ↔ faktur untuk baris perangkat melalui fallback identitas `DEVICE` (tanpa `product_id`/`ingredient_id`).
+- **Alur Dokumen:** baris matriks perangkat menampilkan kode `DEV-...`, daftar nomor seri, dan label **Perangkat** pada seluruh delapan tahap.
+
+Pengujian Go: `TestDeviceProcurementGrantsRegisteredUnits` (IR → PR → PO → GRN 2 unit → registri perangkat → faktur MATCHED → lineage) — PASS.

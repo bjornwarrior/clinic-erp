@@ -1667,3 +1667,58 @@ test('stock opname splits damaged units into a submitted write-off without an ad
   await link.click()
   await expect(page).toHaveURL(new RegExp(`/waste/write-offs\\?search=${wofNumber}`))
 })
+
+test('device item request copies an existing specification and saves a DEVICE line', async ({ page }) => {
+  const deviceName = `E2E Perangkat ${STAMP}`
+  const failures = trackInventoryFailures(page)
+  await page.goto('/inventory/item-requests')
+  await expect(page.getByRole('heading', { name: 'Permintaan Barang Cabang' })).toBeVisible()
+  await page.getByRole('button', { name: 'Buat Permintaan' }).first().click()
+
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Buat Permintaan Barang' }).last()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+  await expect(dialog.getByText('Perangkat / Alat Klinik')).toBeVisible()
+
+  // Salin spesifikasi perangkat eksisting: nama, merek dan model terisi otomatis.
+  const spec = dialog.getByLabel(/Spesifikasi acuan perangkat baris \d+/).last()
+  await expect(spec.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
+  await spec.selectOption({ index: 1 })
+  const nameInput = dialog.getByLabel(/Nama perangkat baris \d+/).last()
+  await expect(nameInput).not.toHaveValue('')
+  await nameInput.fill(deviceName)
+  await dialog.getByLabel(/Jumlah perangkat baris \d+/).last().fill('2')
+  await dialog.getByRole('button', { name: 'Simpan Draf' }).click()
+
+  await expect(
+    page.getByTestId('purchasing-toast').filter({ hasText: 'Permintaan barang berhasil dibuat sebagai draf' }),
+  ).toBeVisible({ timeout: 15_000 })
+  await expect(dialog).toHaveCount(0)
+
+  const irNumber = psql(
+    `SELECT ir.item_request_number FROM inventory.item_requests ir
+       JOIN inventory.item_request_items i ON i.item_request_id = ir.id
+      WHERE i.device_name = '${deviceName}' ORDER BY ir.created_at DESC LIMIT 1;`,
+  )
+  expect(irNumber).toMatch(/^IR-/)
+
+  await page.getByPlaceholder('Nomor permintaan / item...').fill(irNumber)
+  const row = page.locator('table tbody tr').filter({ hasText: irNumber })
+  await expect(row).toBeVisible({ timeout: 15_000 })
+  await row.getByRole('button', { name: 'Detail' }).click()
+  const detail = page.getByRole('dialog').filter({ hasText: irNumber }).last()
+  await expect(detail).toBeVisible()
+  await expect(detail.getByText(deviceName, { exact: true })).toBeVisible()
+  await expect(detail.getByText('DEV', { exact: true })).toBeVisible()
+  await expect(detail.getByText('2', { exact: true }).first()).toBeVisible()
+  const detailText = await detail.innerText()
+  expect(detailText).not.toMatch(UUID_PATTERN)
+  expect(failures).toEqual([])
+
+  const irId = psql(`SELECT id FROM inventory.item_requests WHERE item_request_number = '${irNumber}';`)
+  psql(`
+    DELETE FROM inventory.inventory_audit_logs WHERE entity_id = '${irId}'::uuid;
+    DELETE FROM inventory.item_request_items WHERE item_request_id = '${irId}'::uuid;
+    DELETE FROM inventory.item_requests WHERE id = '${irId}'::uuid;
+  `)
+})

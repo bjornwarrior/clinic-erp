@@ -66,8 +66,12 @@ func validateItemReference(itemType string, productID, ingredientID *int) error 
 		if ingredientID == nil || *ingredientID <= 0 || productID != nil {
 			return fmt.Errorf("%w: referensi bahan baku tidak valid", ErrInvalidInput)
 		}
+	case "DEVICE":
+		if productID != nil || ingredientID != nil {
+			return fmt.Errorf("%w: referensi perangkat tidak boleh memakai produk/bahan", ErrInvalidInput)
+		}
 	default:
-		return fmt.Errorf("%w: jenis item harus Produk atau Bahan Baku", ErrInvalidInput)
+		return fmt.Errorf("%w: jenis item harus Produk, Bahan Baku, atau Perangkat", ErrInvalidInput)
 	}
 	return nil
 }
@@ -78,12 +82,61 @@ func nonNegative(value decimal.Decimal) bool { return !value.LessThan(decimal.Ze
 
 func round4(value decimal.Decimal) decimal.Decimal { return value.Round(4) }
 
+var validDeviceTypes = map[string]bool{
+	"POS": true, "EDC": true, "SCANNER": true, "RFID": true, "PRINTER": true, "MEDICAL": true, "OTHER": true,
+}
+
+func trimOptional(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
+// normalizeDeviceMetadata trims device fields and clears them for non-device
+// lines. Device lines always require a human readable name.
+func normalizeDeviceMetadata(itemType string, deviceType, deviceName, deviceBrand, deviceModel **string) error {
+	if !strings.EqualFold(strings.TrimSpace(itemType), "DEVICE") {
+		*deviceType, *deviceName, *deviceBrand, *deviceModel = nil, nil, nil, nil
+		return nil
+	}
+	*deviceType = trimOptional(*deviceType)
+	*deviceName = trimOptional(*deviceName)
+	*deviceBrand = trimOptional(*deviceBrand)
+	*deviceModel = trimOptional(*deviceModel)
+	if *deviceName == nil {
+		return fmt.Errorf("%w: nama perangkat wajib diisi", ErrInvalidInput)
+	}
+	if *deviceType != nil {
+		normalized := strings.ToUpper(**deviceType)
+		*deviceType = &normalized
+		if !validDeviceTypes[normalized] {
+			return fmt.Errorf("%w: jenis perangkat tidak dikenal", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+func deviceNameMatches(a, b *string) bool {
+	if a == nil || b == nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(*a), strings.TrimSpace(*b))
+}
+
 func sameItemRef(aType string, aProduct, aIngredient *int, bType string, bProduct, bIngredient *int) bool {
 	if aType != bType {
 		return false
 	}
 	if aType == "PRODUCT" {
 		return aProduct != nil && bProduct != nil && *aProduct == *bProduct
+	}
+	if aType == "DEVICE" {
+		return true
 	}
 	return aIngredient != nil && bIngredient != nil && *aIngredient == *bIngredient
 }

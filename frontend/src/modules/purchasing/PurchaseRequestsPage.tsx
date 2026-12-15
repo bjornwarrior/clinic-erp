@@ -20,6 +20,7 @@ import { formatDateTime } from '../catalog/format'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem, TriageLineRow } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
@@ -648,6 +649,11 @@ function RequestDetailModal({ row, onClose }: { row: PurchaseRequestRow; onClose
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
                       <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</p>
+                      {item.item_type === 'DEVICE' && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(item.device_type), item.device_brand, item.device_model].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">{item.unit_name}</td>
                     <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatQty(item.quantity_requested)}</td>
@@ -727,7 +733,7 @@ function RequestFormModal({
       ? editing.items.map((item) => ({
           key: lineSeq++,
           item: {
-            item_type: item.item_type,
+            item_type: item.item_type as SearchItem['item_type'],
             product_id: item.product_id,
             ingredient_id: item.ingredient_id,
             item_code: item.item_code,
