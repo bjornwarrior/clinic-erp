@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ClipboardCheck, ClipboardList, Plus, Search, Send, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -38,6 +39,15 @@ import type {
 } from './types'
 
 const PAGE_SIZE = 20
+
+function quantityValue(map: Record<string, string>, id: string, fallback: number): number {
+  const raw = map[id]
+  if (raw === undefined) {
+    return fallback
+  }
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : 0
+}
 
 const COUNT_TYPE_OPTIONS = [
   { value: 'FULL', label: 'Opname Penuh' },
@@ -499,7 +509,9 @@ function CreateStockCountDialog({
 
 function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const [physical, setPhysical] = useState<Record<string, string>>({})
+  const [goodQty, setGoodQty] = useState<Record<string, string>>({})
+  const [damagedQty, setDamagedQty] = useState<Record<string, string>>({})
+  const [expiredQty, setExpiredQty] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
 
@@ -525,7 +537,9 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
       return inventoryApi.updateStockCountItems(count.id, {
         items: count.items.map((item) => ({
           id: item.id,
-          physical_qty: Number(physical[item.id] ?? item.physical_qty),
+          good_quantity: quantityValue(goodQty, item.id, item.good_quantity),
+          damaged_quantity: quantityValue(damagedQty, item.id, item.damaged_quantity),
+          expired_quantity: quantityValue(expiredQty, item.id, item.expired_quantity),
           input_unit_id: null,
           note: item.note,
         })),
@@ -534,7 +548,9 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
     onSuccess: (next) => {
       setError(null)
       setSuccess('Hitung fisik berhasil disimpan.')
-      setPhysical({})
+      setGoodQty({})
+      setDamagedQty({})
+      setExpiredQty({})
       queryClient.setQueryData(['inventory-stock-count-detail', countId], next)
       void queryClient.invalidateQueries({ queryKey: ['inventory-stock-counts'] })
     },
@@ -547,16 +563,22 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
   const submitMutation = useMutation({
     mutationFn: async () => {
       if (!count) throw new Error('Sesi opname belum termuat')
-      if (Object.keys(physical).length > 0) {
+      const hasPending =
+        Object.keys(goodQty).length > 0 || Object.keys(damagedQty).length > 0 || Object.keys(expiredQty).length > 0
+      if (hasPending) {
         await inventoryApi.updateStockCountItems(count.id, {
           items: count.items.map((item) => ({
             id: item.id,
-            physical_qty: Number(physical[item.id] ?? item.physical_qty),
+            good_quantity: quantityValue(goodQty, item.id, item.good_quantity),
+            damaged_quantity: quantityValue(damagedQty, item.id, item.damaged_quantity),
+            expired_quantity: quantityValue(expiredQty, item.id, item.expired_quantity),
             input_unit_id: null,
             note: item.note,
           })),
         })
-        setPhysical({})
+        setGoodQty({})
+        setDamagedQty({})
+        setExpiredQty({})
       }
       return inventoryApi.submitStockCount(count.id)
     },
@@ -579,9 +601,18 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
   const editable = count ? count.status === 'IN_PROGRESS' || count.status === 'DRAFT' : false
   const totalVariance = count
     ? count.items.reduce((sum, item) => {
-        const qty = Number(physical[item.id] ?? item.physical_qty)
-        const variance = qty - item.system_qty
+        const good = quantityValue(goodQty, item.id, item.good_quantity)
+        const damaged = quantityValue(damagedQty, item.id, item.damaged_quantity)
+        const expired = quantityValue(expiredQty, item.id, item.expired_quantity)
+        const variance = good + damaged + expired - item.system_qty
         return sum + variance * (item.unit_cost ?? 0)
+      }, 0)
+    : 0
+  const totalFindings = count
+    ? count.items.reduce((sum, item) => {
+        const damaged = quantityValue(damagedQty, item.id, item.damaged_quantity)
+        const expired = quantityValue(expiredQty, item.id, item.expired_quantity)
+        return sum + damaged + expired
       }, 0)
     : 0
 
@@ -629,25 +660,58 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
               <span className="text-xs font-semibold text-[var(--text-primary)]">
                 Total selisih: {formatRupiah(totalVariance)}
               </span>
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                Temuan pemusnahan: {formatNumber(totalFindings)}
+              </span>
             </div>
+
+            {count.write_offs && count.write_offs.length > 0 && (
+              <Alert tone="info">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>Opname ini menghasilkan pemusnahan stok:</span>
+                  {count.write_offs.map((wof) => (
+                    <Link
+                      key={wof.id}
+                      to={`/waste/write-offs?search=${encodeURIComponent(wof.write_off_number)}`}
+                      className="font-mono text-xs font-semibold text-[var(--accent-primary)] underline"
+                    >
+                      {wof.write_off_number}
+                    </Link>
+                  ))}
+                </div>
+              </Alert>
+            )}
+
+            {totalFindings > 0 && count.status !== 'IN_PROGRESS' && count.status !== 'DRAFT' && (
+              <Alert tone="warning">
+                Barang rusak dan kedaluwarsa telah dikarantina melalui pemusnahan stok berstatus diajukan. Setujui
+                dokumen pemusnahan untuk menghapus saldo secara permanen.
+              </Alert>
+            )}
 
             <div className="overflow-hidden rounded-xl border border-[var(--border-card)]">
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[900px] text-left text-xs">
+                <table className="w-full min-w-[1100px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/50 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                       <th className="px-3 py-2">Item</th>
                       <th className="px-3 py-2">Batch</th>
                       <th className="px-3 py-2 text-right">Stok Sistem (Frozen)</th>
-                      <th className="px-3 py-2 text-right">Hitung Fisik</th>
+                      <th className="px-3 py-2 text-right">Fisik Baik</th>
+                      <th className="px-3 py-2 text-right">Rusak</th>
+                      <th className="px-3 py-2 text-right">Kedaluwarsa</th>
+                      <th className="px-3 py-2 text-right">Total Fisik</th>
                       <th className="px-3 py-2 text-right">Selisih Kuantitas</th>
                       <th className="px-3 py-2 text-right">Selisih Nilai</th>
                     </tr>
                   </thead>
                   <tbody>
                     {count.items.map((item) => {
-                      const qty = Number(physical[item.id] ?? item.physical_qty)
-                      const variance = qty - item.system_qty
+                      const good = quantityValue(goodQty, item.id, item.good_quantity)
+                      const damaged = quantityValue(damagedQty, item.id, item.damaged_quantity)
+                      const expired = quantityValue(expiredQty, item.id, item.expired_quantity)
+                      const physicalTotal = good + damaged + expired
+                      const variance = physicalTotal - item.system_qty
                       const value = variance * (item.unit_cost ?? 0)
                       return (
                         <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
@@ -667,16 +731,47 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
                                 type="number"
                                 min="0"
                                 step="0.0001"
-                                aria-label={`Hitung fisik ${item.item_name}`}
-                                className="ml-auto max-w-[120px] text-right"
-                                value={physical[item.id] ?? String(item.physical_qty)}
-                                onChange={(event) => setPhysical((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                                aria-label={`Fisik baik ${item.item_name}`}
+                                className="ml-auto max-w-[100px] text-right"
+                                value={goodQty[item.id] ?? String(item.good_quantity)}
+                                onChange={(event) => setGoodQty((prev) => ({ ...prev, [item.id]: event.target.value }))}
                               />
                             ) : (
-                              <span className="font-semibold text-[var(--text-primary)]">
-                                {formatNumber(item.physical_qty)} {item.unit_code}
-                              </span>
+                              <span className="text-[var(--text-primary)]">{formatNumber(item.good_quantity)}</span>
                             )}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            {editable ? (
+                              <TextInput
+                                type="number"
+                                min="0"
+                                step="0.0001"
+                                aria-label={`Barang rusak ${item.item_name}`}
+                                className="ml-auto max-w-[100px] text-right"
+                                value={damagedQty[item.id] ?? String(item.damaged_quantity)}
+                                onChange={(event) => setDamagedQty((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                              />
+                            ) : (
+                              <span className="text-[var(--text-primary)]">{formatNumber(item.damaged_quantity)}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            {editable ? (
+                              <TextInput
+                                type="number"
+                                min="0"
+                                step="0.0001"
+                                aria-label={`Barang kedaluwarsa ${item.item_name}`}
+                                className="ml-auto max-w-[100px] text-right"
+                                value={expiredQty[item.id] ?? String(item.expired_quantity)}
+                                onChange={(event) => setExpiredQty((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                              />
+                            ) : (
+                              <span className="text-[var(--text-primary)]">{formatNumber(item.expired_quantity)}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
+                            {formatNumber(physicalTotal)} {item.unit_code}
                           </td>
                           <td className={`px-3 py-2 text-right font-semibold ${variance === 0 ? 'text-[var(--text-secondary)]' : variance > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                             {variance > 0 ? '+' : ''}
@@ -692,7 +787,8 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
             </div>
 
             <p className="text-[11px] text-[var(--text-secondary)]">
-              Hitung fisik dimasukkan dalam satuan dasar item. Selisih nilai dihitung dari harga satuan lapisan valuasi.
+              Total fisik otomatis dihitung dari fisik baik + rusak + kedaluwarsa. Barang rusak dan kedaluwarsa akan
+              otomatis membentuk dokumen pemusnahan stok berstatus diajukan saat opname difinalisasi.
             </p>
 
             <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-card)] pt-4">
@@ -712,7 +808,10 @@ function StockCountWorksheetDialog({ countId, onClose }: { countId: string; onCl
                       disabled={submitMutation.isPending}
                       onClick={() => {
                         const nextError = count.items.some(
-                          (item) => Number.isNaN(Number(physical[item.id] ?? item.physical_qty)),
+                          (item) =>
+                            Number.isNaN(quantityValue(goodQty, item.id, item.good_quantity)) ||
+                            Number.isNaN(quantityValue(damagedQty, item.id, item.damaged_quantity)) ||
+                            Number.isNaN(quantityValue(expiredQty, item.id, item.expired_quantity)),
                         )
                           ? 'Ada nilai hitung fisik yang tidak valid.'
                           : null

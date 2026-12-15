@@ -523,6 +523,9 @@ export interface StockCountItem {
   batch_id: string | null
   batch_number: string | null
   system_qty: number
+  good_quantity: number
+  damaged_quantity: number
+  expired_quantity: number
   physical_qty: number
   variance_qty: number
   unit_cost: number | null
@@ -554,6 +557,14 @@ export interface StockCountRow {
   surplus_qty: number
   deficit_qty: number
   net_variance_qty: number
+  write_offs?: StockCountWriteOff[]
+}
+
+export interface StockCountWriteOff {
+  id: string
+  write_off_number: string
+  write_off_reason: string
+  status: string
 }
 
 export interface StockCountFilter {
@@ -586,7 +597,14 @@ export interface StockCountCreatePayload {
 }
 
 export interface StockCountUpdatePayload {
-  items: Array<{ id: string; physical_qty: number; input_unit_id: number | null; note: string | null }>
+  items: Array<{
+    id: string
+    good_quantity: number
+    damaged_quantity: number
+    expired_quantity: number
+    input_unit_id: number | null
+    note: string | null
+  }>
 }
 
 export interface AdjustmentItem {

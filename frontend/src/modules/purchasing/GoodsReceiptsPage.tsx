@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Ban, ChevronDown, ChevronUp, ClipboardCheck, PackageCheck, Plus, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
@@ -22,6 +22,8 @@ import {
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { purchasingApi } from './api'
+import { wasteApi } from '../waste/api'
+import type { WasteCategory } from '../waste/types'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
 import { ConfirmActionModal, type ConfirmActionTone } from './components/ConfirmActionModal'
 import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
@@ -474,12 +476,20 @@ function GoodsReceiptsContent() {
 }
 
 function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const { success: pushSuccess } = usePurchasingToast()
+  const [destroyOpen, setDestroyOpen] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const detailQuery = useQuery({ queryKey: ['purchasing-receipt', row.id], queryFn: () => purchasingApi.getReceipt(row.id) })
   const receipt = detailQuery.data ?? row
   const items = receipt.items ?? []
   const totalReceived = items.reduce((sum, item) => sum + toNumber(item.quantity_received), 0)
   const totalAccepted = items.reduce((sum, item) => sum + toNumber(item.quantity_accepted), 0)
   const totalRejected = items.reduce((sum, item) => sum + toNumber(item.quantity_rejected), 0)
+  const remainingRejected = items.reduce((sum, item) => sum + toNumber(item.rejected_remaining_quantity), 0)
+  const canDestroy =
+    (receipt.status === 'RECEIVED' || receipt.status === 'INSPECTED' || receipt.status === 'RETURNED_PARTIAL') &&
+    remainingRejected > 0
 
   return (
     <Modal
@@ -491,6 +501,11 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
       footer={
         <>
           <LineageLinkButton documentType="GOODS_RECEIPT" documentId={receipt.id} />
+          {canDestroy && (
+            <Button variant="danger" onClick={() => setDestroyOpen(true)}>
+              Musnahkan di Tempat
+            </Button>
+          )}
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>
@@ -498,6 +513,17 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
       }
     >
       <div className="space-y-4">
+        {notice && (
+          <Alert tone="success" onClose={() => setNotice(null)}>
+            {notice}
+          </Alert>
+        )}
+        {canDestroy && (
+          <Alert tone="warning">
+            Penerimaan ini masih memiliki {formatQty(remainingRejected)} unit barang ditolak yang belum diselesaikan.
+            Musnahkan di tempat jika barang tidak dikembalikan ke pemasok.
+          </Alert>
+        )}
         <MetaList>
           <MetaItem label="Pemasok" value={receipt.vendor_name} />
           <MetaItem label="Cabang Penerima" value={receipt.outlet_name} />
@@ -589,6 +615,243 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
             </table>
           </div>
         )}
+
+        {(receipt.write_offs ?? []).length > 0 && (
+          <div className="space-y-2 rounded-xl border border-[var(--border-card)] p-3">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Pemusnahan di Tempat Terkait
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {(receipt.write_offs ?? []).map((wof) => (
+                <Link
+                  key={wof.id}
+                  to={`/waste/write-offs?search=${encodeURIComponent(wof.write_off_number)}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-muted)]/60 px-2.5 py-1 font-mono text-[10px] font-semibold text-[var(--accent-primary)]"
+                >
+                  {wof.write_off_number}
+                  <span className="font-sans font-normal text-[var(--text-secondary)]">
+                    · {wof.status_label}
+                    {wof.settlement_scheme_label ? ` · ${wof.settlement_scheme_label}` : ''}
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {destroyOpen && (
+        <DestroyOnSiteModal
+          receipt={receipt}
+          onClose={() => setDestroyOpen(false)}
+          onSaved={(number) => {
+            setDestroyOpen(false)
+            setNotice(`Pemusnahan ${number} berhasil dibuat dan menunggu persetujuan.`)
+            void queryClient.invalidateQueries({ queryKey: ['purchasing-receipt', receipt.id] })
+            void queryClient.invalidateQueries({ queryKey: ['purchasing-receipts'] })
+            pushSuccess(`Dokumen ${number} menunggu persetujuan.`)
+          }}
+        />
+      )}
+    </Modal>
+  )
+}
+
+const SETTLEMENT_SCHEME_OPTIONS = [
+  { value: 'FINANCIAL_CREDIT', label: 'Kredit Finansial dari Pemasok' },
+  { value: 'REPLACEMENT', label: 'Penggantian Barang oleh Pemasok' },
+  { value: 'INTERNAL_LOSS', label: 'Kerugian Internal Klinik' },
+]
+
+interface DestroyRowState {
+  quantity: string
+  categoryId: string
+  weight: string
+}
+
+function DestroyOnSiteModal({
+  receipt,
+  onClose,
+  onSaved,
+}: {
+  receipt: GoodsReceiptRow
+  onClose: () => void
+  onSaved: (writeOffNumber: string) => void
+}) {
+  const candidates = (receipt.items ?? []).filter((item) => toNumber(item.rejected_remaining_quantity) > 0)
+  const [scheme, setScheme] = useState('FINANCIAL_CREDIT')
+  const [photo, setPhoto] = useState('')
+  const [notes, setNotes] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [rows, setRows] = useState<Record<string, DestroyRowState>>(() => {
+    const initial: Record<string, DestroyRowState> = {}
+    for (const item of candidates) {
+      initial[item.id] = {
+        quantity: String(toNumber(item.rejected_remaining_quantity)),
+        categoryId: '',
+        weight: '0',
+      }
+    }
+    return initial
+  })
+
+  const categoriesQuery = useQuery({ queryKey: ['waste-options'], queryFn: () => wasteApi.options() })
+  const categories: WasteCategory[] = (categoriesQuery.data?.categories ?? []).filter((category) => category.is_active)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      const items = candidates
+        .map((item) => {
+          const row = rows[item.id]
+          return {
+            goods_receipt_item_id: item.id,
+            quantity_to_destroy: Number(row?.quantity ?? 0),
+            waste_category_id: row?.categoryId ?? '',
+            estimated_weight_kilogram: Number(row?.weight ?? 0),
+          }
+        })
+        .filter((item) => item.quantity_to_destroy > 0)
+      return purchasingApi.destroyOnSite(receipt.id, {
+        settlement_scheme: scheme,
+        evidence_photo_url: photo.trim(),
+        notes: notes.trim(),
+        items,
+      })
+    },
+    onSuccess: (result) => onSaved(result.write_off_number),
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal membuat pemusnahan di tempat')),
+  })
+
+  const submitDisabled =
+    mutation.isPending ||
+    photo.trim() === '' ||
+    candidates.length === 0 ||
+    candidates.some((item) => {
+      const row = rows[item.id]
+      if (!row || Number(row.quantity || 0) <= 0) return false
+      return row.categoryId.trim() === ''
+    })
+
+  return (
+    <Modal
+      title="Musnahkan di Tempat"
+      description={`Barang ditolak QC pada ${receipt.goods_receipt_number}`}
+      onClose={onClose}
+      width="max-w-4xl"
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={mutation.isPending}>
+            Batal
+          </Button>
+          <Button variant="danger" disabled={submitDisabled} onClick={() => mutation.mutate()}>
+            Buat Pemusnahan
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {error && (
+          <Alert tone="error" onClose={() => setError(null)}>
+            {error}
+          </Alert>
+        )}
+        <Alert tone="warning">
+          Barang ditolak QC tidak pernah masuk stok. Pemusnahan di tempat akan membuat dokumen pemusnahan non-stok dan
+          menyelesaikan sisa kuantitas ditolak agar tidak dapat diretur dua kali.
+        </Alert>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Skema Penyelesaian Pemasok" required>
+            <SelectInput value={scheme} onChange={(event) => setScheme(event.target.value)}>
+              {SETTLEMENT_SCHEME_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+          <Field label="URL Foto Bukti Pemusnahan" required>
+            <TextInput value={photo} onChange={(event) => setPhoto(event.target.value)} placeholder="Tempel tautan foto barang dimusnahkan" />
+          </Field>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
+          <table className="w-full min-w-[720px] text-left text-xs">
+            <thead className="bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <tr>
+                <th className="px-3 py-2">Item</th>
+                <th className="px-3 py-2 text-right">Sisa Ditolak</th>
+                <th className="px-3 py-2 text-right">Kuantitas Dimusnahkan</th>
+                <th className="px-3 py-2">Kategori Limbah</th>
+                <th className="px-3 py-2 text-right">Perkiraan Berat (Kg)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {candidates.map((item) => {
+                const row = rows[item.id]
+                return (
+                  <tr key={item.id} className="border-t border-[var(--border-card)]">
+                    <td className="px-3 py-2">
+                      <p className="font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                      <p className="font-mono text-[10px] text-[var(--text-secondary)]">
+                        {item.item_code} · {item.unit_name}
+                      </p>
+                    </td>
+                    <td className="px-3 py-2 text-right">{formatQty(item.rejected_remaining_quantity)}</td>
+                    <td className="px-3 py-2">
+                      <TextInput
+                        type="number"
+                        min={0}
+                        max={toNumber(item.rejected_remaining_quantity)}
+                        step="0.0001"
+                        value={row?.quantity ?? ''}
+                        onChange={(event) =>
+                          setRows((current) => ({
+                            ...current,
+                            [item.id]: { ...current[item.id], quantity: event.target.value },
+                          }))
+                        }
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <SelectInput
+                        value={row?.categoryId ?? ''}
+                        onChange={(event) =>
+                          setRows((current) => ({
+                            ...current,
+                            [item.id]: { ...current[item.id], categoryId: event.target.value },
+                          }))
+                        }
+                      >
+                        <option value="">Pilih kategori</option>
+                        {categories.map((category) => (
+                          <option key={category.id} value={category.id}>
+                            {category.category_name}
+                          </option>
+                        ))}
+                      </SelectInput>
+                    </td>
+                    <td className="px-3 py-2">
+                      <TextInput
+                        type="number"
+                        min={0}
+                        step="0.0001"
+                        value={row?.weight ?? '0'}
+                        onChange={(event) =>
+                          setRows((current) => ({
+                            ...current,
+                            [item.id]: { ...current[item.id], weight: event.target.value },
+                          }))
+                        }
+                      />
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+        <Field label="Catatan">
+          <TextArea rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Kondisi barang, saksi, atau nomor berita acara..." />
+        </Field>
       </div>
     </Modal>
   )

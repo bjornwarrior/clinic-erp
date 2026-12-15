@@ -68,7 +68,7 @@ export interface StockWriteOffItem {
   unit_id: number
   unit_code: string
   unit_name: string
-  batch_id: string
+  batch_id: string | null
   batch_number: string
   expiry_date: string | null
   waste_category_id: string
@@ -93,6 +93,13 @@ export interface StockWriteOffRow {
   reason_label: string
   reason_notes: string
   evidence_photo_url: string | null
+  deducts_inventory: boolean
+  source_type: string
+  source_type_label: string
+  source_document_id: string | null
+  source_document_number: string | null
+  settlement_scheme: string | null
+  settlement_scheme_label: string
   status: string
   status_label: string
   total_cost_of_goods_sold_loss: DecimalValue
@@ -123,7 +130,7 @@ export interface StockWriteOffItemInput {
   product_id: number | null
   ingredient_id: number | null
   unit_id: number
-  batch_id: string
+  batch_id: string | null
   waste_category_id: string
   quantity_written_off: number
   estimated_weight_kilogram: number
