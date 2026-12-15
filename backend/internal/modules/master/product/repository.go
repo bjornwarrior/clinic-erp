@@ -20,11 +20,12 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t.sku, t."barcode", t."name", t."description", t."product_type", t."category_id", t."brand_id", t."unit_id", t."is_tracked_serial", t."is_tracked_batch", t."is_recipe", t."is_sellable", t."recipe_version", t."requires_prescription", t."is_preorder", t."preorder_lead_time_days", t."min_stock_alert", t."is_active", t."created_at", t."updated_at", fk_category_id."code" AS "category_code", fk_category_id."name" AS "category_name", fk_brand_id."code" AS "brand_code", fk_brand_id."name" AS "brand_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name"`
+	selectColumnsSQL = `t."id", t.sku, t."barcode", t."name", t."description", t."product_type", t."category_id", t."brand_id", t."unit_id", t."is_tracked_serial", t."is_tracked_batch", t."is_recipe", t."is_sellable", t."recipe_version", t."requires_prescription", t."is_preorder", t."preorder_lead_time_days", t."min_stock_alert", t."is_active", t."created_at", t."updated_at", fk_category_id."code" AS "category_code", fk_category_id."name" AS "category_name", fk_brand_id."code" AS "brand_code", fk_brand_id."name" AS "brand_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name", t."default_waste_type_id", fk_waste_type."code" AS "default_waste_type_code", fk_waste_type."name" AS "default_waste_type_name"`
 	fromClauseSQL    = `"master"."products" t
 LEFT JOIN "master"."catalog_categories" fk_category_id ON t."category_id" = fk_category_id.id
 LEFT JOIN "master"."brands" fk_brand_id ON t."brand_id" = fk_brand_id.id
-LEFT JOIN "master"."units" fk_unit_id ON t."unit_id" = fk_unit_id.id`
+LEFT JOIN "master"."units" fk_unit_id ON t."unit_id" = fk_unit_id.id
+LEFT JOIN "master"."waste_types" fk_waste_type ON t."default_waste_type_id" = fk_waste_type.id`
 )
 
 type Repository struct {
@@ -37,8 +38,8 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateProductRequest) (*Product, error) {
 	query := `
-		INSERT INTO master.products ("sku", "barcode", "name", "description", "product_type", "category_id", "brand_id", "unit_id", "is_tracked_serial", "is_tracked_batch", "is_recipe", "is_sellable", "requires_prescription", "is_preorder", "preorder_lead_time_days", "min_stock_alert", "is_active")
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, true), $13, $14, $15, $16, $17)
+		INSERT INTO master.products ("sku", "barcode", "name", "description", "product_type", "category_id", "brand_id", "unit_id", "is_tracked_serial", "is_tracked_batch", "is_recipe", "is_sellable", "requires_prescription", "is_preorder", "preorder_lead_time_days", "min_stock_alert", "default_waste_type_id", "is_active")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, true), $13, $14, $15, $16, $17, $18)
 		RETURNING id`
 
 	var id int
@@ -59,6 +60,7 @@ func (r *Repository) Create(ctx context.Context, req CreateProductRequest) (*Pro
 		req.IsPreorder,
 		req.PreorderLeadTimeDays,
 		req.MinStockAlert,
+		req.DefaultWasteTypeID,
 		req.IsActive,
 	).Scan(&id)
 	if err != nil {
@@ -102,6 +104,9 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*Product, error) {
 		&item.BrandName,
 		&item.UnitCode,
 		&item.UnitName,
+		&item.DefaultWasteTypeID,
+		&item.DefaultWasteTypeCode,
+		&item.DefaultWasteTypeName,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -131,6 +136,8 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 			`fk_brand_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_unit_id."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_unit_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`fk_waste_type."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`fk_waste_type."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 		}
 		conditions = append(conditions, "("+strings.Join(searchParts, " OR ")+")")
 		args = append(args, escaped)
@@ -149,6 +156,11 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 	if filter.UnitID != nil {
 		conditions = append(conditions, `t.unit_id = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.UnitID)
+		argIdx++
+	}
+	if filter.DefaultWasteTypeID != nil {
+		conditions = append(conditions, `t.default_waste_type_id = $`+strconv.Itoa(argIdx))
+		args = append(args, *filter.DefaultWasteTypeID)
 		argIdx++
 	}
 	if filter.IsTrackedSerial != nil {
@@ -228,6 +240,9 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 		"brand_name":              `fk_brand_id."name"`,
 		"unit_code":               `fk_unit_id."code"`,
 		"unit_name":               `fk_unit_id."name"`,
+		"default_waste_type_id":   `t."default_waste_type_id"`,
+		"default_waste_type_code": `fk_waste_type."code"`,
+		"default_waste_type_name": `fk_waste_type."name"`,
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
 
@@ -275,6 +290,9 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 			&item.BrandName,
 			&item.UnitCode,
 			&item.UnitName,
+			&item.DefaultWasteTypeID,
+			&item.DefaultWasteTypeCode,
+			&item.DefaultWasteTypeName,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -287,8 +305,8 @@ func (r *Repository) List(ctx context.Context, filter ListProductFilter) ([]Prod
 func (r *Repository) Update(ctx context.Context, id int, req UpdateProductRequest) (*Product, error) {
 	query := `
 		UPDATE master.products
-		SET "sku" = $1, "barcode" = $2, "name" = $3, "description" = $4, "product_type" = $5, "category_id" = $6, "brand_id" = $7, "unit_id" = $8, "is_tracked_serial" = $9, "is_tracked_batch" = $10, "is_recipe" = $11, "is_sellable" = COALESCE($12, "is_sellable"), "requires_prescription" = $13, "is_preorder" = $14, "preorder_lead_time_days" = $15, "min_stock_alert" = $16, "is_active" = $17, updated_at = NOW()
-		WHERE id = $18`
+		SET "sku" = $1, "barcode" = $2, "name" = $3, "description" = $4, "product_type" = $5, "category_id" = $6, "brand_id" = $7, "unit_id" = $8, "is_tracked_serial" = $9, "is_tracked_batch" = $10, "is_recipe" = $11, "is_sellable" = COALESCE($12, "is_sellable"), "requires_prescription" = $13, "is_preorder" = $14, "preorder_lead_time_days" = $15, "min_stock_alert" = $16, "default_waste_type_id" = $17, "is_active" = $18, updated_at = NOW()
+		WHERE id = $19`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.SKU,
@@ -307,6 +325,7 @@ func (r *Repository) Update(ctx context.Context, id int, req UpdateProductReques
 		req.IsPreorder,
 		req.PreorderLeadTimeDays,
 		req.MinStockAlert,
+		req.DefaultWasteTypeID,
 		req.IsActive,
 		id,
 	)

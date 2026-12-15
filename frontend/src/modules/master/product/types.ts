@@ -27,6 +27,9 @@ export interface Product {
   brand_name?: string | null
   unit_code?: string | null
   unit_name?: string | null
+  default_waste_type_id: number | null
+  default_waste_type_code?: string | null
+  default_waste_type_name?: string | null
 }
 
 export interface CreateProductPayload {
@@ -46,6 +49,7 @@ export interface CreateProductPayload {
   is_preorder: boolean
   preorder_lead_time_days: number | null
   min_stock_alert: number
+  default_waste_type_id: number | null
   is_active: boolean
 }
 
@@ -121,4 +125,5 @@ export interface ListProductFilter {
   requires_prescription?: boolean | ''
   is_preorder?: boolean | ''
   is_active?: boolean | ''
+  default_waste_type_id?: number | ''
 }

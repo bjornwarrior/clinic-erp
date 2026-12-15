@@ -6,10 +6,11 @@ export interface WasteOption {
   name: string
 }
 
-export interface WasteCategory {
-  id: string
-  category_code: string
-  category_name: string
+export interface WasteType {
+  id: number
+  code: string
+  name: string
+  waste_class: string
   hazard_classification: string
   hazard_label: string
   max_storage_days: number
@@ -28,7 +29,7 @@ export interface TransporterOption {
 }
 
 export interface WasteOptions {
-  categories: WasteCategory[]
+  waste_types: WasteType[]
   companies: WasteOption[]
   outlets: WasteOption[]
   transporters: TransporterOption[]
@@ -71,9 +72,9 @@ export interface StockWriteOffItem {
   batch_id: string | null
   batch_number: string
   expiry_date: string | null
-  waste_category_id: string
-  waste_category_code: string
-  waste_category_name: string
+  waste_type_id: number
+  waste_type_code: string
+  waste_type_name: string
   quantity_written_off: DecimalValue
   unit_cost_of_goods_sold: DecimalValue
   total_cost_of_goods_sold_loss: DecimalValue
@@ -131,7 +132,7 @@ export interface StockWriteOffItemInput {
   ingredient_id: number | null
   unit_id: number
   batch_id: string | null
-  waste_category_id: string
+  waste_type_id: number | null
   quantity_written_off: number
   estimated_weight_kilogram: number
   notes: string | null
@@ -165,7 +166,7 @@ export interface BatchOption {
 export interface ClinicalWasteLogFilter {
   search?: string
   outlet_id?: number | ''
-  waste_category_id?: string
+  waste_type_id?: number | ''
   status?: string
   source_type?: string
   date_from?: string
@@ -183,9 +184,9 @@ export interface ClinicalWasteLogRow {
   company_name: string
   outlet_id: number
   outlet_name: string
-  waste_category_id: string
-  waste_category_code: string
-  waste_category_name: string
+  waste_type_id: number
+  waste_type_code: string
+  waste_type_name: string
   hazard_label: string
   source_type: string
   source_type_label: string
@@ -218,7 +219,7 @@ export interface ClinicalWasteLogSummary {
 
 export interface ClinicalWasteLogInput {
   outlet_id: number
-  waste_category_id: string
+  waste_type_id: number
   source_type?: string
   source_document_id?: string | null
   source_document_number?: string | null
@@ -247,8 +248,8 @@ export interface WasteManifestItem {
   id: string
   clinical_waste_log_id: string
   waste_log_number: string
-  waste_category_code: string
-  waste_category_name: string
+  waste_type_code: string
+  waste_type_name: string
   weight_kilogram: DecimalValue
   container_count: number
 }

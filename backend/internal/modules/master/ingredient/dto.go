@@ -29,6 +29,9 @@ type Ingredient struct {
 	BrandName              *string   `json:"brand_name,omitempty"`
 	UnitCode               *string   `json:"unit_code,omitempty"`
 	UnitName               *string   `json:"unit_name,omitempty"`
+	DefaultWasteTypeID     *int      `json:"default_waste_type_id"`
+	DefaultWasteTypeCode   *string   `json:"default_waste_type_code,omitempty"`
+	DefaultWasteTypeName   *string   `json:"default_waste_type_name,omitempty"`
 }
 
 type CreateIngredientRequest struct {
@@ -45,6 +48,7 @@ type CreateIngredientRequest struct {
 	RequiresColdChain      bool    `json:"requires_cold_chain" validate:"omitempty"`
 	RequiresDoctorApproval bool    `json:"requires_doctor_approval" validate:"omitempty"`
 	MinStockAlert          float64 `json:"min_stock_alert" validate:"omitempty"`
+	DefaultWasteTypeID     *int    `json:"default_waste_type_id" validate:"omitempty,gt=0"`
 	IsActive               bool    `json:"is_active" validate:"omitempty"`
 }
 
@@ -62,6 +66,7 @@ type UpdateIngredientRequest struct {
 	RequiresColdChain      bool    `json:"requires_cold_chain" validate:"omitempty"`
 	RequiresDoctorApproval bool    `json:"requires_doctor_approval" validate:"omitempty"`
 	MinStockAlert          float64 `json:"min_stock_alert" validate:"omitempty"`
+	DefaultWasteTypeID     *int    `json:"default_waste_type_id" validate:"omitempty,gt=0"`
 	IsActive               bool    `json:"is_active" validate:"omitempty"`
 }
 
@@ -74,6 +79,7 @@ type ListIngredientFilter struct {
 	CategoryID             *int   `query:"category_id"`
 	BrandID                *int   `query:"brand_id"`
 	UnitID                 *int   `query:"unit_id"`
+	DefaultWasteTypeID     *int   `query:"default_waste_type_id"`
 	IsTrackedBatch         *bool  `query:"is_tracked_batch"`
 	IsTrackedExpiry        *bool  `query:"is_tracked_expiry"`
 	RequiresColdChain      *bool  `query:"requires_cold_chain"`

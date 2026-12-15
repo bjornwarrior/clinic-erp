@@ -84,13 +84,12 @@ func TestStockOpnameDamageAndExpiryCreateWriteOff(t *testing.T) {
 		VALUES ('INGREDIENT', $1, $2, $3::uuid, 20, 5000, 'FIFO')`, ingredientID, outletID, batchID); err != nil {
 		t.Fatalf("lapisan valuasi uji: %v", err)
 	}
-	var categoryID string
-	if err := pool.QueryRow(ctx, `INSERT INTO waste.waste_categories
-		(category_code, category_name, hazard_classification, max_storage_days, default_unit_code, is_active)
-		VALUES ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'PHARMACEUTICAL', 90, 'KG', true)
-		ON CONFLICT (category_code) DO UPDATE SET category_name = EXCLUDED.category_name
-		RETURNING id::text`).Scan(&categoryID); err != nil {
-		t.Fatalf("siapkan kategori limbah: %v", err)
+	if err := pool.QueryRow(ctx, `INSERT INTO master.waste_types
+		(code, name, waste_class, hazard_classification, max_storage_days, default_unit_code, is_active)
+		VALUES ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'B3', 'PHARMACEUTICAL', 90, 'KG', true)
+		ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id`).Scan(new(int)); err != nil {
+		t.Fatalf("siapkan jenis limbah: %v", err)
 	}
 
 	var countID string
@@ -111,7 +110,7 @@ func TestStockOpnameDamageAndExpiryCreateWriteOff(t *testing.T) {
 		for _, wofID := range wofIDs {
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_manifest_items WHERE stock_write_off_id = $1::uuid`, wofID)
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.clinical_waste_logs WHERE source_document_id = $1::uuid`, wofID)
-			_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_audit_logs WHERE entity_id = $1::uuid`, wofID)
+			_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_audit_logs WHERE entity_id = $1::text`, wofID)
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id = $1::uuid`, wofID)
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.stock_write_offs WHERE id = $1::uuid`, wofID)
 		}

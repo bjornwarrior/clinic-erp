@@ -134,7 +134,7 @@ function purgeE2EData(): void {
        SELECT id FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM _e2e_wofs)
      );
     DELETE FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM _e2e_wofs);
-    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id FROM _e2e_wofs);
+    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id::text FROM _e2e_wofs);
     DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id IN (SELECT id FROM _e2e_wofs);
     DELETE FROM waste.stock_write_offs WHERE id IN (SELECT id FROM _e2e_wofs);
 

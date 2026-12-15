@@ -86,8 +86,8 @@ func (s *Service) DestroyOnSite(ctx context.Context, receiptID string, input dom
 			return nil, fmt.Errorf("%w: kuantitas musnah %s melebihi sisa barang ditolak (%s)",
 				ErrInvalidInput, line.ItemName, remaining.String())
 		}
-		if strings.TrimSpace(raw.WasteCategoryID) == "" {
-			return nil, fmt.Errorf("%w: kategori limbah %s wajib dipilih", ErrInvalidInput, line.ItemName)
+		if raw.WasteTypeID <= 0 {
+			return nil, fmt.Errorf("%w: jenis limbah %s wajib dipilih", ErrInvalidInput, line.ItemName)
 		}
 		if raw.EstimatedWeightKilogram.LessThan(decimal.Zero) {
 			return nil, fmt.Errorf("%w: perkiraan berat %s tidak boleh negatif", ErrInvalidInput, line.ItemName)
@@ -103,6 +103,7 @@ func (s *Service) DestroyOnSite(ctx context.Context, receiptID string, input dom
 			unitPrice = decimal.Zero
 		}
 		unitPrice = round4(unitPrice.Mul(rate))
+		wtID := raw.WasteTypeID
 		writeOffItems = append(writeOffItems, wastedomain.DestroyOnSiteItemInput{
 			GoodsReceiptItemID: line.ID,
 			ItemType:           line.ItemType,
@@ -110,7 +111,7 @@ func (s *Service) DestroyOnSite(ctx context.Context, receiptID string, input dom
 			IngredientID:       line.IngredientID,
 			UnitID:             line.UnitID,
 			Quantity:           round4(raw.QuantityToDestroy),
-			WasteCategoryID:    strings.TrimSpace(raw.WasteCategoryID),
+			WasteTypeID:        &wtID,
 			EstimatedWeight:    round4(raw.EstimatedWeightKilogram),
 			UnitPrice:          unitPrice,
 		})
@@ -132,12 +133,12 @@ func (s *Service) DestroyOnSite(ctx context.Context, receiptID string, input dom
 	}
 
 	newValues := auditIdentity(map[string]any{
-		"status":                 receipt.Status,
-		"write_off_number":       result.Number,
-		"settlement_scheme":      input.SettlementScheme,
-		"resolved_quantity":      resolvedTotal,
-		"item_count":             len(writeOffItems),
-		"evidence_photo_url":     input.EvidencePhotoURL,
+		"status":             receipt.Status,
+		"write_off_number":   result.Number,
+		"settlement_scheme":  input.SettlementScheme,
+		"resolved_quantity":  resolvedTotal,
+		"item_count":         len(writeOffItems),
+		"evidence_photo_url": input.EvidencePhotoURL,
 	}, receipt.GoodsReceiptNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "GOODS_RECEIPT", receipt.ID, "DESTROYED_ON_SITE", actorID,
 		&receipt.DestinationOutletID, strPtr(strings.TrimSpace(input.Notes)), nil, newValues); err != nil {

@@ -6,7 +6,7 @@ import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { ingredientApi } from '../master/ingredient/api'
 import type { CreateIngredientPayload, Ingredient } from '../master/ingredient/types'
-import { formatOptionLabel, useBrands, useCatalogCategories, useUnits } from './hooks'
+import { formatOptionLabel, useBrands, useCatalogCategories, useUnits, useWasteTypes } from './hooks'
 import { ItemUnitConversionTab } from './ItemUnitConversionTab'
 import { Alert, Badge, Button, Field, SectionCard, SelectInput, TabBar, TextArea, TextInput, Toggle } from './ui'
 
@@ -19,6 +19,7 @@ interface IngredientFormState {
   categoryId: number | ''
   brandId: number | ''
   unitId: number | ''
+  defaultWasteTypeId: number | ''
   isTrackedBatch: boolean
   isTrackedExpiry: boolean
   requiresColdChain: boolean
@@ -37,6 +38,7 @@ function emptyIngredientForm(): IngredientFormState {
     categoryId: '',
     brandId: '',
     unitId: '',
+    defaultWasteTypeId: '',
     isTrackedBatch: false,
     isTrackedExpiry: false,
     requiresColdChain: false,
@@ -56,6 +58,7 @@ function fromIngredient(ingredient: Ingredient): IngredientFormState {
     categoryId: ingredient.category_id ?? '',
     brandId: ingredient.brand_id ?? '',
     unitId: ingredient.unit_id,
+    defaultWasteTypeId: ingredient.default_waste_type_id ?? '',
     isTrackedBatch: ingredient.is_tracked_batch,
     isTrackedExpiry: ingredient.is_tracked_expiry,
     requiresColdChain: ingredient.requires_cold_chain,
@@ -75,6 +78,7 @@ function toIngredientPayload(form: IngredientFormState): CreateIngredientPayload
     category_id: form.categoryId === '' ? null : Number(form.categoryId),
     brand_id: form.brandId === '' ? null : Number(form.brandId),
     unit_id: Number(form.unitId),
+    default_waste_type_id: form.defaultWasteTypeId === '' ? null : Number(form.defaultWasteTypeId),
     is_tracked_batch: form.isTrackedBatch,
     is_tracked_expiry: form.isTrackedExpiry,
     requires_cold_chain: form.requiresColdChain,
@@ -103,6 +107,7 @@ export function IngredientWorkspace() {
   const categories = useCatalogCategories()
   const brands = useBrands()
   const units = useUnits()
+  const wasteTypes = useWasteTypes()
 
   const ingredientQuery = useQuery({
     queryKey: ['catalog-ingredient', ingredientId],
@@ -282,6 +287,21 @@ export function IngredientWorkspace() {
                 >
                   <option value="">Tanpa brand</option>
                   {(brands.data ?? []).map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {formatOptionLabel(option)}
+                    </option>
+                  ))}
+                </SelectInput>
+              </Field>
+              <Field label="Jenis Limbah B3 Default">
+                <SelectInput
+                  value={form.defaultWasteTypeId}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, defaultWasteTypeId: event.target.value === '' ? '' : Number(event.target.value) }))
+                  }
+                >
+                  <option value="">Tidak ada default</option>
+                  {(wasteTypes.data ?? []).map((option) => (
                     <option key={option.id} value={option.id}>
                       {formatOptionLabel(option)}
                     </option>

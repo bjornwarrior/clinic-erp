@@ -12,14 +12,14 @@ import (
 )
 
 var reconciliationSortColumns = map[string]string{
-	"reconciliation_number": "r.reconciliation_number",
-	"reconciliation_date":   "r.reconciliation_date",
-	"outlet_name":           "o.name",
-	"item_name":             "COALESCE(p.name, g.name, '')",
+	"reconciliation_number":      "r.reconciliation_number",
+	"reconciliation_date":        "r.reconciliation_date",
+	"outlet_name":                "o.name",
+	"item_name":                  "COALESCE(p.name, g.name, '')",
 	"expected_consumed_quantity": "r.expected_consumed_quantity",
 	"returned_empty_quantity":    "r.returned_empty_quantity",
-	"variance_quantity":     "r.variance_quantity",
-	"created_at":            "r.created_at",
+	"variance_quantity":          "r.variance_quantity",
+	"created_at":                 "r.created_at",
 }
 
 const reconciliationSelect = `SELECT r.id::text, r.reconciliation_number, r.company_id, c.name, r.outlet_id, o.name,

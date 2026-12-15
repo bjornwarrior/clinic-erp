@@ -258,7 +258,7 @@ export const generatedMasterNav: GeneratedNavItem[] = [
   },
   {
     to: '/master/waste-types',
-    label: "Waste Types",
+    label: "Jenis Limbah B3 & Kemasan TPS",
     permission: 'master:waste_type:read',
     icon: Trash2,
     group: "Master: System & Ops",

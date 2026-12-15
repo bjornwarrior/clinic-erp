@@ -117,11 +117,11 @@ func (s *Service) CreateManifest(ctx context.Context, input domain.WasteManifest
 		}
 		return s.repo.InsertAudit(ctx, tx, "WASTE_MANIFEST", id, "CREATE", actorID, &input.OutletID, nil, nil,
 			map[string]any{
-				"document_number":  number,
-				"status":           labelOr(manifestStatusLabels, "DRAFT", "DRAFT"),
+				"document_number":      number,
+				"status":               labelOr(manifestStatusLabels, "DRAFT", "DRAFT"),
 				"vehicle_plate_number": input.VehiclePlateNumber,
-				"driver_name":      input.DriverName,
-				"item_count":       len(seen),
+				"driver_name":          input.DriverName,
+				"item_count":           len(seen),
 			})
 	})
 	if err != nil {
@@ -151,11 +151,11 @@ func (s *Service) HandoverManifest(ctx context.Context, id string, input domain.
 		return s.repo.InsertAudit(ctx, tx, "WASTE_MANIFEST", id, "HANDOVER", actorID, &row.OutletID, nil,
 			map[string]any{"status": labelOr(manifestStatusLabels, "DRAFT", "DRAFT")},
 			map[string]any{
-				"document_number":        row.ManifestNumber,
+				"document_number":           row.ManifestNumber,
 				"festronik_manifest_number": strVal(input.FestronikManifestNumber),
-				"vehicle_plate_number":   input.VehiclePlateNumber,
-				"driver_name":            input.DriverName,
-				"status":                 labelOr(manifestStatusLabels, "HANDED_OVER", "HANDED_OVER"),
+				"vehicle_plate_number":      input.VehiclePlateNumber,
+				"driver_name":               input.DriverName,
+				"status":                    labelOr(manifestStatusLabels, "HANDED_OVER", "HANDED_OVER"),
 			})
 	})
 }
@@ -175,9 +175,9 @@ func (s *Service) CertifyManifest(ctx context.Context, id string, input domain.W
 		return s.repo.InsertAudit(ctx, tx, "WASTE_MANIFEST", id, "CERTIFY", actorID, &row.OutletID, nil,
 			map[string]any{"status": labelOr(manifestStatusLabels, "HANDED_OVER", "HANDED_OVER")},
 			map[string]any{
-				"document_number":              row.ManifestNumber,
+				"document_number":                row.ManifestNumber,
 				"destruction_certificate_number": input.DestructionCertificateNumber,
-				"status":                       labelOr(manifestStatusLabels, "CERTIFIED_DESTROYED", "CERTIFIED_DESTROYED"),
+				"status":                         labelOr(manifestStatusLabels, "CERTIFIED_DESTROYED", "CERTIFIED_DESTROYED"),
 			})
 	})
 }

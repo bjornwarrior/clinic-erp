@@ -140,8 +140,8 @@ func (s *Service) CreateReconciliation(ctx context.Context, input domain.EmptyCo
 		}
 		return s.repo.InsertAudit(ctx, tx, "EMPTY_CONTAINER_RECONCILIATION", id, "CREATE", actorID, &input.OutletID, nil, nil,
 			map[string]any{
-				"document_number": number,
-				"item_type":       itemType,
+				"document_number":            number,
+				"item_type":                  itemType,
 				"expected_consumed_quantity": expected.String(),
 				"returned_empty_quantity":    input.ReturnedEmptyQuantity.String(),
 				"variance_quantity":          variance.String(),

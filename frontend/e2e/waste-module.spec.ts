@@ -95,8 +95,8 @@ function purgeWasteData(): void {
     CREATE TEMP TABLE _batches AS
       SELECT id FROM inventory.item_batches WHERE batch_number LIKE '${PREFIX}%';
     DELETE FROM waste.waste_audit_logs
-     WHERE entity_id IN (SELECT id FROM _wst UNION SELECT id FROM _log
-                         UNION SELECT id FROM _mnf UNION SELECT id FROM _rek);
+     WHERE entity_id IN (SELECT id::text FROM _wst UNION SELECT id::text FROM _log
+                         UNION SELECT id::text FROM _mnf UNION SELECT id::text FROM _rek);
     DELETE FROM waste.waste_manifest_items WHERE waste_manifest_id IN (SELECT id FROM _mnf);
     DELETE FROM waste.waste_manifests WHERE id IN (SELECT id FROM _mnf);
     DELETE FROM waste.clinical_waste_logs WHERE id IN (SELECT id FROM _log);
@@ -189,7 +189,7 @@ function writeOffPayload(quantity: number, notes: string) {
         ingredient_id: null,
         unit_id: 0,
         batch_id: null,
-        waste_category_id: '', // diisi ulang oleh server dari batch
+        waste_type_id: null, // diisi ulang oleh server dari batch
         quantity_written_off: quantity,
         estimated_weight_kilogram: 1,
         notes: null,
@@ -363,7 +363,7 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
     await detail.getByRole('link', { name: /Lihat Alur Dokumen/ }).click()
     await expect(page).toHaveURL(new RegExp(`/supply-chain/lineage\\?type=STOCK_WRITE_OFF&id=${writeOffId}`))
     await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
-    const chain = page.locator('section').filter({ hasText: 'Rantai Dokumen' }).first()
+    const chain = page.getByRole('region', { name: 'Peta Alur Dokumen Terpadu' })
     await expect(chain.getByText(writeOffNumber, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     await expectHumanFriendly(page)
     expect(errors).toEqual([])
@@ -385,7 +385,7 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
               `/waste/write-offs/batches?outlet_id=${OUTLET_ID}&q=${encodeURIComponent(BATCH_NUMBER)}&limit=5`,
             )
           )[0]?.batch_id,
-          waste_category_id: '',
+          waste_type_id: null,
           quantity_written_off: 1,
           estimated_weight_kilogram: 0.5,
           notes: null,
@@ -446,7 +446,7 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
     const form = page.getByRole('dialog').filter({ hasText: 'Catat Timbulan Limbah TPS' }).last()
     await expect(form).toBeVisible()
     await form.getByLabel('Cabang timbulan limbah').selectOption(String(OUTLET_ID))
-    await form.getByLabel('Kategori limbah timbulan').selectOption({ index: 1 })
+    await form.getByLabel('Jenis limbah timbulan').selectOption({ index: 1 })
     await form.getByLabel('Berat timbulan kilogram').fill('1.5')
     await form.getByLabel('Jumlah kemasan timbulan').fill('2')
     await form.getByLabel('Jenis kemasan timbulan').selectOption('SAFETY_BOX')
@@ -574,7 +574,7 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
     const forward = await api<AnyRecord>(
       page.request,
       'GET',
-      `/supply-chain/lineage?document_type=STOCK_WRITE_OFF&document_id=${writeOffId}&direction=BOTH`,
+      `/supply-chain/lineage?type=STOCK_WRITE_OFF&id=${writeOffId}&direction=BOTH`,
     )
     const nodeTypes = (forward.nodes ?? []).map((node: AnyRecord) => `${node.document_type}:${node.document_number}`)
     expect(nodeTypes).toContain(`STOCK_WRITE_OFF:${writeOffNumber}`)
@@ -582,14 +582,14 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
     const backward = await api<AnyRecord>(
       page.request,
       'GET',
-      `/supply-chain/lineage?document_type=WASTE_MANIFEST&document_id=${manifestId}&direction=BOTH`,
+      `/supply-chain/lineage?type=WASTE_MANIFEST&id=${manifestId}&direction=BOTH`,
     )
     const backwardTypes = (backward.nodes ?? []).map((node: AnyRecord) => `${node.document_type}:${node.document_number}`)
     expect(backwardTypes).toContain(`STOCK_WRITE_OFF:${writeOffNumber}`)
 
     await page.goto(`/supply-chain/lineage?type=WASTE_MANIFEST&id=${manifestId}`)
     await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
-    const chain = page.locator('section').filter({ hasText: 'Rantai Dokumen' }).first()
+    const chain = page.getByRole('region', { name: 'Peta Alur Dokumen Terpadu' })
     await expect(chain.getByText(manifestNumber, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     await expectHumanFriendly(page)
     expect(errors).toEqual([])

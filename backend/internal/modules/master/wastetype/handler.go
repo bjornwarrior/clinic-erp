@@ -33,23 +33,23 @@ func ResourceDefinition() iam.ResourceDef {
 	return iam.ResourceDef{
 		Module:   "master",
 		Resource: "waste_type",
-		Label:    "Waste Types",
+		Label:    "Jenis Limbah B3 & Kemasan TPS",
 		Permissions: []iam.PermissionDef{
-			{Action: "create", Name: "Tambah Waste Types", Description: "Membuat data waste type baru"},
-			{Action: "read", Name: "Lihat Waste Types", Description: "Melihat daftar dan detail waste type"},
-			{Action: "update", Name: "Ubah Waste Types", Description: "Memperbarui data waste type"},
-			{Action: "delete", Name: "Hapus Waste Types", Description: "Menghapus data waste type"},
+			{Action: "create", Name: "Tambah Jenis Limbah B3", Description: "Membuat data jenis limbah B3 baru"},
+			{Action: "read", Name: "Lihat Jenis Limbah B3", Description: "Melihat daftar dan detail jenis limbah B3"},
+			{Action: "update", Name: "Ubah Jenis Limbah B3", Description: "Memperbarui data jenis limbah B3"},
+			{Action: "delete", Name: "Hapus Jenis Limbah B3", Description: "Menghapus data jenis limbah B3"},
 		},
 	}
 }
 
 func (h *Handler) RegisterRoutes(v1 *echo.Group, mw *iam.Middleware) {
 	g := v1.Group("/master/waste-types", mw.Authenticate)
-	g.POST("", h.Create, mw.RequirePermission("master:waste_type:create"))
-	g.GET("", h.List, mw.RequirePermission("master:waste_type:read"))
-	g.GET("/:id", h.GetByID, mw.RequirePermission("master:waste_type:read"))
-	g.PUT("/:id", h.Update, mw.RequirePermission("master:waste_type:update"))
-	g.DELETE("/:id", h.Delete, mw.RequirePermission("master:waste_type:delete"))
+	g.POST("", h.Create, mw.RequireAnyPermission("master:waste_type:create", "waste:category:manage"))
+	g.GET("", h.List, mw.RequireAnyPermission("master:waste_type:read", "waste:category:read"))
+	g.GET("/:id", h.GetByID, mw.RequireAnyPermission("master:waste_type:read", "waste:category:read"))
+	g.PUT("/:id", h.Update, mw.RequireAnyPermission("master:waste_type:update", "waste:category:manage"))
+	g.DELETE("/:id", h.Delete, mw.RequireAnyPermission("master:waste_type:delete", "waste:category:manage"))
 }
 
 func (h *Handler) Create(c echo.Context) error {

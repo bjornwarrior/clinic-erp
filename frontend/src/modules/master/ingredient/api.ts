@@ -20,6 +20,7 @@ function cleanParams(params: ListIngredientFilter): Record<string, string | numb
   if (params.requires_cold_chain === true || params.requires_cold_chain === false) clean.requires_cold_chain = params.requires_cold_chain
   if (params.requires_doctor_approval === true || params.requires_doctor_approval === false) clean.requires_doctor_approval = params.requires_doctor_approval
   if (params.is_active === true || params.is_active === false) clean.is_active = params.is_active
+  if (params.default_waste_type_id !== undefined && params.default_waste_type_id !== '') clean.default_waste_type_id = params.default_waste_type_id
   return clean
 }
 

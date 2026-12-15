@@ -19,11 +19,12 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t."code", t."barcode", t."name", t."description", t."ingredient_type", t."category_id", t."brand_id", t."unit_id", t."is_tracked_batch", t."is_tracked_expiry", t."requires_cold_chain", t."requires_doctor_approval", t."min_stock_alert", t."is_active", t."created_at", t."updated_at", fk_category_id."code" AS "category_code", fk_category_id."name" AS "category_name", fk_brand_id."code" AS "brand_code", fk_brand_id."name" AS "brand_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name"`
+	selectColumnsSQL = `t."id", t."code", t."barcode", t."name", t."description", t."ingredient_type", t."category_id", t."brand_id", t."unit_id", t."is_tracked_batch", t."is_tracked_expiry", t."requires_cold_chain", t."requires_doctor_approval", t."min_stock_alert", t."is_active", t."created_at", t."updated_at", fk_category_id."code" AS "category_code", fk_category_id."name" AS "category_name", fk_brand_id."code" AS "brand_code", fk_brand_id."name" AS "brand_name", fk_unit_id."code" AS "unit_code", fk_unit_id."name" AS "unit_name", t."default_waste_type_id", fk_waste_type."code" AS "default_waste_type_code", fk_waste_type."name" AS "default_waste_type_name"`
 	fromClauseSQL    = `"master"."ingredients" t
 LEFT JOIN "master"."catalog_categories" fk_category_id ON t."category_id" = fk_category_id.id
 LEFT JOIN "master"."brands" fk_brand_id ON t."brand_id" = fk_brand_id.id
-LEFT JOIN "master"."units" fk_unit_id ON t."unit_id" = fk_unit_id.id`
+LEFT JOIN "master"."units" fk_unit_id ON t."unit_id" = fk_unit_id.id
+LEFT JOIN "master"."waste_types" fk_waste_type ON t."default_waste_type_id" = fk_waste_type.id`
 )
 
 type Repository struct {
@@ -36,8 +37,8 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateIngredientRequest) (*Ingredient, error) {
 	query := `
-		INSERT INTO master.ingredients ("code", "barcode", "name", "description", "ingredient_type", "category_id", "brand_id", "unit_id", "is_tracked_batch", "is_tracked_expiry", "requires_cold_chain", "requires_doctor_approval", "min_stock_alert", "is_active")
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO master.ingredients ("code", "barcode", "name", "description", "ingredient_type", "category_id", "brand_id", "unit_id", "is_tracked_batch", "is_tracked_expiry", "requires_cold_chain", "requires_doctor_approval", "min_stock_alert", "default_waste_type_id", "is_active")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		RETURNING id`
 
 	var id int
@@ -55,6 +56,7 @@ func (r *Repository) Create(ctx context.Context, req CreateIngredientRequest) (*
 		req.RequiresColdChain,
 		req.RequiresDoctorApproval,
 		req.MinStockAlert,
+		req.DefaultWasteTypeID,
 		req.IsActive,
 	).Scan(&id)
 	if err != nil {
@@ -94,6 +96,9 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*Ingredient, error) {
 		&item.BrandName,
 		&item.UnitCode,
 		&item.UnitName,
+		&item.DefaultWasteTypeID,
+		&item.DefaultWasteTypeCode,
+		&item.DefaultWasteTypeName,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -123,6 +128,8 @@ func (r *Repository) List(ctx context.Context, filter ListIngredientFilter) ([]I
 			`fk_brand_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_unit_id."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_unit_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`fk_waste_type."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`fk_waste_type."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 		}
 		conditions = append(conditions, "("+strings.Join(searchParts, " OR ")+")")
 		args = append(args, escaped)
@@ -141,6 +148,11 @@ func (r *Repository) List(ctx context.Context, filter ListIngredientFilter) ([]I
 	if filter.UnitID != nil {
 		conditions = append(conditions, `t.unit_id = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.UnitID)
+		argIdx++
+	}
+	if filter.DefaultWasteTypeID != nil {
+		conditions = append(conditions, `t.default_waste_type_id = $`+strconv.Itoa(argIdx))
+		args = append(args, *filter.DefaultWasteTypeID)
 		argIdx++
 	}
 	if filter.IsTrackedBatch != nil {
@@ -201,6 +213,9 @@ func (r *Repository) List(ctx context.Context, filter ListIngredientFilter) ([]I
 		"brand_name":               `fk_brand_id."name"`,
 		"unit_code":                `fk_unit_id."code"`,
 		"unit_name":                `fk_unit_id."name"`,
+		"default_waste_type_id":    `t."default_waste_type_id"`,
+		"default_waste_type_code":  `fk_waste_type."code"`,
+		"default_waste_type_name":  `fk_waste_type."name"`,
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
 
@@ -244,6 +259,9 @@ func (r *Repository) List(ctx context.Context, filter ListIngredientFilter) ([]I
 			&item.BrandName,
 			&item.UnitCode,
 			&item.UnitName,
+			&item.DefaultWasteTypeID,
+			&item.DefaultWasteTypeCode,
+			&item.DefaultWasteTypeName,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -256,8 +274,8 @@ func (r *Repository) List(ctx context.Context, filter ListIngredientFilter) ([]I
 func (r *Repository) Update(ctx context.Context, id int, req UpdateIngredientRequest) (*Ingredient, error) {
 	query := `
 		UPDATE master.ingredients
-		SET "code" = $1, "barcode" = $2, "name" = $3, "description" = $4, "ingredient_type" = $5, "category_id" = $6, "brand_id" = $7, "unit_id" = $8, "is_tracked_batch" = $9, "is_tracked_expiry" = $10, "requires_cold_chain" = $11, "requires_doctor_approval" = $12, "min_stock_alert" = $13, "is_active" = $14, updated_at = NOW()
-		WHERE id = $15`
+		SET "code" = $1, "barcode" = $2, "name" = $3, "description" = $4, "ingredient_type" = $5, "category_id" = $6, "brand_id" = $7, "unit_id" = $8, "is_tracked_batch" = $9, "is_tracked_expiry" = $10, "requires_cold_chain" = $11, "requires_doctor_approval" = $12, "min_stock_alert" = $13, "default_waste_type_id" = $14, "is_active" = $15, updated_at = NOW()
+		WHERE id = $16`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.Code,
@@ -273,6 +291,7 @@ func (r *Repository) Update(ctx context.Context, id int, req UpdateIngredientReq
 		req.RequiresColdChain,
 		req.RequiresDoctorApproval,
 		req.MinStockAlert,
+		req.DefaultWasteTypeID,
 		req.IsActive,
 		id,
 	)

@@ -13,15 +13,15 @@ import (
 )
 
 var manifestSortColumns = map[string]string{
-	"manifest_number":       "m.manifest_number",
+	"manifest_number":           "m.manifest_number",
 	"festronik_manifest_number": "m.festronik_manifest_number",
-	"outlet_name":           "o.name",
-	"transporter_name":      "v.name",
-	"handed_over_at":        "m.handed_over_at",
-	"total_weight_kilogram": "m.total_weight_kilogram",
-	"total_containers":      "m.total_containers",
-	"status":                "m.status",
-	"created_at":            "m.created_at",
+	"outlet_name":               "o.name",
+	"transporter_name":          "v.name",
+	"handed_over_at":            "m.handed_over_at",
+	"total_weight_kilogram":     "m.total_weight_kilogram",
+	"total_containers":          "m.total_containers",
+	"status":                    "m.status",
+	"created_at":                "m.created_at",
 }
 
 const manifestSelect = `SELECT m.id::text, m.manifest_number, m.festronik_manifest_number,
@@ -134,12 +134,12 @@ func (r *Repository) GetManifest(ctx context.Context, exec DBTX, id string) (*do
 		return nil, fmt.Errorf("ambil manifest B3: %w", err)
 	}
 	rows, err := exec.Query(ctx, `SELECT mi.id::text, mi.clinical_waste_log_id::text, l.waste_log_number,
-		wc.category_code, wc.category_name, mi.weight_kilogram::text, mi.container_count
+		wt.code, wt.name, mi.weight_kilogram::text, mi.container_count
 		FROM waste.waste_manifest_items mi
 		JOIN waste.clinical_waste_logs l ON l.id = mi.clinical_waste_log_id
-		JOIN waste.waste_categories wc ON wc.id = l.waste_category_id
+		JOIN master.waste_types wt ON wt.id = l.waste_type_id
 		WHERE mi.waste_manifest_id = $1::uuid
-		ORDER BY wc.category_code, l.waste_log_number`, id)
+		ORDER BY wt.code, l.waste_log_number`, id)
 	if err != nil {
 		return nil, fmt.Errorf("ambil rincian manifest B3: %w", err)
 	}
@@ -149,7 +149,7 @@ func (r *Repository) GetManifest(ctx context.Context, exec DBTX, id string) (*do
 		var it domain.WasteManifestItem
 		var weight string
 		if err := rows.Scan(&it.ID, &it.ClinicalWasteLogID, &it.WasteLogNumber,
-			&it.WasteCategoryCode, &it.WasteCategoryName, &weight, &it.ContainerCount); err != nil {
+			&it.WasteTypeCode, &it.WasteTypeName, &weight, &it.ContainerCount); err != nil {
 			return nil, err
 		}
 		it.WeightKilogram = dec(weight)

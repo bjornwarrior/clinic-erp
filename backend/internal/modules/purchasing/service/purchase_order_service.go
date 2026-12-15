@@ -306,10 +306,10 @@ func (s *Service) CreatePurchaseOrder(ctx context.Context, input domain.Purchase
 		return "", err
 	}
 	newValues := auditIdentity(map[string]any{
-		"status":        "DRAFT",
-		"total_amount":  total,
-		"vendor_id":     input.VendorID,
-		"item_count":    len(input.Items),
+		"status":       "DRAFT",
+		"total_amount": total,
+		"vendor_id":    input.VendorID,
+		"item_count":   len(input.Items),
 	}, number, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_ORDER", id, "CREATED", actorID, &input.DestinationOutletID, nil, nil, newValues); err != nil {
 		return "", err

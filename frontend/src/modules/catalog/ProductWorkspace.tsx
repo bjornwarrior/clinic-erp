@@ -10,7 +10,7 @@ import { AuditTimeline } from './AuditTimeline'
 import { ItemUnitConversionTab } from './ItemUnitConversionTab'
 import { PriceMatrixTab } from './PriceMatrixTab'
 import { ProductRecipeTab } from './ProductRecipeTab'
-import { formatOptionLabel, useBrands, useCatalogCategories, useUnits } from './hooks'
+import { formatOptionLabel, useBrands, useCatalogCategories, useUnits, useWasteTypes } from './hooks'
 import {
   Alert,
   Badge,
@@ -33,6 +33,7 @@ interface ProductFormState {
   categoryId: number | ''
   brandId: number | ''
   unitId: number | ''
+  defaultWasteTypeId: number | ''
   isTrackedSerial: boolean
   isTrackedBatch: boolean
   isRecipe: boolean
@@ -54,6 +55,7 @@ function emptyProductForm(): ProductFormState {
     categoryId: '',
     brandId: '',
     unitId: '',
+    defaultWasteTypeId: '',
     isTrackedSerial: false,
     isTrackedBatch: false,
     isRecipe: false,
@@ -76,6 +78,7 @@ function fromProduct(product: Product): ProductFormState {
     categoryId: product.category_id ?? '',
     brandId: product.brand_id ?? '',
     unitId: product.unit_id,
+    defaultWasteTypeId: product.default_waste_type_id ?? '',
     isTrackedSerial: product.is_tracked_serial,
     isTrackedBatch: product.is_tracked_batch,
     isRecipe: product.is_recipe,
@@ -98,6 +101,7 @@ function toProductPayload(form: ProductFormState): CreateProductPayload {
     category_id: form.categoryId === '' ? null : Number(form.categoryId),
     brand_id: form.brandId === '' ? null : Number(form.brandId),
     unit_id: Number(form.unitId),
+    default_waste_type_id: form.defaultWasteTypeId === '' ? null : Number(form.defaultWasteTypeId),
     is_tracked_serial: form.isTrackedSerial,
     is_tracked_batch: form.isTrackedBatch,
     is_recipe: form.isRecipe,
@@ -137,6 +141,7 @@ export function ProductWorkspace() {
   const categories = useCatalogCategories()
   const brands = useBrands()
   const units = useUnits()
+  const wasteTypes = useWasteTypes()
 
   const productQuery = useQuery({
     queryKey: ['catalog-product', productId],
@@ -346,6 +351,21 @@ export function ProductWorkspace() {
                   >
                     <option value="">Pilih satuan...</option>
                     {(units.data ?? []).map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {formatOptionLabel(option)}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </Field>
+                <Field label="Jenis Limbah B3 Default">
+                  <SelectInput
+                    value={form.defaultWasteTypeId}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, defaultWasteTypeId: event.target.value === '' ? '' : Number(event.target.value) }))
+                    }
+                  >
+                    <option value="">Tidak ada default</option>
+                    {(wasteTypes.data ?? []).map((option) => (
                       <option key={option.id} value={option.id}>
                         {formatOptionLabel(option)}
                       </option>

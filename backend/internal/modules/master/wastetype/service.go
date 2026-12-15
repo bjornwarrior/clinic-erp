@@ -3,6 +3,7 @@ package wastetype
 
 import (
 	"context"
+	"strings"
 )
 
 type WasteTypeService struct {
@@ -13,7 +14,18 @@ func NewService(repo *Repository) *WasteTypeService {
 	return &WasteTypeService{repo: repo}
 }
 
+func normalizeWasteTypeRequest(code, name, wasteClass, hazard, unit, instructions string) (string, string, string, string, string, string) {
+	return strings.ToUpper(strings.TrimSpace(code)),
+		strings.TrimSpace(name),
+		strings.ToUpper(strings.TrimSpace(wasteClass)),
+		strings.ToUpper(strings.TrimSpace(hazard)),
+		strings.ToUpper(strings.TrimSpace(unit)),
+		strings.TrimSpace(instructions)
+}
+
 func (s *WasteTypeService) Create(ctx context.Context, req CreateWasteTypeRequest) (*WasteType, error) {
+	req.Code, req.Name, req.WasteClass, req.HazardClassification, req.DefaultUnitCode, req.HandlingInstructions =
+		normalizeWasteTypeRequest(req.Code, req.Name, req.WasteClass, req.HazardClassification, req.DefaultUnitCode, req.HandlingInstructions)
 	return s.repo.Create(ctx, req)
 }
 
@@ -43,6 +55,8 @@ func (s *WasteTypeService) List(ctx context.Context, filter ListWasteTypeFilter)
 }
 
 func (s *WasteTypeService) Update(ctx context.Context, id int, req UpdateWasteTypeRequest) (*WasteType, error) {
+	req.Code, req.Name, req.WasteClass, req.HazardClassification, req.DefaultUnitCode, req.HandlingInstructions =
+		normalizeWasteTypeRequest(req.Code, req.Name, req.WasteClass, req.HazardClassification, req.DefaultUnitCode, req.HandlingInstructions)
 	return s.repo.Update(ctx, id, req)
 }
 

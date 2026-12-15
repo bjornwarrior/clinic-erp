@@ -19,7 +19,7 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t."code", t."name", t."waste_class", t."is_active", t."created_at", t."updated_at"`
+	selectColumnsSQL = `t."id", t."code", t."name", t."waste_class", t."hazard_classification", t."max_storage_days", t."default_unit_code", COALESCE(t."handling_instructions", ''), t."is_active", t."created_at", t."updated_at"`
 	fromClauseSQL    = `"master"."waste_types" t`
 )
 
@@ -33,8 +33,10 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 func (r *Repository) Create(ctx context.Context, req CreateWasteTypeRequest) (*WasteType, error) {
 	query := `
-		INSERT INTO master.waste_types ("code", "name", "waste_class", "is_active")
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO master.waste_types
+			("code", "name", "waste_class", "hazard_classification", "max_storage_days",
+			 "default_unit_code", "handling_instructions", "is_active")
+		VALUES ($1, $2, CASE WHEN $3 = '' THEN 'B3' ELSE $3 END, $4, $5, $6, NULLIF($7, ''), $8)
 		RETURNING id`
 
 	var id int
@@ -42,6 +44,10 @@ func (r *Repository) Create(ctx context.Context, req CreateWasteTypeRequest) (*W
 		req.Code,
 		req.Name,
 		req.WasteClass,
+		req.HazardClassification,
+		req.MaxStorageDays,
+		req.DefaultUnitCode,
+		req.HandlingInstructions,
 		req.IsActive,
 	).Scan(&id)
 	if err != nil {
@@ -62,6 +68,10 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*WasteType, error) {
 		&item.Code,
 		&item.Name,
 		&item.WasteClass,
+		&item.HazardClassification,
+		&item.MaxStorageDays,
+		&item.DefaultUnitCode,
+		&item.HandlingInstructions,
 		&item.IsActive,
 		&item.CreatedAt,
 		&item.UpdatedAt,
@@ -86,6 +96,8 @@ func (r *Repository) List(ctx context.Context, filter ListWasteTypeFilter) ([]Wa
 			`t."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`t."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`t."waste_class" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`t."hazard_classification" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`t."default_unit_code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 		}
 		conditions = append(conditions, "("+strings.Join(searchParts, " OR ")+")")
 		args = append(args, escaped)
@@ -94,6 +106,11 @@ func (r *Repository) List(ctx context.Context, filter ListWasteTypeFilter) ([]Wa
 	if filter.IsActive != nil {
 		conditions = append(conditions, `t.is_active = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.IsActive)
+		argIdx++
+	}
+	if strings.TrimSpace(filter.HazardClassification) != "" {
+		conditions = append(conditions, `t.hazard_classification = $`+strconv.Itoa(argIdx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(filter.HazardClassification)))
 		argIdx++
 	}
 
@@ -106,13 +123,16 @@ func (r *Repository) List(ctx context.Context, filter ListWasteTypeFilter) ([]Wa
 	}
 
 	allowedSort := map[string]string{
-		"id":          `t."id"`,
-		"code":        `t."code"`,
-		"name":        `t."name"`,
-		"waste_class": `t."waste_class"`,
-		"is_active":   `t."is_active"`,
-		"created_at":  `t."created_at"`,
-		"updated_at":  `t."updated_at"`,
+		"id":                    `t."id"`,
+		"code":                  `t."code"`,
+		"name":                  `t."name"`,
+		"waste_class":           `t."waste_class"`,
+		"hazard_classification": `t."hazard_classification"`,
+		"max_storage_days":      `t."max_storage_days"`,
+		"default_unit_code":     `t."default_unit_code"`,
+		"is_active":             `t."is_active"`,
+		"created_at":            `t."created_at"`,
+		"updated_at":            `t."updated_at"`,
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
 
@@ -137,6 +157,10 @@ func (r *Repository) List(ctx context.Context, filter ListWasteTypeFilter) ([]Wa
 			&item.Code,
 			&item.Name,
 			&item.WasteClass,
+			&item.HazardClassification,
+			&item.MaxStorageDays,
+			&item.DefaultUnitCode,
+			&item.HandlingInstructions,
 			&item.IsActive,
 			&item.CreatedAt,
 			&item.UpdatedAt,
@@ -152,13 +176,21 @@ func (r *Repository) List(ctx context.Context, filter ListWasteTypeFilter) ([]Wa
 func (r *Repository) Update(ctx context.Context, id int, req UpdateWasteTypeRequest) (*WasteType, error) {
 	query := `
 		UPDATE master.waste_types
-		SET "code" = $1, "name" = $2, "waste_class" = $3, "is_active" = $4, updated_at = NOW()
-		WHERE id = $5`
+		SET "code" = $1, "name" = $2,
+		    "waste_class" = CASE WHEN $3 = '' THEN waste_class ELSE $3 END,
+		    "hazard_classification" = $4, "max_storage_days" = $5,
+		    "default_unit_code" = $6, "handling_instructions" = NULLIF($7, ''),
+		    "is_active" = $8, updated_at = NOW()
+		WHERE id = $9`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.Code,
 		req.Name,
 		req.WasteClass,
+		req.HazardClassification,
+		req.MaxStorageDays,
+		req.DefaultUnitCode,
+		req.HandlingInstructions,
 		req.IsActive,
 		id,
 	)

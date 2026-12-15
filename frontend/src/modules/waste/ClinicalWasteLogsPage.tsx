@@ -26,7 +26,6 @@ import { wasteApi } from './api'
 import {
   CLINICAL_STATUS_LABELS,
   clinicalStatusTone,
-  CONTAINER_TYPE_LABELS,
   formatDateTimeID,
   formatKg,
   formatQty,
@@ -69,7 +68,7 @@ export function ClinicalWasteLogsPage() {
   const queryClient = useQueryClient()
 
   const [outletId, setOutletId] = useState<number | ''>(() => activeOutletId ?? '')
-  const [categoryId, setCategoryId] = useState('')
+  const [wasteTypeId, setWasteTypeId] = useState<number | ''>('')
   const [status, setStatus] = useState('')
   const [sourceType, setSourceType] = useState('')
   const [dateFrom, setDateFrom] = useState('')
@@ -99,7 +98,7 @@ export function ClinicalWasteLogsPage() {
 
   const filter = {
     outlet_id: outletId,
-    waste_category_id: categoryId,
+    waste_type_id: wasteTypeId,
     status,
     source_type: sourceType,
     date_from: dateFrom,
@@ -140,7 +139,7 @@ export function ClinicalWasteLogsPage() {
 
   const resetFilter = () => {
     setOutletId(activeOutletId ?? '')
-    setCategoryId('')
+    setWasteTypeId('')
     setStatus('')
     setSourceType('')
     setDateFrom('')
@@ -217,19 +216,19 @@ export function ClinicalWasteLogsPage() {
             </Field>
           </div>
           <div className="lg:col-span-3">
-            <Field label="Kategori Limbah">
+            <Field label="Jenis Limbah B3">
               <SelectInput
-                aria-label="Filter kategori limbah"
-                value={categoryId}
+                aria-label="Filter jenis limbah B3"
+                value={wasteTypeId}
                 onChange={(event) => {
-                  setCategoryId(event.target.value)
+                  setWasteTypeId(event.target.value === '' ? '' : Number(event.target.value))
                   setPage(1)
                 }}
               >
-                <option value="">Semua kategori</option>
-                {(optionsQuery.data?.categories ?? []).map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.category_code} · {category.category_name}
+                <option value="">Semua jenis limbah</option>
+                {(optionsQuery.data?.waste_types ?? []).map((wasteType) => (
+                  <option key={wasteType.id} value={wasteType.id}>
+                    {wasteType.code} · {wasteType.name}
                   </option>
                 ))}
               </SelectInput>
@@ -346,7 +345,7 @@ export function ClinicalWasteLogsPage() {
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <SortableHeader column="waste_log_number" label="Nomor Buku TPS" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
-                  <SortableHeader column="category" label="Kategori Limbah" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="category" label="Jenis Limbah B3" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="outlet_name" label="Cabang" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="weight_kilogram" label="Berat" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="container_count" label="Kemasan" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
@@ -367,8 +366,8 @@ export function ClinicalWasteLogsPage() {
                       )}
                     </td>
                     <td className="px-3 py-3 text-xs">
-                      <p className="font-semibold text-[var(--text-primary)]">{row.waste_category_name}</p>
-                      <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">{row.waste_category_code}</p>
+                      <p className="font-semibold text-[var(--text-primary)]">{row.waste_type_name}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">{row.waste_type_code}</p>
                       <Badge tone={row.hazard_label === 'Infeksius' ? 'danger' : 'warning'}>{row.hazard_label}</Badge>
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.outlet_name}</td>
@@ -453,10 +452,10 @@ function ClinicalLogFormModal({
   onError: (message: string) => void
 }) {
   const [outletId, setOutletId] = useState(defaultOutletId || options.outlets[0]?.id || 0)
-  const [categoryId, setCategoryId] = useState(options.categories[0]?.id ?? '')
+  const [wasteTypeId, setWasteTypeId] = useState<number>(options.waste_types[0]?.id ?? 0)
   const [weight, setWeight] = useState('')
   const [containerCount, setContainerCount] = useState('1')
-  const [containerType, setContainerType] = useState('YELLOW_BIOHAZARD_BAG')
+  const [containerType, setContainerType] = useState(options.container_types[0]?.code ?? 'KANTONG_KUNING')
   const [storageLocation, setStorageLocation] = useState('TPS-01')
   const [generatedAt, setGeneratedAt] = useState('')
   const [notes, setNotes] = useState('')
@@ -467,12 +466,12 @@ function ClinicalLogFormModal({
       const weightValue = Number(weight)
       const containers = Number(containerCount)
       if (!outletId) throw new Error('Cabang wajib dipilih.')
-      if (!categoryId) throw new Error('Kategori limbah wajib dipilih.')
+      if (!wasteTypeId) throw new Error('Jenis limbah B3 wajib dipilih.')
       if (!Number.isFinite(weightValue) || weightValue <= 0) throw new Error('Berat timbulan harus lebih dari nol.')
       if (!Number.isFinite(containers) || containers <= 0) throw new Error('Jumlah kemasan minimal 1.')
       await wasteApi.createClinicalLog({
         outlet_id: outletId,
-        waste_category_id: categoryId,
+        waste_type_id: wasteTypeId,
         source_type: 'MANUAL_TPS_ENTRY',
         source_document_id: null,
         source_document_number: null,
@@ -495,7 +494,7 @@ function ClinicalLogFormModal({
   return (
     <Modal
       title="Catat Timbulan Limbah TPS"
-      description="Catat limbah medis B3 yang dihasilkan cabang. Batas masa simpan dihitung otomatis dari kategori KLHK."
+      description="Catat limbah medis B3 yang dihasilkan cabang. Batas masa simpan dihitung otomatis dari jenis limbah KLHK."
       onClose={onClose}
       footer={
         <div className="flex justify-end gap-2">
@@ -521,16 +520,16 @@ function ClinicalLogFormModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="Kategori Limbah B3" required>
+          <Field label="Jenis Limbah B3" required>
             <SelectInput
-              aria-label="Kategori limbah timbulan"
-              value={categoryId}
-              onChange={(event) => setCategoryId(event.target.value)}
+              aria-label="Jenis limbah timbulan"
+              value={wasteTypeId}
+              onChange={(event) => setWasteTypeId(Number(event.target.value))}
             >
-              <option value="">Pilih kategori</option>
-              {options.categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.category_code} · {category.category_name} ({category.max_storage_days} hari)
+              <option value={0}>Pilih jenis limbah</option>
+              {options.waste_types.map((wasteType) => (
+                <option key={wasteType.id} value={wasteType.id}>
+                  {wasteType.code} · {wasteType.name} ({wasteType.max_storage_days} hari)
                 </option>
               ))}
             </SelectInput>
@@ -561,10 +560,7 @@ function ClinicalLogFormModal({
               value={containerType}
               onChange={(event) => setContainerType(event.target.value)}
             >
-              {(options.container_types.length > 0
-                ? options.container_types
-                : Object.entries(CONTAINER_TYPE_LABELS).map(([code, name]) => ({ id: 0, code, name }))
-              ).map((item) => (
+              {options.container_types.map((item) => (
                 <option key={item.code} value={item.code}>
                   {item.name}
                 </option>

@@ -107,13 +107,13 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 		RETURNING id::text`, receiptID, poItemID, ingredientID, unitID).Scan(&receiptItemID); err != nil {
 		t.Fatalf("buat baris penerimaan uji: %v", err)
 	}
-	var categoryID string
-	if err := pool.QueryRow(ctx, `INSERT INTO waste.waste_categories
-		(category_code, category_name, hazard_classification, max_storage_days, default_unit_code, is_active)
-		VALUES ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'PHARMACEUTICAL', 90, 'KG', true)
-		ON CONFLICT (category_code) DO UPDATE SET category_name = EXCLUDED.category_name
-		RETURNING id::text`).Scan(&categoryID); err != nil {
-		t.Fatalf("siapkan kategori limbah: %v", err)
+	var wasteTypeID int
+	if err := pool.QueryRow(ctx, `INSERT INTO master.waste_types
+		(code, name, waste_class, hazard_classification, max_storage_days, default_unit_code, is_active)
+		VALUES ('A337-2', 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'B3', 'PHARMACEUTICAL', 90, 'KG', true)
+		ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id`).Scan(&wasteTypeID); err != nil {
+		t.Fatalf("siapkan jenis limbah: %v", err)
 	}
 
 	var wofID string
@@ -136,7 +136,7 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 			for _, id := range wofIDs {
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_manifest_items WHERE stock_write_off_id = $1::uuid`, id)
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.clinical_waste_logs WHERE source_document_id = $1::uuid`, id)
-				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_audit_logs WHERE entity_id = $1::uuid`, id)
+				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.waste_audit_logs WHERE entity_id = $1::text`, id)
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id = $1::uuid`, id)
 				_, _ = pool.Exec(cleanupCtx, `DELETE FROM waste.stock_write_offs WHERE id = $1::uuid`, id)
 			}
@@ -163,7 +163,7 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 		Items: []purchasingdomain.DestroyOnSiteItemInput{{
 			GoodsReceiptItemID:      receiptItemID,
 			QuantityToDestroy:       decimal.NewFromInt(3),
-			WasteCategoryID:         categoryID,
+			WasteTypeID:             wasteTypeID,
 			EstimatedWeightKilogram: decimal.RequireFromString("0.3"),
 		}},
 	}
@@ -171,7 +171,7 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	over.Items = []purchasingdomain.DestroyOnSiteItemInput{{
 		GoodsReceiptItemID:      receiptItemID,
 		QuantityToDestroy:       decimal.NewFromInt(4),
-		WasteCategoryID:         categoryID,
+		WasteTypeID:             wasteTypeID,
 		EstimatedWeightKilogram: decimal.RequireFromString("0.4"),
 	}}
 	if _, err := purchasingSvc.DestroyOnSite(ctx, receiptID, over, userID, nil); err == nil {

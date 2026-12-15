@@ -43,8 +43,8 @@ import type {
   StockWriteOffItemInput,
   StockWriteOffRow,
   StockWriteOffSummary,
-  WasteCategory,
   WasteOptions,
+  WasteType,
 } from './types'
 
 const PAGE_SIZE = 20
@@ -614,7 +614,7 @@ function WriteOffDetailModal({
                 <tr>
                   <th className="px-3 py-2">Item</th>
                   <th className="px-3 py-2">Batch</th>
-                  <th className="px-3 py-2">Kategori Limbah</th>
+                  <th className="px-3 py-2">Jenis Limbah B3</th>
                   <th className="px-3 py-2 text-right">Kuantitas</th>
                   <th className="px-3 py-2 text-right">HPP Satuan</th>
                   <th className="px-3 py-2 text-right">Kerugian</th>
@@ -638,7 +638,7 @@ function WriteOffDetailModal({
                       </span>
                     </td>
                     <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                      {item.waste_category_name || item.waste_category_code}
+                      {item.waste_type_name || item.waste_type_code}
                     </td>
                     <td className="px-3 py-2 text-right font-semibold">
                       {formatQty(item.quantity_written_off)} {item.unit_code}
@@ -674,7 +674,7 @@ interface DraftLine {
   unit_cost: number
   quantity: string
   weight: string
-  category_id: string
+  waste_type_id: number | null
 }
 
 function toDraftLine(option: BatchOption): DraftLine {
@@ -692,7 +692,7 @@ function toDraftLine(option: BatchOption): DraftLine {
     unit_cost: toNumber(option.unit_cost_of_goods_sold),
     quantity: '',
     weight: '',
-    category_id: '',
+    waste_type_id: null,
   }
 }
 
@@ -711,7 +711,7 @@ function itemToDraftLine(item: StockWriteOffItem): DraftLine {
     unit_cost: toNumber(item.unit_cost_of_goods_sold),
     quantity: String(toNumber(item.quantity_written_off)),
     weight: String(toNumber(item.estimated_weight_kilogram)),
-    category_id: item.waste_category_id,
+    waste_type_id: item.waste_type_id,
   }
 }
 
@@ -771,7 +771,7 @@ function WriteOffFormModal({
           ingredient_id: null,
           unit_id: 0,
           batch_id: line.batch_id,
-          waste_category_id: line.category_id,
+          waste_type_id: line.waste_type_id,
           quantity_written_off: quantity,
           estimated_weight_kilogram: weight,
           notes: null,
@@ -956,7 +956,7 @@ function WriteOffFormModal({
                   <th className="px-3 py-2 text-right">Real ATP</th>
                   <th className="px-3 py-2">Kuantitas</th>
                   <th className="px-3 py-2">Berat (kg)</th>
-                  <th className="px-3 py-2">Kategori Limbah</th>
+                  <th className="px-3 py-2">Jenis Limbah B3</th>
                   <th className="px-3 py-2 text-right">Kerugian</th>
                   <th className="px-3 py-2" />
                 </tr>
@@ -1000,15 +1000,19 @@ function WriteOffFormModal({
                       </td>
                       <td className="px-3 py-2">
                         <SelectInput
-                          value={line.category_id}
-                          aria-label={`Kategori limbah ${line.item_name}`}
-                          onChange={(event) => updateLine(line.batch_id, { category_id: event.target.value })}
+                          value={line.waste_type_id ?? ''}
+                          aria-label={`Jenis limbah ${line.item_name}`}
+                          onChange={(event) =>
+                            updateLine(line.batch_id, {
+                              waste_type_id: event.target.value === '' ? null : Number(event.target.value),
+                            })
+                          }
                           className="min-w-[190px]"
                         >
                           <option value="">Otomatis sesuai jenis item</option>
-                          {options.categories.map((category: WasteCategory) => (
-                            <option key={category.id} value={category.id}>
-                              {category.category_code} · {category.category_name}
+                          {options.waste_types.map((wasteType: WasteType) => (
+                            <option key={wasteType.id} value={wasteType.id}>
+                              {wasteType.code} · {wasteType.name}
                             </option>
                           ))}
                         </SelectInput>

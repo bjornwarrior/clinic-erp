@@ -84,11 +84,10 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
 }
 
 export const CONTAINER_TYPE_LABELS: Record<string, string> = {
-  SAFETY_BOX: 'Safety Box Tahan Tusuk',
-  YELLOW_BIOHAZARD_BAG: 'Kantong Biohazard Kuning',
-  BROWN_PHARMA_BAG: 'Kantong Farmasi Cokelat',
-  RIGID_DRUM: 'Drum Rigid Bahan Kimia',
-  OTHER: 'Kemasan Lainnya',
+  KANTONG_KUNING: 'Kantong Plastik Kuning Medis',
+  SAFETY_BOX: 'Safety Box Benda Tajam',
+  JERIGEN_KIMIA: 'Jerigen Limbah Kimia',
+  KONTAINER_TERTUTUP: 'Kontainer Tertutup Vials',
 }
 
 export const MANIFEST_STATUS_LABELS: Record<string, string> = {
@@ -108,7 +107,7 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   CLINICAL_WASTE_LOG: 'Buku TPS Limbah',
   WASTE_MANIFEST: 'Manifest Pengangkutan B3',
   EMPTY_CONTAINER_RECONCILIATION: 'Rekonsiliasi Vial Bekas',
-  WASTE_CATEGORY: 'Kategori Limbah B3',
+  WASTE_TYPE: 'Jenis Limbah B3',
 }
 
 export const WASTE_ACTION_LABELS: Record<string, string> = {
@@ -221,8 +220,16 @@ export const FIELD_LABELS: Record<string, string> = {
   returned_empty_quantity: 'Vial Kosong Kembali',
   variance_quantity: 'Selisih',
   discrepancy_notes: 'Catatan Investigasi',
-  kode: 'Kode Kategori',
-  nama: 'Nama Kategori',
+  code: 'Kode',
+  name: 'Nama',
+  kode: 'Kode',
+  nama: 'Nama',
+  waste_class: 'Kelas Limbah',
+  hazard_classification: 'Klasifikasi Bahaya',
+  max_storage_days: 'Maksimal Hari Simpan',
+  default_unit_code: 'Satuan Default',
+  handling_instructions: 'Instruksi Penanganan',
+  is_active: 'Status Aktif',
   maksimal_hari_simpan: 'Maksimal Hari Simpan',
   aktif: 'Status Aktif',
   stock_movement_number: 'Nomor Mutasi Stok',

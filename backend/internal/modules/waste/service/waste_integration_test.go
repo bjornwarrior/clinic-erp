@@ -39,18 +39,18 @@ func wasteTestDB(t *testing.T) *pgxpool.Pool {
 }
 
 type wasteFixture struct {
-	UserID       string
-	OutletID     int
-	CompanyID    int
-	ProductID    int
-	ProductName  string
-	UnitID       int
-	UnitCode     string
-	BatchID      string
-	BatchNumber  string
-	CategoryID   string
-	CategoryCode string
-	VendorID     int
+	UserID        string
+	OutletID      int
+	CompanyID     int
+	ProductID     int
+	ProductName   string
+	UnitID        int
+	UnitCode      string
+	BatchID       string
+	BatchNumber   string
+	WasteTypeID   int
+	WasteTypeCode string
+	VendorID      int
 }
 
 type wasteHarness struct {
@@ -63,7 +63,7 @@ type wasteHarness struct {
 	prevStockQty       string
 	prevStockReserved  string
 	prevProductFlagged bool
-	prevProductCat     *string
+	prevProductType    *int
 	prevVendorFlagged  bool
 	prevVendorLicense  *string
 }
@@ -87,12 +87,12 @@ func newWasteHarness(t *testing.T) *wasteHarness {
 		t.Fatalf("cari cabang: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT p.id, p.name, p.unit_id, COALESCE(u.code, ''),
-		p.requires_empty_container_return, p.default_waste_category_code
+		p.requires_empty_container_return, p.default_waste_type_id
 		FROM master.products p
 		JOIN master.units u ON u.id = p.unit_id
 		WHERE p.is_active = true ORDER BY p.id LIMIT 1`).
 		Scan(&h.fix.ProductID, &h.fix.ProductName, &h.fix.UnitID, &h.fix.UnitCode,
-			&h.prevProductFlagged, &h.prevProductCat); err != nil {
+			&h.prevProductFlagged, &h.prevProductType); err != nil {
 		t.Fatalf("cari produk: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT id, vendor_code FROM master.vendors
@@ -105,14 +105,14 @@ func newWasteHarness(t *testing.T) *wasteHarness {
 		t.Fatalf("baca flag transporter: %v", err)
 	}
 
-	// Kategori limbah farmasi dipakai sebagai default.
-	h.fix.CategoryCode = "A337-2"
-	if err := pool.QueryRow(ctx, `INSERT INTO waste.waste_categories
-		(category_code, category_name, hazard_classification, max_storage_days, default_unit_code, is_active)
-		VALUES ($1, 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'PHARMACEUTICAL', 90, 'KG', true)
-		ON CONFLICT (category_code) DO UPDATE SET category_name = EXCLUDED.category_name
-		RETURNING id::text`, h.fix.CategoryCode).Scan(&h.fix.CategoryID); err != nil {
-		t.Fatalf("siapkan kategori limbah: %v", err)
+	// Jenis limbah farmasi dipakai sebagai default.
+	h.fix.WasteTypeCode = "A337-2"
+	if err := pool.QueryRow(ctx, `INSERT INTO master.waste_types
+		(code, name, waste_class, hazard_classification, max_storage_days, default_unit_code, is_active)
+		VALUES ($1, 'Sediaan Farmasi & Kosmetik Kedaluwarsa', 'B3', 'PHARMACEUTICAL', 90, 'KG', true)
+		ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id`, h.fix.WasteTypeCode).Scan(&h.fix.WasteTypeID); err != nil {
+		t.Fatalf("siapkan jenis limbah: %v", err)
 	}
 
 	// Ambil snapshot saldo cabang agar cleanup dapat memulihkan keadaan awal.
@@ -204,8 +204,8 @@ func (h *wasteHarness) cleanup(t *testing.T) {
 			h.fix.ProductID, h.fix.OutletID)
 	}
 	_, _ = h.pool.Exec(ctx, `UPDATE master.products
-		SET requires_empty_container_return = $2, default_waste_category_code = $3, updated_at = NOW()
-		WHERE id = $1`, h.fix.ProductID, h.prevProductFlagged, h.prevProductCat)
+		SET requires_empty_container_return = $2, default_waste_type_id = $3, updated_at = NOW()
+		WHERE id = $1`, h.fix.ProductID, h.prevProductFlagged, h.prevProductType)
 	_, _ = h.pool.Exec(ctx, `UPDATE master.vendors
 		SET is_hazardous_waste_transporter = $2, environmental_license_number = $3, updated_at = NOW()
 		WHERE id = $1`, h.fix.VendorID, h.prevVendorFlagged, h.prevVendorLicense)
@@ -222,7 +222,7 @@ func (h *wasteHarness) writeOffInput(quantity string) domain.StockWriteOffInput 
 			ProductID:          &productID,
 			UnitID:             h.fix.UnitID,
 			BatchID:            h.fix.BatchID,
-			WasteCategoryID:    h.fix.CategoryID,
+			WasteTypeID:        &h.fix.WasteTypeID,
 			QuantityWrittenOff: decimal.RequireFromString(quantity),
 			EstimatedWeight:    decimal.RequireFromString("0.7500"),
 		}},
@@ -464,13 +464,13 @@ func TestClinicalWasteLogAndManifestStateTransitions(t *testing.T) {
 	}
 
 	logID, err := h.svc.CreateClinicalLog(ctx, domain.ClinicalWasteLogInput{
-		OutletID:        h.fix.OutletID,
-		WasteCategoryID: h.fix.CategoryID,
-		SourceType:      "MANUAL_TPS_ENTRY",
-		WeightKilogram:  decimal.RequireFromString("2.5000"),
-		ContainerCount:  2,
-		ContainerType:   "SAFETY_BOX",
-		Notes:           ptr("Uji timbulan TPS " + h.stamp),
+		OutletID:       h.fix.OutletID,
+		WasteTypeID:    h.fix.WasteTypeID,
+		SourceType:     "MANUAL_TPS_ENTRY",
+		WeightKilogram: decimal.RequireFromString("2.5000"),
+		ContainerCount: 2,
+		ContainerType:  "SAFETY_BOX",
+		Notes:          ptr("Uji timbulan TPS " + h.stamp),
 	}, h.fix.UserID)
 	if err != nil {
 		t.Fatalf("catat timbulan TPS: %v", err)
@@ -583,7 +583,9 @@ func TestEmptyContainerReconciliationComputesExpectedAndRequiresNotes(t *testing
 	ctx := context.Background()
 
 	if _, err := h.pool.Exec(ctx, `UPDATE master.products
-		SET requires_empty_container_return = true, default_waste_category_code = 'B104d', updated_at = NOW()
+		SET requires_empty_container_return = true,
+		    default_waste_type_id = (SELECT id FROM master.waste_types WHERE code = 'B104d'),
+		    updated_at = NOW()
 		WHERE id = $1`, h.fix.ProductID); err != nil {
 		t.Fatalf("tandai produk wajib kembali kemasan: %v", err)
 	}
