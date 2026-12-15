@@ -358,10 +358,11 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
 
     await expect(page).toHaveURL(new RegExp(`/supply-chain/lineage\\?type=SHIPMENT&id=${shipmentId}`))
     await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
-    await expect(page.getByText('Dokumen Terkait', { exact: true })).toBeVisible()
-    await expect(page.getByText('Rantai Dokumen', { exact: true })).toBeVisible()
-    const chain = page.locator('section').filter({ hasText: 'Rantai Dokumen' }).first()
-    await expect(chain.getByText(shipmentNumber, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByLabel('Cari nomor dokumen alur')).toHaveValue(shipmentNumber)
+    await expect(page.getByText('Dokumen Terhubung', { exact: true })).toBeVisible()
+    await expect(page.getByText('Status Three-Way Matching', { exact: true })).toBeVisible()
+    await expect(page.getByTestId('lineage-canvas')).toBeVisible()
+    await expect(page.getByTestId('lineage-lane')).toHaveCount(8)
     await expect(page.getByText('Dokumen sumber', { exact: true }).first()).toBeVisible()
     await expectHumanFriendly(page)
   })
@@ -436,6 +437,88 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await expect(page.getByText('Pilih dokumen untuk menelusuri alur', { exact: true })).toBeVisible()
     await expect(page.getByLabel('Cari nomor dokumen alur')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Reset Filter' })).toBeVisible()
+    await expect(page.getByTestId('lineage-canvas')).toHaveCount(0)
+    await expectHumanFriendly(page)
+  })
+
+  test('Perspektif pesanan pembelian menampilkan delapan tahap, kontrol kanvas, dan matriks', async ({ page }) => {
+    await signIn(page)
+    await page.goto('/supply-chain/lineage')
+    await page.getByLabel('Cari nomor dokumen alur').fill('PO-202612-0006')
+    const option = page.getByRole('option').filter({ hasText: 'PO-202612-0006' }).first()
+    await expect(option).toBeVisible({ timeout: 15_000 })
+    await option.click()
+    await expect(page).toHaveURL(/type=PURCHASE_ORDER&id=/)
+
+    // Empat kartu KPI dinamis.
+    for (const label of [
+      'Dokumen Terhubung',
+      'Status Three-Way Matching',
+      'Total Nilai Pengadaan',
+      'Distribusi & Penyesuaian',
+    ]) {
+      await expect(page.getByText(label, { exact: true })).toBeVisible()
+    }
+
+    // Delapan tahap dan banner Three-Way Matching Triangle.
+    await expect(page.getByTestId('lineage-lane')).toHaveCount(8)
+    const banner = page.getByTestId('three-way-banner')
+    await expect(banner).toBeVisible()
+    await expect(banner).toContainText('Three-Way Matching Triangle')
+
+    // Kontrol zoom 40%–200% dan indikator persentase.
+    const indicator = page.getByTestId('zoom-indicator')
+    await expect(indicator).toHaveText('100%')
+    await page.getByRole('button', { name: 'Perbesar tampilan' }).click()
+    await expect(indicator).toHaveText('115%')
+    await page.getByRole('button', { name: 'Perkecil tampilan' }).click()
+    await expect(indicator).toHaveText('100%')
+    await page.getByRole('button', { name: 'Sesuaikan Layar' }).click()
+    await expect(indicator).not.toHaveText('100%')
+    await page.getByRole('button', { name: 'Atur Ulang Posisi' }).click()
+    await expect(indicator).toHaveText('100%')
+
+    // Unduh PNG lalu JPEG memakai nama berkas dinamis.
+    for (const format of ['PNG', 'JPEG'] as const) {
+      await page.getByRole('button', { name: /Unduh Gambar/ }).click()
+      const downloadPromise = page.waitForEvent('download')
+      await page.getByRole('menuitem', { name: `Unduh sebagai ${format}` }).click()
+      const download = await downloadPromise
+      const extension = format === 'PNG' ? 'png' : 'jpg'
+      expect(download.suggestedFilename()).toMatch(new RegExp(`^alur-dokumen-PO-202612-0006\\.${extension}$`))
+      await expect(page.getByText('Gambar visualisasi berhasil diunduh', { exact: true }).first()).toBeVisible()
+      await page.waitForTimeout(2600)
+    }
+
+    // Sorot jalur, fokus ke dokumen lain, lalu buka halaman dokumen.
+    const focalCard = page.locator('[data-dag-card="true"]').filter({ hasText: 'PO-202612-0006' }).first()
+    await focalCard.click()
+    await expect(page.getByRole('button', { name: 'Fokus ke Dokumen Ini' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Buka Halaman Dokumen' })).toBeVisible()
+
+    const purchaseRequestCard = page
+      .locator('[data-dag-card="true"]')
+      .filter({ hasText: /PR-202612-/ })
+      .first()
+    if ((await purchaseRequestCard.count()) > 0) {
+      await purchaseRequestCard.click()
+      await page.getByRole('button', { name: 'Fokus ke Dokumen Ini' }).click()
+      await expect(page).toHaveURL(/type=PURCHASE_REQUEST&id=/)
+      await expect(page.getByTestId('lineage-canvas')).toBeVisible()
+    }
+
+    // Tiga tab matriks di bagian bawah.
+    const tablist = page.getByRole('tablist', { name: 'Tampilan Matriks' })
+    await expect(tablist).toBeVisible()
+    await tablist.getByRole('tab', { name: /Matriks Item Three-Way Matching/ }).click()
+    await expect(page.locator('table').first()).toBeVisible()
+    await expect(page.getByText(/baris data/).first()).toBeVisible()
+    await tablist.getByRole('tab', { name: /Rincian Pemenuhan Cabang/ }).click()
+    await expect(page.getByText('Diminta', { exact: true }).first()).toBeVisible()
+    await tablist.getByRole('tab', { name: /Jejak Audit Dokumen/ }).click()
+    await expect(page.getByText(/peristiwa/).first()).toBeVisible()
+    await expect(page.getByText(/Dicocokkan Ulang|Terkirim|Diterima|Dibuat/).first()).toBeVisible()
+
     await expectHumanFriendly(page)
   })
 })

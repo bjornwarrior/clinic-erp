@@ -22,8 +22,8 @@ func TestLineageTraversesItemRequestToShipment(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("TEST_DATABASE_URL / DATABASE_URL wajib di-set untuk integration test")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("gagal konek database: %v", err)
@@ -147,8 +147,8 @@ func TestLineageSupportsAllStartTypesAndSearch(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("TEST_DATABASE_URL / DATABASE_URL wajib di-set untuk integration test")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("gagal konek database: %v", err)

@@ -61,11 +61,11 @@ LEFT JOIN purchasing.goods_receipts gr ON s.reference_type = 'GOODS_RECEIPT' AND
 LEFT JOIN purchasing.debit_notes dn ON s.reference_type = 'DEBIT_NOTE' AND dn.id = s.reference_id`
 
 const shipmentReferenceExpr = `CASE s.reference_type
-	WHEN 'STOCK_TRANSFER' THEN COALESCE(st.transfer_number, s.reference_id::text)
-	WHEN 'PURCHASE_ORDER' THEN COALESCE(po.purchase_order_number, s.reference_id::text)
-	WHEN 'GOODS_RECEIPT' THEN COALESCE(gr.goods_receipt_number, s.reference_id::text)
-	WHEN 'DEBIT_NOTE' THEN COALESCE(dn.debit_note_number, s.reference_id::text)
-	ELSE s.reference_id::text END`
+	WHEN 'STOCK_TRANSFER' THEN COALESCE(st.transfer_number, 'Transfer antar-cabang tidak tersedia')
+	WHEN 'PURCHASE_ORDER' THEN COALESCE(po.purchase_order_number, 'Pesanan pembelian tidak tersedia')
+	WHEN 'GOODS_RECEIPT' THEN COALESCE(gr.goods_receipt_number, 'Penerimaan barang tidak tersedia')
+	WHEN 'DEBIT_NOTE' THEN COALESCE(dn.debit_note_number, 'Nota debit tidak tersedia')
+	ELSE 'Dokumen referensi tidak tersedia' END`
 
 const shipmentFreightExpr = `COALESCE((SELECT SUM(fc.amount * fc.exchange_rate)
 	FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id AND fc.payment_bearer = 'BUYER'), 0)::text`
