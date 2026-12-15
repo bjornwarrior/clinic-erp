@@ -51,13 +51,14 @@ func (h *Handler) Lineage(c echo.Context) error {
 
 func (h *Handler) Search(c echo.Context) error {
 	query := c.QueryParam("q")
-	limit := 20
+	documentType := c.QueryParam("type")
+	limit := 15
 	if value := c.QueryParam("limit"); value != "" {
 		if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 {
 			limit = parsed
 		}
 	}
-	rows, err := h.service.SearchDocuments(c.Request().Context(), query, limit)
+	rows, err := h.service.SearchDocumentsFiltered(c.Request().Context(), query, documentType, limit)
 	if err != nil {
 		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	}

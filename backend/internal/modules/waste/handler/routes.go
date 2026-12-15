@@ -4,6 +4,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	purchrepo "github.com/username/project-erp/backend/internal/modules/purchasing/repository"
+	purchsvc "github.com/username/project-erp/backend/internal/modules/purchasing/service"
 	"github.com/username/project-erp/backend/internal/modules/waste/repository"
 	"github.com/username/project-erp/backend/internal/modules/waste/service"
 )
@@ -14,7 +16,7 @@ func init() {
 
 // RegisterRoutes wires the waste module under /api/v1/waste.
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
-	svc := service.New(repository.New(db))
+	svc := service.New(repository.New(db), purchsvc.New(purchrepo.New(db)))
 	h := NewHandler(svc)
 	g := v1.Group("/waste", mw.Authenticate)
 

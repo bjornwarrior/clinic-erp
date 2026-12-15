@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/delivery/domain"
+	"github.com/username/project-erp/backend/internal/shared/dbtx"
 	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
@@ -26,11 +26,7 @@ var (
 
 // DBTX is the minimal executor contract so shipment, POD, landed cost, and
 // audit rows commit in one transaction.
-type DBTX interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+type DBTX = dbtx.DBTX
 
 type Repository struct{ db *pgxpool.Pool }
 
@@ -65,11 +61,11 @@ LEFT JOIN purchasing.goods_receipts gr ON s.reference_type = 'GOODS_RECEIPT' AND
 LEFT JOIN purchasing.debit_notes dn ON s.reference_type = 'DEBIT_NOTE' AND dn.id = s.reference_id`
 
 const shipmentReferenceExpr = `CASE s.reference_type
-	WHEN 'STOCK_TRANSFER' THEN COALESCE(st.transfer_number, s.reference_id::text)
-	WHEN 'PURCHASE_ORDER' THEN COALESCE(po.purchase_order_number, s.reference_id::text)
-	WHEN 'GOODS_RECEIPT' THEN COALESCE(gr.goods_receipt_number, s.reference_id::text)
-	WHEN 'DEBIT_NOTE' THEN COALESCE(dn.debit_note_number, s.reference_id::text)
-	ELSE s.reference_id::text END`
+	WHEN 'STOCK_TRANSFER' THEN COALESCE(st.transfer_number, 'Transfer antar-cabang tidak tersedia')
+	WHEN 'PURCHASE_ORDER' THEN COALESCE(po.purchase_order_number, 'Pesanan pembelian tidak tersedia')
+	WHEN 'GOODS_RECEIPT' THEN COALESCE(gr.goods_receipt_number, 'Penerimaan barang tidak tersedia')
+	WHEN 'DEBIT_NOTE' THEN COALESCE(dn.debit_note_number, 'Nota debit tidak tersedia')
+	ELSE 'Dokumen referensi tidak tersedia' END`
 
 const shipmentFreightExpr = `COALESCE((SELECT SUM(fc.amount * fc.exchange_rate)
 	FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id AND fc.payment_bearer = 'BUYER'), 0)::text`
@@ -252,7 +248,50 @@ func (r *Repository) GetShipment(ctx context.Context, exec DBTX, id string) (*do
 	if row.ProofOfDelivery, err = r.getProofOfDelivery(ctx, exec, id); err != nil {
 		return nil, err
 	}
+	if row.WriteOffs, err = r.listWriteOffs(ctx, exec, id); err != nil {
+		return nil, err
+	}
 	return row, nil
+}
+
+// listWriteOffs returns write-offs created from this shipment's proof of
+// delivery so the workspace can link the destruction document.
+func (r *Repository) listWriteOffs(ctx context.Context, exec DBTX, shipmentID string) ([]domain.ShipmentWriteOff, error) {
+	rows, err := exec.Query(ctx, `SELECT w.id::text, w.write_off_number, w.status
+		FROM waste.stock_write_offs w
+		WHERE w.source_type = 'DELIVERY_POD' AND w.source_document_id = $1::uuid
+		ORDER BY w.created_at`, shipmentID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil pemusnahan pengiriman: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.ShipmentWriteOff, 0)
+	for rows.Next() {
+		var w domain.ShipmentWriteOff
+		if err := rows.Scan(&w.ID, &w.WriteOffNumber, &w.Status); err != nil {
+			return nil, err
+		}
+		w.StatusLabel = writeOffStatusLabel(w.Status)
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+func writeOffStatusLabel(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "DRAFT":
+		return "Draf"
+	case "SUBMITTED":
+		return "Diajukan"
+	case "APPROVED":
+		return "Disetujui"
+	case "REJECTED":
+		return "Ditolak"
+	case "CANCELLED":
+		return "Dibatalkan"
+	default:
+		return "Pemusnahan"
+	}
 }
 
 func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentID string) ([]domain.ShipmentItemRow, error) {
@@ -349,10 +388,10 @@ func (r *Repository) getProofOfDelivery(ctx context.Context, exec DBTX, shipment
 	var p domain.ProofOfDeliveryRow
 	var lat, lng *string
 	err := exec.QueryRow(ctx, `SELECT id::text, shipment_id::text, received_by_name, received_at,
-		recipient_relation, signature_image_url, photo_proof_url, latitude::text, longitude::text, notes, created_at
+		recipient_relation, signature_image_url, photo_proof_url, damage_evidence_photo_url, latitude::text, longitude::text, notes, created_at
 		FROM delivery.proof_of_deliveries WHERE shipment_id = $1 ORDER BY received_at DESC LIMIT 1`, shipmentID).
 		Scan(&p.ID, &p.ShipmentID, &p.ReceivedByName, &p.ReceivedAt, &p.RecipientRelation,
-			&p.SignatureImageURL, &p.PhotoProofURL, &lat, &lng, &p.Notes, &p.CreatedAt)
+			&p.SignatureImageURL, &p.PhotoProofURL, &p.DamageEvidencePhotoURL, &lat, &lng, &p.Notes, &p.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -501,10 +540,10 @@ func (r *Repository) DispatchShipment(ctx context.Context, exec DBTX, id string)
 func (r *Repository) CompleteShipment(ctx context.Context, exec DBTX, id string, input domain.DeliverInput) error {
 	if _, err := exec.Exec(ctx, `INSERT INTO delivery.proof_of_deliveries
 		(shipment_id, received_by_name, recipient_relation, signature_image_url, photo_proof_url,
-		 latitude, longitude, notes)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8)`,
+		 damage_evidence_photo_url, latitude, longitude, notes)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		id, input.ReceivedByName, input.RecipientRelation, input.SignatureImageURL, input.PhotoProofURL,
-		input.Latitude, input.Longitude, input.Notes); err != nil {
+		input.DamageEvidencePhotoURL, input.Latitude, input.Longitude, input.Notes); err != nil {
 		return fmt.Errorf("simpan bukti terima: %w", err)
 	}
 	tag, err := exec.Exec(ctx, `UPDATE delivery.shipments

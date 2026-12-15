@@ -7,6 +7,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
 )
 
 var validReturnReasons = map[string]bool{
@@ -92,11 +93,13 @@ func (s *Service) CreateDebitNote(ctx context.Context, input domain.DebitNoteInp
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var receiptNumber, billNumber, vendorName string
+	var receiptRow *domain.GoodsReceiptRow
 	if input.GoodsReceiptID != nil {
 		receipt, err := s.repo.GetGoodsReceipt(ctx, tx, *input.GoodsReceiptID)
 		if err != nil {
 			return "", err
 		}
+		receiptRow = receipt
 		switch receipt.Status {
 		case "RECEIVED", "INSPECTED", "RETURNED_PARTIAL":
 		default:
@@ -184,6 +187,15 @@ func (s *Service) CreateDebitNote(ctx context.Context, input domain.DebitNoteInp
 	}
 	subtotal = round4(subtotal)
 	total := round4(subtotal.Add(input.TaxAmount))
+
+	// Rejected goods never enter stock, so a non-stock return line must consume
+	// the remaining rejected quantity and can never be handled twice (returned
+	// and destroyed on site).
+	if receiptRow != nil {
+		if err := s.consumeRejectedQuantities(ctx, tx, receiptRow, input.Items); err != nil {
+			return "", err
+		}
+	}
 
 	number, err := s.repo.NextDocumentNumber(ctx, tx, "purchasing.debit_notes", "debit_note_number", "DN")
 	if err != nil {
@@ -393,4 +405,88 @@ func stringValue(value *string) string {
 		return ""
 	}
 	return *value
+}
+
+// consumeRejectedQuantities validates and marks rejected GRN quantities as
+// resolved for every non-stock (no batch) return line. Batched lines are
+// physical accepted goods and follow the inventory return path instead.
+func (s *Service) consumeRejectedQuantities(ctx context.Context, tx repository.DBTX,
+	receipt *domain.GoodsReceiptRow, items []domain.DebitNoteItemInput) error {
+	pending := make([]struct {
+		id        string
+		remaining decimal.Decimal
+	}, 0, len(receipt.Items))
+	for _, gri := range receipt.Items {
+		remaining := gri.QuantityRejected.Sub(gri.RejectedResolvedQuantity)
+		if remaining.GreaterThan(decimal.Zero) {
+			pending = append(pending, struct {
+				id        string
+				remaining decimal.Decimal
+			}{id: gri.ID, remaining: remaining})
+		}
+	}
+	if len(pending) == 0 {
+		// Every non-stock return line must consume a remaining rejected
+		// quantity. When nothing is left, the loop below rejects the line.
+		for idx, item := range items {
+			if item.BatchID != nil || item.QuantityReturned.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			return fmt.Errorf("%w: kuantitas retur baris %d melebihi sisa barang ditolak", ErrInvalidInput, idx+1)
+		}
+		return nil
+	}
+	for idx, item := range items {
+		if item.BatchID != nil {
+			continue
+		}
+		need := item.QuantityReturned
+		if need.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		for i := range pending {
+			if need.LessThanOrEqual(decimal.Zero) {
+				break
+			}
+			line := receipt.Items[i] // reference only; matching below uses pending order
+			_ = line
+			if pending[i].remaining.LessThanOrEqual(decimal.Zero) {
+				continue
+			}
+			match := false
+			for _, gri := range receipt.Items {
+				if gri.ID != pending[i].id {
+					continue
+				}
+				match = strings.EqualFold(gri.ItemType, item.ItemType) &&
+					equalIntPtr(gri.ProductID, item.ProductID) &&
+					equalIntPtr(gri.IngredientID, item.IngredientID) &&
+					gri.UnitID == item.UnitID
+				break
+			}
+			if !match {
+				continue
+			}
+			take := need
+			if take.GreaterThan(pending[i].remaining) {
+				take = pending[i].remaining
+			}
+			if err := s.repo.IncrementRejectedResolvedQuantity(ctx, tx, pending[i].id, take); err != nil {
+				return err
+			}
+			pending[i].remaining = pending[i].remaining.Sub(take)
+			need = need.Sub(take)
+		}
+		if need.GreaterThan(decimal.Zero) {
+			return fmt.Errorf("%w: kuantitas retur baris %d melebihi sisa barang ditolak", ErrInvalidInput, idx+1)
+		}
+	}
+	return nil
+}
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }

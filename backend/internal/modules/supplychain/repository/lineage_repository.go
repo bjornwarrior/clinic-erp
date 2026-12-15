@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -30,12 +31,14 @@ func (r *Repository) DB() DBTX { return r.db }
 func keyOf(documentType, id string) string { return strings.ToUpper(documentType) + ":" + id }
 
 func dec(raw string) decimal.Decimal {
-	value, err := decimal.NewFromString(raw)
+	value, err := decimal.NewFromString(strings.TrimSpace(raw))
 	if err != nil {
 		return decimal.Zero
 	}
 	return value
 }
+
+func decAmount(value string) decimal.Decimal { return dec(value) }
 
 type NeighborQuery struct {
 	DocumentType string
@@ -43,9 +46,16 @@ type NeighborQuery struct {
 	Relation     string
 }
 
-func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query string, limit int) ([]domain.SearchResult, error) {
+// -----------------------------------------------------------------------------
+// GLOBAL AJAX SEARCH
+// -----------------------------------------------------------------------------
+
+// SearchDocuments returns the latest documents matching the keyword and the
+// optional document-type filter. An empty keyword intentionally returns the
+// latest 12-15 documents so the combobox is useful the moment it receives focus.
+func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query string, documentTypes []string, limit int) ([]domain.SearchResult, error) {
 	if limit <= 0 || limit > 50 {
-		limit = 20
+		limit = 15
 	}
 	rows, err := exec.Query(ctx, `
 		WITH docs AS (
@@ -86,6 +96,10 @@ func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query strin
 			       dn.created_at, v.name, dn.total_amount
 			FROM purchasing.debit_notes dn JOIN master.vendors v ON v.id = dn.vendor_id
 			UNION ALL
+			SELECT 'STOCK_OPNAME', sc.id, sc.count_number, sc.status,
+			       COALESCE(sc.counted_at, sc.created_at), o.name, 0
+			FROM inventory.stock_counts sc JOIN master.outlets o ON o.id = sc.outlet_id
+			UNION ALL
 			SELECT 'STOCK_WRITE_OFF', w.id, w.write_off_number, w.status,
 			       w.created_at, o.name, w.total_cost_of_goods_sold_loss
 			FROM waste.stock_write_offs w JOIN master.outlets o ON o.id = w.outlet_id
@@ -97,13 +111,15 @@ func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query strin
 		SELECT document_type, id::text, document_number, status,
 		       to_char(document_date, 'YYYY-MM-DD'), COALESCE(counterparty_name, ''), total_amount::text
 		FROM docs
-		WHERE ($1 = '' OR document_number ILIKE '%' || $1 || '%' OR COALESCE(counterparty_name, '') ILIKE '%' || $1 || '%')
-		ORDER BY document_date DESC NULLS LAST
-		LIMIT $2`, query, limit)
+		WHERE (COALESCE(cardinality($2::text[]), 0) = 0 OR document_type = ANY($2::text[]))
+		  AND ($1 = '' OR document_number ILIKE '%' || $1 || '%' OR COALESCE(counterparty_name, '') ILIKE '%' || $1 || '%')
+		ORDER BY document_date DESC NULLS LAST, document_number DESC
+		LIMIT $3`, strings.TrimSpace(query), documentTypes, limit)
 	if err != nil {
 		return nil, fmt.Errorf("cari dokumen rantai pasok: %w", err)
 	}
 	defer rows.Close()
+
 	out := make([]domain.SearchResult, 0)
 	for rows.Next() {
 		var it domain.SearchResult
@@ -119,14 +135,12 @@ func (r *Repository) SearchDocuments(ctx context.Context, exec DBTX, query strin
 	return out, rows.Err()
 }
 
-func decAmount(value string) decimal.Decimal {
-	parsed, err := decimal.NewFromString(strings.TrimSpace(value))
-	if err != nil {
-		return decimal.Zero
-	}
-	return parsed
-}
-// LoadNode resolves one document header into the graph vocabulary.
+// -----------------------------------------------------------------------------
+// GRAPH NODE LOADERS
+// -----------------------------------------------------------------------------
+
+// LoadNode resolves one document header into the graph vocabulary with all the
+// enrichment required by the swimlanes and matrices.
 func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id string) (*domain.Node, error) {
 	documentType = strings.ToUpper(strings.TrimSpace(documentType))
 	node := &domain.Node{DocumentType: documentType, DocumentID: id, Key: keyOf(documentType, id)}
@@ -134,22 +148,23 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 	var err error
 	switch documentType {
 	case "ITEM_REQUEST":
-		err = exec.QueryRow(ctx, `SELECT ir.item_request_number, ir.status, ir.created_at, o.name, '', 0::text,
+		err = exec.QueryRow(ctx, `SELECT ir.item_request_number, ir.status, ir.created_at, o.name, o.code, '', 0::text,
 			CASE ir.purpose
 				WHEN 'OUTLET_REPLENISHMENT' THEN 'Penambahan Stok Cabang'
-				WHEN 'CLINICAL_SERVICE' THEN 'Kebutuhan Layanan Klinis'
-				WHEN 'CAMPAIGN_EVENT' THEN 'Kampanye atau Acara'
-				WHEN 'URGENT_SHORTAGE' THEN 'Kekurangan Mendesak'
+				WHEN 'TREATMENT_DEMAND' THEN 'Kebutuhan Layanan Klinis'
+				WHEN 'NEW_CAMPAIGN' THEN 'Kampanye atau Acara'
+				WHEN 'EMERGENCY_STOCK' THEN 'Kekurangan Mendesak'
 				ELSE 'Lainnya' END || ' / ' ||
 			CASE ir.urgency
 				WHEN 'URGENT' THEN 'Mendesak'
 				WHEN 'EMERGENCY' THEN 'Darurat'
-				ELSE 'Normal' END
+				ELSE 'Normal' END,
+			(SELECT COUNT(*) FROM inventory.item_request_items iri WHERE iri.item_request_id = ir.id)
 			FROM inventory.item_requests ir JOIN master.outlets o ON o.id = ir.requesting_outlet_id
 			WHERE ir.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount)
 	case "PURCHASE_REQUEST":
-		err = exec.QueryRow(ctx, `SELECT pr.purchase_request_number, pr.status, pr.created_at, o.name, '', 0::text,
+		err = exec.QueryRow(ctx, `SELECT pr.purchase_request_number, pr.status, pr.created_at, o.name, o.code, '', 0::text,
 			CASE pr.purpose
 				WHEN 'STOCK_REPLENISHMENT' THEN 'Penambahan Stok'
 				WHEN 'OUTLET_REQUISITION' THEN 'Permintaan Cabang'
@@ -159,75 +174,170 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			CASE pr.urgency
 				WHEN 'URGENT' THEN 'Mendesak'
 				WHEN 'EMERGENCY' THEN 'Darurat'
-				ELSE 'Normal' END
+				ELSE 'Normal' END,
+			(SELECT COUNT(*) FROM purchasing.purchase_request_items pri WHERE pri.purchase_request_id = pr.id),
+			COALESCE(pr.item_request_id::text, '')
 			FROM purchasing.purchase_requests pr JOIN master.outlets o ON o.id = pr.destination_outlet_id
 			WHERE pr.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.ItemRequestID)
 	case "PURCHASE_ORDER":
-		err = exec.QueryRow(ctx, `SELECT po.purchase_order_number, po.status, po.created_at, o.name, v.name,
-			po.total_amount::text, 'Pesanan pembelian'
+		err = exec.QueryRow(ctx, `SELECT po.purchase_order_number, po.status, po.created_at, o.name, o.code, v.name,
+			po.total_amount::text, 'Pesanan pembelian',
+			(SELECT COUNT(*) FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+			COALESCE((SELECT vb.id::text FROM purchasing.vendor_bills vb WHERE vb.purchase_order_id = po.id ORDER BY vb.created_at LIMIT 1), '')
 			FROM purchasing.purchase_orders po
 			JOIN master.outlets o ON o.id = po.destination_outlet_id
 			JOIN master.vendors v ON v.id = po.vendor_id
 			WHERE po.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.VendorBillID)
 	case "GOODS_RECEIPT":
-		err = exec.QueryRow(ctx, `SELECT gr.goods_receipt_number, gr.status, gr.received_at, o.name, v.name,
-			0::text, 'Penerimaan barang'
+		err = exec.QueryRow(ctx, `SELECT gr.goods_receipt_number, gr.status, gr.received_at, o.name, o.code, v.name,
+			COALESCE((SELECT SUM(gri.quantity_accepted * poi.unit_price)
+				FROM purchasing.goods_receipt_items gri
+				JOIN purchasing.purchase_order_items poi ON poi.id = gri.purchase_order_item_id
+				WHERE gri.goods_receipt_id = gr.id), 0)::text,
+			'Penerimaan barang',
+			(SELECT COUNT(*) FROM purchasing.goods_receipt_items gri WHERE gri.goods_receipt_id = gr.id),
+			gr.purchase_order_id::text,
+			(SELECT COUNT(*) FROM purchasing.goods_receipts gr2
+				WHERE gr2.purchase_order_id = gr.purchase_order_id
+				  AND gr2.received_at <= gr.received_at AND gr2.status <> 'CANCELLED'),
+			COALESCE((SELECT s.shipment_number FROM delivery.shipments s
+				WHERE s.reference_type = 'GOODS_RECEIPT' AND s.reference_id = gr.id
+				ORDER BY s.created_at LIMIT 1), '')
 			FROM purchasing.goods_receipts gr
 			JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
 			JOIN master.outlets o ON o.id = gr.destination_outlet_id
 			JOIN master.vendors v ON v.id = po.vendor_id
 			WHERE gr.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.PurchaseOrderID, &node.DeliverySequence, &node.PairedDocumentNumber)
+		if node.PairedDocumentNumber != "" {
+			node.PairGroup = node.DocumentNumber
+		}
 	case "STOCK_TRANSFER":
-		err = exec.QueryRow(ctx, `SELECT st.transfer_number, st.status, st.requested_at, so.name, '', 0::text,
-			'Transfer antar-cabang'
-			FROM inventory.stock_transfers st JOIN master.outlets so ON so.id = st.source_outlet_id
+		err = exec.QueryRow(ctx, `SELECT st.transfer_number, st.status, st.requested_at, so.name, so.code, '', 0::text,
+			'Transfer antar-cabang',
+			(SELECT COUNT(*) FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = st.id),
+			COALESCE(st.source_purchase_order_id::text, ''),
+			COALESCE(st.item_request_id::text, ''),
+			COALESCE(st.shipment_id::text, ''),
+			so.name, ta.name,
+			COALESCE((SELECT s.shipment_number FROM delivery.shipments s
+				WHERE s.reference_type = 'STOCK_TRANSFER' AND s.reference_id = st.id
+				ORDER BY s.created_at LIMIT 1), '')
+			FROM inventory.stock_transfers st
+			JOIN master.outlets so ON so.id = st.source_outlet_id
+			JOIN master.outlets ta ON ta.id = st.target_outlet_id
 			WHERE st.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.SourcePurchaseOrderID, &node.ItemRequestID, &node.ShipmentID,
+			&node.SourceOutletName, &node.TargetOutletName, &node.RelatedDocument)
 	case "SHIPMENT":
 		err = exec.QueryRow(ctx, `SELECT s.shipment_number, s.status, s.created_at,
-			COALESCE(so.name, to2.name, ''), cr.name,
+			COALESCE(so.name, ta.name, ''), COALESCE(so.code, ta.code, ''), cr.name,
 			COALESCE((SELECT SUM(fc.amount) FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id), 0)::text,
-			COALESCE(s.tracking_number, 'Surat jalan')
+			COALESCE(NULLIF(s.tracking_number, ''), 'Surat jalan'),
+			(SELECT COUNT(*) FROM delivery.shipment_items si WHERE si.shipment_id = s.id),
+			s.reference_type, s.reference_id::text,
+			COALESCE(so.name, ''), COALESCE(ta.name, ''),
+			COALESCE(st.source_purchase_order_id::text, ''),
+			COALESCE((CASE s.reference_type
+				WHEN 'GOODS_RECEIPT' THEN (SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.id = s.reference_id)
+				WHEN 'PURCHASE_ORDER' THEN (SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = s.reference_id ORDER BY gr.received_at DESC LIMIT 1)
+				ELSE ''
+			END), '')
 			FROM delivery.shipments s
 			JOIN master.couriers cr ON cr.id = s.courier_id
 			LEFT JOIN master.outlets so ON so.id = s.source_outlet_id
-			LEFT JOIN master.outlets to2 ON to2.id = s.target_outlet_id
+			LEFT JOIN master.outlets ta ON ta.id = s.target_outlet_id
+			LEFT JOIN inventory.stock_transfers st
+				ON s.reference_type = 'STOCK_TRANSFER' AND st.id = s.reference_id
 			WHERE s.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.ReferenceType, &node.ReferenceID, &node.SourceOutletName, &node.TargetOutletName,
+			&node.SourcePurchaseOrderID, &node.PairedDocumentNumber)
+		if node.ReferenceType == "PURCHASE_ORDER" {
+			node.PurchaseOrderID = node.ReferenceID
+		}
+		if node.ReferenceType == "GOODS_RECEIPT" {
+			node.GoodsReceiptID = node.ReferenceID
+			node.PairGroup = node.PairedDocumentNumber
+		}
 	case "VENDOR_BILL":
-		err = exec.QueryRow(ctx, `SELECT vb.vendor_bill_number, vb.payment_status, vb.created_at, o.name, v.name,
-			vb.total_amount::text, 'Faktur pemasok ' || vb.vendor_invoice_number
+		err = exec.QueryRow(ctx, `SELECT vb.vendor_bill_number, vb.payment_status, vb.created_at, o.name, o.code, v.name,
+			vb.total_amount::text, 'Faktur pemasok ' || vb.vendor_invoice_number, 0,
+			vb.purchase_order_id::text, vb.vendor_invoice_number,
+			COALESCE(twm.match_status, 'PENDING'), COALESCE(twm.goods_receipt_id::text, '')
 			FROM purchasing.vendor_bills vb
 			JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
 			JOIN master.outlets o ON o.id = po.destination_outlet_id
 			JOIN master.vendors v ON v.id = vb.vendor_id
+			LEFT JOIN purchasing.three_way_matches twm ON twm.vendor_bill_id = vb.id
 			WHERE vb.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.PurchaseOrderID, &node.InvoiceNumber, &node.MatchStatus, &node.GoodsReceiptID)
 	case "DEBIT_NOTE":
-		err = exec.QueryRow(ctx, `SELECT dn.debit_note_number, dn.status, dn.created_at, o.name, v.name,
-			dn.total_amount::text, 'Nota debit / retur ' || dn.return_reason
+		err = exec.QueryRow(ctx, `SELECT dn.debit_note_number, dn.status, dn.created_at, o.name, o.code, v.name,
+			dn.total_amount::text,
+			'Nota debit / retur ' || CASE dn.return_reason
+				WHEN 'DAMAGED_GOODS' THEN 'barang rusak'
+				WHEN 'WRONG_ITEM' THEN 'salah kirim'
+				WHEN 'OVER_BILLED' THEN 'kelebihan tagih'
+				WHEN 'EXPIRED' THEN 'kedaluwarsa'
+				ELSE 'lainnya' END,
+			(SELECT COUNT(*) FROM purchasing.debit_note_items dni WHERE dni.debit_note_id = dn.id),
+			COALESCE(dn.goods_receipt_id::text, ''), COALESCE(dn.vendor_bill_id::text, '')
 			FROM purchasing.debit_notes dn
 			JOIN master.outlets o ON o.id = dn.outlet_id
 			JOIN master.vendors v ON v.id = dn.vendor_id
 			WHERE dn.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.GoodsReceiptID, &node.VendorBillID)
 	case "STOCK_WRITE_OFF":
-		err = exec.QueryRow(ctx, `SELECT w.write_off_number, w.status, w.created_at, o.name, '', 0::text,
-			'Pemusnahan stok - ' || w.write_off_reason
+		err = exec.QueryRow(ctx, `SELECT w.write_off_number, w.status, w.created_at, o.name, o.code, '', 
+			w.total_cost_of_goods_sold_loss::text,
+			'Pemusnahan stok - ' || CASE w.write_off_reason
+				WHEN 'EXPIRED' THEN 'kedaluwarsa'
+				WHEN 'DAMAGED_IN_STORAGE' THEN 'rusak di penyimpanan'
+				WHEN 'CONTAMINATED' THEN 'terkontaminasi'
+				WHEN 'OPENED_VIAL_LEFTOVER' THEN 'sisa vial terbuka'
+				WHEN 'RECALLED_NON_RETURNABLE' THEN 'penarikan tidak dapat diretur'
+				ELSE 'lainnya' END,
+			(SELECT COUNT(*) FROM waste.stock_write_off_items swi WHERE swi.stock_write_off_id = w.id),
+			COALESCE(w.source_type, ''), COALESCE(w.source_document_id::text, ''),
+			COALESCE((SELECT m.manifest_number FROM waste.clinical_waste_logs l
+				JOIN waste.waste_manifest_items mi ON mi.clinical_waste_log_id = l.id
+				JOIN waste.waste_manifests m ON m.id = mi.waste_manifest_id
+				WHERE l.source_type = 'STOCK_WRITE_OFF' AND l.source_document_id = w.id
+				ORDER BY m.created_at DESC LIMIT 1), '')
 			FROM waste.stock_write_offs w JOIN master.outlets o ON o.id = w.outlet_id
 			WHERE w.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
+			&node.ReferenceType, &node.ReferenceID, &node.RelatedDocument)
+	case "STOCK_OPNAME":
+		err = exec.QueryRow(ctx, `SELECT c.count_number, c.status, COALESCE(c.counted_at, c.created_at), o.name, o.code, '', 0::text,
+			'Stock opname ' || CASE c.count_type
+				WHEN 'FULL' THEN 'menyeluruh'
+				WHEN 'CYCLE' THEN 'siklus'
+				WHEN 'SPOT' THEN 'spot'
+				ELSE 'lainnya' END,
+			(SELECT COUNT(*) FROM inventory.stock_count_items sci WHERE sci.stock_count_id = c.id)
+			FROM inventory.stock_counts c JOIN master.outlets o ON o.id = c.outlet_id
+			WHERE c.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount)
 	case "WASTE_MANIFEST":
-		err = exec.QueryRow(ctx, `SELECT m.manifest_number, m.status, m.created_at, o.name, v.name,
-			m.total_weight_kilogram::text, COALESCE(m.festronik_manifest_number, 'Manifest pengangkutan B3')
+		err = exec.QueryRow(ctx, `SELECT m.manifest_number, m.status, m.created_at, o.name, o.code, v.name,
+			m.total_weight_kilogram::text,
+			COALESCE(m.festronik_manifest_number, 'Manifest pengangkutan B3'),
+			(SELECT COUNT(*) FROM waste.waste_manifest_items mi WHERE mi.waste_manifest_id = m.id)
 			FROM waste.waste_manifests m
 			JOIN master.outlets o ON o.id = m.outlet_id
 			JOIN master.vendors v ON v.id = m.transporter_vendor_id
 			WHERE m.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
-			&node.OutletName, &node.VendorName, &amount, &node.Description)
+			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount)
 	default:
 		return nil, fmt.Errorf("%w: jenis dokumen %s belum didukung", ErrNotFound, documentType)
 	}
@@ -238,8 +348,15 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 		return nil, fmt.Errorf("muat dokumen alur: %w", err)
 	}
 	node.Amount = dec(amount)
+	if node.PairGroup == "" && (documentType == "GOODS_RECEIPT" || documentType == "SHIPMENT") {
+		node.PairGroup = node.DocumentNumber
+	}
 	return node, nil
 }
+
+// -----------------------------------------------------------------------------
+// MANY-TO-MANY RELATIONS
+// -----------------------------------------------------------------------------
 
 // Neighbors returns directly related documents with a human-readable relation
 // label. It never exposes raw UUIDs to the UI.
@@ -269,26 +386,26 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("PURCHASE_REQUEST", prID, "Dipenuhi melalui pembelian")
 		}
 		rows.Close()
-		rows, err = exec.Query(ctx, `SELECT id::text, purchase_request_number FROM purchasing.purchase_requests WHERE item_request_id = $1::uuid`, id)
+		rows, err = exec.Query(ctx, `SELECT id::text FROM purchasing.purchase_requests WHERE item_request_id = $1::uuid`, id)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var prID, number string
-			if err := rows.Scan(&prID, &number); err != nil {
+			var prID string
+			if err := rows.Scan(&prID); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			add("PURCHASE_REQUEST", prID, "Permintaan pembelian turunan")
 		}
 		rows.Close()
-		rows, err = exec.Query(ctx, `SELECT id::text, transfer_number FROM inventory.stock_transfers WHERE item_request_id = $1::uuid`, id)
+		rows, err = exec.Query(ctx, `SELECT id::text FROM inventory.stock_transfers WHERE item_request_id = $1::uuid`, id)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var transferID, number string
-			if err := rows.Scan(&transferID, &number); err != nil {
+			var transferID string
+			if err := rows.Scan(&transferID); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -445,7 +562,11 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			FROM purchasing.goods_receipt_items gri
 			JOIN waste.stock_write_off_items swi ON swi.batch_id = gri.batch_id
 			JOIN waste.stock_write_offs w ON w.id = swi.stock_write_off_id
-			WHERE gri.goods_receipt_id = $1::uuid`, id)
+			WHERE gri.goods_receipt_id = $1::uuid
+			UNION
+			SELECT w.id::text FROM waste.stock_write_offs w
+			WHERE w.source_type IN ('GOODS_RECEIPT_REJECTION', 'DELIVERY_POD')
+			  AND w.source_document_id = $1::uuid`, id)
 		if err != nil {
 			return nil, err
 		}
@@ -467,6 +588,21 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		if itemRequestID != nil {
 			add("ITEM_REQUEST", *itemRequestID, "Memenuhi permintaan barang")
 		}
+		irRows, err := exec.Query(ctx, `SELECT DISTINCT item_request_id::text
+			FROM inventory.item_request_fulfillments
+			WHERE stock_transfer_id = $1::uuid AND item_request_id IS NOT NULL`, id)
+		if err != nil {
+			return nil, err
+		}
+		for irRows.Next() {
+			var irID string
+			if err := irRows.Scan(&irID); err != nil {
+				irRows.Close()
+				return nil, err
+			}
+			add("ITEM_REQUEST", irID, "Memenuhi permintaan barang")
+		}
+		irRows.Close()
 		if poID != nil {
 			add("PURCHASE_ORDER", *poID, "Berasal dari PO pusat")
 		}
@@ -494,6 +630,35 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		if referenceID != "" {
 			add(referenceType, referenceID, "Mengirim dokumen referensi")
 		}
+		wofRows, err := exec.Query(ctx, `SELECT id::text FROM waste.stock_write_offs
+			WHERE source_type = 'DELIVERY_POD' AND source_document_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for wofRows.Next() {
+			var wofID string
+			if err := wofRows.Scan(&wofID); err != nil {
+				wofRows.Close()
+				return nil, err
+			}
+			add("STOCK_WRITE_OFF", wofID, "Barang rusak dalam perjalanan")
+		}
+		wofRows.Close()
+	case "STOCK_OPNAME":
+		rows, err := exec.Query(ctx, `SELECT id::text FROM waste.stock_write_offs
+			WHERE source_type = 'STOCK_OPNAME' AND source_document_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var wofID string
+			if err := rows.Scan(&wofID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("STOCK_WRITE_OFF", wofID, "Temuan rusak atau kedaluwarsa")
+		}
+		rows.Close()
 	case "VENDOR_BILL":
 		var poID string
 		var grID *string
@@ -535,6 +700,36 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("VENDOR_BILL", *billID, "Mengurangi faktur")
 		}
 	case "STOCK_WRITE_OFF":
+		var sourceType, sourceID *string
+		if err := exec.QueryRow(ctx, `SELECT source_type, source_document_id::text
+			FROM waste.stock_write_offs WHERE id = $1::uuid`, id).Scan(&sourceType, &sourceID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if sourceID != nil {
+			switch strings.ToUpper(strings.TrimSpace(stringValuePtr(sourceType))) {
+			case "STOCK_OPNAME":
+				add("STOCK_OPNAME", *sourceID, "Berasal dari stock opname")
+			case "DELIVERY_POD":
+				add("SHIPMENT", *sourceID, "Berasal dari bukti terima pengiriman")
+			case "GOODS_RECEIPT_REJECTION":
+				add("GOODS_RECEIPT", *sourceID, "Berasal dari penolakan QC penerimaan")
+			}
+			if strings.EqualFold(stringValuePtr(sourceType), "GOODS_RECEIPT_REJECTION") {
+				debitRows, err := exec.Query(ctx, `SELECT id::text FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, *sourceID)
+				if err != nil {
+					return nil, err
+				}
+				for debitRows.Next() {
+					var debitID string
+					if err := debitRows.Scan(&debitID); err != nil {
+						debitRows.Close()
+						return nil, err
+					}
+					add("DEBIT_NOTE", debitID, "Dikreditkan melalui nota debit")
+				}
+				debitRows.Close()
+			}
+		}
 		rows, err := exec.Query(ctx, `SELECT DISTINCT gr.id::text
 			FROM waste.stock_write_off_items swi
 			JOIN purchasing.goods_receipt_items gri ON gri.batch_id = swi.batch_id
@@ -544,12 +739,12 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			return nil, err
 		}
 		for rows.Next() {
-			var grID string
-			if err := rows.Scan(&grID); err != nil {
+			var grID2 string
+			if err := rows.Scan(&grID2); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			add("GOODS_RECEIPT", grID, "Berasal dari penerimaan barang")
+			add("GOODS_RECEIPT", grID2, "Berasal dari penerimaan barang")
 		}
 		rows.Close()
 		rows, err = exec.Query(ctx, `SELECT DISTINCT m.id::text
@@ -589,4 +784,325 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		rows.Close()
 	}
 	return out, nil
+}
+
+// -----------------------------------------------------------------------------
+// ITEM-LEVEL MATRICES
+// -----------------------------------------------------------------------------
+
+type ThreeWayItemRow struct {
+	POID                string
+	PONumber            string
+	PRID                string
+	PRNumber            string
+	IRID                string
+	IRNumber            string
+	ItemType            string
+	ProductID           *int
+	IngredientID        *int
+	ItemCode            string
+	ItemName            string
+	UnitCode            string
+	POQuantity          decimal.Decimal
+	POUnitPrice         decimal.Decimal
+	POAmount            decimal.Decimal
+	GRNQuantity         decimal.Decimal
+	GRNAmount           decimal.Decimal
+	GRNNumbers          []string
+	GRNRejectedQuantity decimal.Decimal
+}
+
+func (r *Repository) LoadThreeWayItemRows(ctx context.Context, exec DBTX, purchaseOrderIDs []string) ([]ThreeWayItemRow, error) {
+	if len(purchaseOrderIDs) == 0 {
+		return []ThreeWayItemRow{}, nil
+	}
+	rows, err := exec.Query(ctx, `SELECT po.id::text, po.purchase_order_number,
+		COALESCE(pr.id::text, ''), COALESCE(pr.purchase_request_number, ''),
+		COALESCE(ir.id::text, ''), COALESCE(ir.item_request_number, ''),
+		poi.item_type, poi.product_id, poi.ingredient_id,
+		COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''), COALESCE(u.code, ''),
+		poi.quantity_ordered::text, poi.unit_price::text, (poi.quantity_ordered * poi.unit_price)::text,
+		COALESCE(g.grn_qty, 0)::text, COALESCE(g.grn_amount, 0)::text,
+		COALESCE(g.grn_numbers, ARRAY[]::text[]), COALESCE(g.rejected_qty, 0)::text
+		FROM purchasing.purchase_order_items poi
+		JOIN purchasing.purchase_orders po ON po.id = poi.purchase_order_id
+		LEFT JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+		LEFT JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
+		LEFT JOIN inventory.item_requests ir ON ir.id = pr.item_request_id
+		LEFT JOIN master.products p ON p.id = poi.product_id
+		LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
+		LEFT JOIN master.units u ON u.id = poi.unit_id
+		LEFT JOIN (
+			SELECT gri.purchase_order_item_id,
+			       SUM(gri.quantity_accepted) AS grn_qty,
+			       SUM(gri.quantity_accepted * poi2.unit_price) AS grn_amount,
+			       ARRAY_AGG(DISTINCT gr.goods_receipt_number) AS grn_numbers,
+			       SUM(gri.quantity_rejected) AS rejected_qty
+			FROM purchasing.goods_receipt_items gri
+			JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id
+			JOIN purchasing.purchase_order_items poi2 ON poi2.id = gri.purchase_order_item_id
+			WHERE gr.status IN ('RECEIVED', 'INSPECTED', 'RETURNED_PARTIAL')
+			GROUP BY gri.purchase_order_item_id
+		) g ON g.purchase_order_item_id = poi.id
+		WHERE po.id = ANY($1::uuid[])
+		ORDER BY po.purchase_order_number, COALESCE(p.name, i.name)`, purchaseOrderIDs)
+	if err != nil {
+		return nil, fmt.Errorf("muat matriks item three-way: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ThreeWayItemRow, 0)
+	for rows.Next() {
+		var row ThreeWayItemRow
+		var poQty, poPrice, poAmount, grnQty, grnAmount, rejected string
+		if err := rows.Scan(&row.POID, &row.PONumber, &row.PRID, &row.PRNumber, &row.IRID, &row.IRNumber,
+			&row.ItemType, &row.ProductID, &row.IngredientID, &row.ItemCode, &row.ItemName, &row.UnitCode,
+			&poQty, &poPrice, &poAmount, &grnQty, &grnAmount, &row.GRNNumbers, &rejected); err != nil {
+			return nil, err
+		}
+		row.POQuantity = dec(poQty)
+		row.POUnitPrice = dec(poPrice)
+		row.POAmount = dec(poAmount)
+		row.GRNQuantity = dec(grnQty)
+		row.GRNAmount = dec(grnAmount)
+		row.GRNRejectedQuantity = dec(rejected)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+type BillRow struct {
+	PurchaseOrderID string
+	BillNumber      string
+	TotalAmount     decimal.Decimal
+	CreditedAmount  decimal.Decimal
+	PaymentStatus   string
+	MatchStatus     string
+}
+
+func (r *Repository) LoadBillRows(ctx context.Context, exec DBTX, purchaseOrderIDs []string) ([]BillRow, error) {
+	if len(purchaseOrderIDs) == 0 {
+		return []BillRow{}, nil
+	}
+	rows, err := exec.Query(ctx, `SELECT vb.purchase_order_id::text, vb.vendor_bill_number,
+		vb.total_amount::text, vb.credited_amount::text, vb.payment_status,
+		COALESCE(twm.match_status, 'PENDING')
+		FROM purchasing.vendor_bills vb
+		LEFT JOIN purchasing.three_way_matches twm ON twm.vendor_bill_id = vb.id
+		WHERE vb.purchase_order_id = ANY($1::uuid[])
+		ORDER BY vb.created_at`, purchaseOrderIDs)
+	if err != nil {
+		return nil, fmt.Errorf("muat faktur pemasok pada alur: %w", err)
+	}
+	defer rows.Close()
+	out := make([]BillRow, 0)
+	for rows.Next() {
+		var row BillRow
+		var total, credited string
+		if err := rows.Scan(&row.PurchaseOrderID, &row.BillNumber, &total, &credited, &row.PaymentStatus, &row.MatchStatus); err != nil {
+			return nil, err
+		}
+		row.TotalAmount = dec(total)
+		row.CreditedAmount = dec(credited)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+type DebitNoteItemRow struct {
+	DebitNoteNumber string
+	ItemType        string
+	ProductID       *int
+	IngredientID    *int
+	Quantity        decimal.Decimal
+	Amount          decimal.Decimal
+}
+
+func (r *Repository) LoadDebitNoteItemRows(ctx context.Context, exec DBTX, debitNoteIDs []string) ([]DebitNoteItemRow, error) {
+	if len(debitNoteIDs) == 0 {
+		return []DebitNoteItemRow{}, nil
+	}
+	rows, err := exec.Query(ctx, `SELECT dn.debit_note_number, dni.item_type, dni.product_id, dni.ingredient_id,
+		SUM(dni.quantity_returned)::text, SUM(dni.subtotal_amount)::text
+		FROM purchasing.debit_note_items dni
+		JOIN purchasing.debit_notes dn ON dn.id = dni.debit_note_id
+		WHERE dn.id = ANY($1::uuid[])
+		GROUP BY dn.debit_note_number, dni.item_type, dni.product_id, dni.ingredient_id`, debitNoteIDs)
+	if err != nil {
+		return nil, fmt.Errorf("muat item nota debit pada alur: %w", err)
+	}
+	defer rows.Close()
+	out := make([]DebitNoteItemRow, 0)
+	for rows.Next() {
+		var row DebitNoteItemRow
+		var qty, amount string
+		if err := rows.Scan(&row.DebitNoteNumber, &row.ItemType, &row.ProductID, &row.IngredientID, &qty, &amount); err != nil {
+			return nil, err
+		}
+		row.Quantity = dec(qty)
+		row.Amount = dec(amount)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+type TransferDestinationRow struct {
+	PurchaseOrderID string
+	TransferNumber  string
+	OutletName      string
+	ItemType        string
+	ProductID       *int
+	IngredientID    *int
+	Quantity        decimal.Decimal
+}
+
+func (r *Repository) LoadTransferDestinationRows(ctx context.Context, exec DBTX, purchaseOrderIDs []string) ([]TransferDestinationRow, error) {
+	if len(purchaseOrderIDs) == 0 {
+		return []TransferDestinationRow{}, nil
+	}
+	rows, err := exec.Query(ctx, `SELECT st.source_purchase_order_id::text, st.transfer_number, o.name,
+		sti.item_type, sti.product_id, sti.ingredient_id, sti.quantity_requested::text
+		FROM inventory.stock_transfers st
+		JOIN inventory.stock_transfer_items sti ON sti.stock_transfer_id = st.id
+		JOIN master.outlets o ON o.id = st.target_outlet_id
+		WHERE st.source_purchase_order_id = ANY($1::uuid[])
+		ORDER BY st.transfer_number`, purchaseOrderIDs)
+	if err != nil {
+		return nil, fmt.Errorf("muat distribusi pasca-GRN: %w", err)
+	}
+	defer rows.Close()
+	out := make([]TransferDestinationRow, 0)
+	for rows.Next() {
+		var row TransferDestinationRow
+		var qty string
+		if err := rows.Scan(&row.PurchaseOrderID, &row.TransferNumber, &row.OutletName, &row.ItemType, &row.ProductID, &row.IngredientID, &qty); err != nil {
+			return nil, err
+		}
+		row.Quantity = dec(qty)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+type BranchFulfillmentRow struct {
+	IRID             string
+	IRNumber         string
+	OutletName       string
+	OutletCode       string
+	ItemType         string
+	ProductID        *int
+	IngredientID     *int
+	ItemCode         string
+	ItemName         string
+	UnitCode         string
+	Requested        decimal.Decimal
+	ViaTransfer      decimal.Decimal
+	ViaPR            decimal.Decimal
+	TransferReceived decimal.Decimal
+	ItemTransferred  decimal.Decimal
+	ItemPurchased    decimal.Decimal
+	ItemDelivered    decimal.Decimal
+}
+
+func (r *Repository) LoadBranchFulfillmentRows(ctx context.Context, exec DBTX, itemRequestIDs []string) ([]BranchFulfillmentRow, error) {
+	if len(itemRequestIDs) == 0 {
+		return []BranchFulfillmentRow{}, nil
+	}
+	rows, err := exec.Query(ctx, `SELECT ir.id::text, ir.item_request_number, o.name, o.code,
+		iri.item_type, iri.product_id, iri.ingredient_id,
+		COALESCE(p.sku, i.code, ''), COALESCE(p.name, i.name, ''), COALESCE(u.code, ''),
+		iri.quantity_requested::text,
+		COALESCE(SUM(CASE WHEN f.fulfillment_channel = 'STOCK_TRANSFER' THEN f.allocated_quantity ELSE 0 END), 0)::text,
+		COALESCE(SUM(CASE WHEN f.fulfillment_channel = 'PURCHASE_REQUEST' THEN f.allocated_quantity ELSE 0 END), 0)::text,
+		COALESCE(SUM(CASE WHEN f.fulfillment_channel = 'STOCK_TRANSFER' THEN COALESCE(sti.quantity_received, sti.quantity_sent, 0) ELSE 0 END), 0)::text,
+		iri.quantity_transferred::text, iri.quantity_purchased::text, iri.quantity_delivered::text
+		FROM inventory.item_request_items iri
+		JOIN inventory.item_requests ir ON ir.id = iri.item_request_id
+		JOIN master.outlets o ON o.id = ir.requesting_outlet_id
+		LEFT JOIN master.products p ON p.id = iri.product_id
+		LEFT JOIN master.ingredients i ON i.id = iri.ingredient_id
+		LEFT JOIN master.units u ON u.id = iri.unit_id
+		LEFT JOIN inventory.item_request_fulfillments f ON f.item_request_item_id = iri.id
+		LEFT JOIN inventory.stock_transfer_items sti ON sti.id = f.stock_transfer_item_id
+		WHERE ir.id = ANY($1::uuid[])
+		GROUP BY ir.id, ir.item_request_number, o.name, o.code, iri.id, iri.item_type, iri.product_id, iri.ingredient_id,
+		         p.sku, i.code, p.name, i.name, u.code, iri.quantity_requested,
+		         iri.quantity_transferred, iri.quantity_purchased, iri.quantity_delivered
+		ORDER BY ir.item_request_number, COALESCE(p.name, i.name)`, itemRequestIDs)
+	if err != nil {
+		return nil, fmt.Errorf("muat pemenuhan cabang: %w", err)
+	}
+	defer rows.Close()
+	out := make([]BranchFulfillmentRow, 0)
+	for rows.Next() {
+		var row BranchFulfillmentRow
+		var requested, viaTransfer, viaPR, received, itemTransferred, itemPurchased, itemDelivered string
+		if err := rows.Scan(&row.IRID, &row.IRNumber, &row.OutletName, &row.OutletCode,
+			&row.ItemType, &row.ProductID, &row.IngredientID, &row.ItemCode, &row.ItemName, &row.UnitCode,
+			&requested, &viaTransfer, &viaPR, &received, &itemTransferred, &itemPurchased, &itemDelivered); err != nil {
+			return nil, err
+		}
+		row.Requested = dec(requested)
+		row.ViaTransfer = dec(viaTransfer)
+		row.ViaPR = dec(viaPR)
+		row.TransferReceived = dec(received)
+		row.ItemTransferred = dec(itemTransferred)
+		row.ItemPurchased = dec(itemPurchased)
+		row.ItemDelivered = dec(itemDelivered)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+type AuditRow struct {
+	EntityID   string
+	EntityType string
+	Action     string
+	ActorName  string
+	OccurredAt time.Time
+	Reason     string
+}
+
+func (r *Repository) LoadAuditRows(ctx context.Context, exec DBTX, entityIDs []string) ([]AuditRow, error) {
+	if len(entityIDs) == 0 {
+		return []AuditRow{}, nil
+	}
+	rows, err := exec.Query(ctx, `SELECT entity_id::text, entity_type, action,
+		COALESCE(NULLIF(actor_name, ''), 'Sistem'), created_at, COALESCE(reason, '')
+		FROM (
+			SELECT entity_id, entity_type, action, actor_name, created_at, reason
+			FROM purchasing.purchasing_audit_logs WHERE entity_id = ANY($1::uuid[])
+			UNION ALL
+			SELECT entity_id, entity_type::text, action, COALESCE(u.full_name, 'Sistem'), l.created_at, l.reason
+			FROM inventory.inventory_audit_logs l LEFT JOIN iam.users u ON u.id = l.actor_user_id
+			WHERE l.entity_id = ANY($1::uuid[])
+			UNION ALL
+			SELECT entity_id, entity_type, action, actor_name, created_at, reason
+			FROM delivery.delivery_audit_logs WHERE entity_id = ANY($1::uuid[])
+			UNION ALL
+			SELECT entity_id, entity_type, action, actor_name, created_at, reason
+			FROM waste.waste_audit_logs WHERE entity_id = ANY($1::uuid[])
+		) logs
+		ORDER BY created_at DESC
+		LIMIT 150`, entityIDs)
+	if err != nil {
+		return nil, fmt.Errorf("muat jejak audit alur: %w", err)
+	}
+	defer rows.Close()
+	out := make([]AuditRow, 0)
+	for rows.Next() {
+		var row AuditRow
+		if err := rows.Scan(&row.EntityID, &row.EntityType, &row.Action, &row.ActorName, &row.OccurredAt, &row.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func stringValuePtr(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

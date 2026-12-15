@@ -165,6 +165,7 @@ export interface ProofOfDeliveryRow {
   recipient_relation: string | null
   signature_image_url: string | null
   photo_proof_url: string | null
+  damage_evidence_photo_url: string | null
   latitude: DecimalValue | null
   longitude: DecimalValue | null
   notes: string | null
@@ -219,6 +220,14 @@ export interface ShipmentRow {
   freight_costs?: FreightCostRow[]
   cost_allocations?: CostAllocationRow[]
   proof_of_delivery?: ProofOfDeliveryRow | null
+  write_offs?: ShipmentWriteOff[]
+}
+
+export interface ShipmentWriteOff {
+  id: string
+  write_off_number: string
+  status: string
+  status_label: string
 }
 
 export interface ShipmentSummary {
@@ -305,6 +314,7 @@ export interface DeliverInput {
   recipient_relation: string | null
   signature_image_url: string | null
   photo_proof_url: string | null
+  damage_evidence_photo_url: string | null
   latitude: number | null
   longitude: number | null
   notes: string | null

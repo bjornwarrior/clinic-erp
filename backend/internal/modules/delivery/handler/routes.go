@@ -8,6 +8,8 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	inventoryrepository "github.com/username/project-erp/backend/internal/modules/inventory/repository"
 	inventoryservice "github.com/username/project-erp/backend/internal/modules/inventory/service"
+	wasterepository "github.com/username/project-erp/backend/internal/modules/waste/repository"
+	wasteservice "github.com/username/project-erp/backend/internal/modules/waste/service"
 )
 
 func init() {
@@ -16,7 +18,7 @@ func init() {
 
 // RegisterRoutes wires the delivery module under /api/v1/delivery.
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
-	inventoryTransfers := inventoryservice.New(inventoryrepository.New(db))
+	inventoryTransfers := inventoryservice.New(inventoryrepository.New(db), wasteservice.New(wasterepository.New(db)))
 	svc := service.New(repository.New(db), inventoryTransfers)
 	h := NewHandler(svc)
 	g := v1.Group("/delivery", mw.Authenticate)

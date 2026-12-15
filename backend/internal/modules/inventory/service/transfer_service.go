@@ -8,6 +8,8 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
+	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
+	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
 )
 
 func datePtr(raw *string) *string {
@@ -468,6 +470,7 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		unitCost     float64
 	}
 	receivedLayers := make([]receivedLayer, 0)
+	damagedLayers := make([]transferDamagedLayer, 0)
 
 	for _, line := range transfer.Items {
 		recvReq, ok := requestByItem[line.ID]
@@ -534,6 +537,27 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 
 		if recvReq.QuantityDamaged > 0 {
+			// Damaged units physically arrive at the destination so they can be
+			// quarantined and reserved for destruction. The Real ATP drops to
+			// zero once the auto write-off reservation is created below.
+			if err := s.repo.EnsureStockRow(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, transfer.TargetOutletID, "MAIN", nil); err != nil {
+				return nil, err
+			}
+			if err := s.repo.AddBatchStock(ctx, tx, batch.ID, transfer.TargetOutletID, recvReq.QuantityDamaged); err != nil {
+				return nil, err
+			}
+			if err := s.repo.AddStock(ctx, tx, line.ItemType, line.ProductID, line.IngredientID,
+				transfer.TargetOutletID, "MAIN", recvReq.QuantityDamaged); err != nil {
+				return nil, err
+			}
+			damagedLayers = append(damagedLayers, transferDamagedLayer{
+				itemType:     line.ItemType,
+				productID:    line.ProductID,
+				ingredientID: line.IngredientID,
+				batchID:      batch.ID,
+				quantity:     recvReq.QuantityDamaged,
+				unitCost:     unitCost,
+			})
 			if movementWaste == nil {
 				wasteID, err := s.repo.InsertMovement(ctx, tx, movementNumber("TRFW"), nil, transfer.TargetOutletID, "WASTE",
 					strPtr("TRANSFER"), &transfer.TransferNumber, strPtr("Barang rusak dalam perjalanan transfer"), actorID)
@@ -634,6 +658,21 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 		if err := s.repo.InsertValuationLayer(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
 			transfer.TargetOutletID, &layer.batchID, layer.quantity, finalUnitCost, "FIFO", &receivedAt); err != nil {
+			return nil, err
+		}
+	}
+
+	// Damaged units receive their own valuation layers so the auto write-off can
+	// consume the correct cost when it is approved.
+	for _, layer := range damagedLayers {
+		batchID := layer.batchID
+		if err := s.repo.InsertValuationLayer(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
+			transfer.TargetOutletID, &batchID, layer.quantity, layer.unitCost, "FIFO", &receivedAt); err != nil {
+			return nil, err
+		}
+	}
+	if len(damagedLayers) > 0 {
+		if err := s.createTransferDamageWriteOff(ctx, tx, transfer, damagedLayers, req, actorID); err != nil {
 			return nil, err
 		}
 	}
@@ -801,4 +840,74 @@ func (s *Service) CancelTransfer(ctx context.Context, id, reason, actorID string
 		return nil, fmt.Errorf("commit pembatalan transfer: %w", err)
 	}
 	return result, nil
+}
+
+// transferDamagedLayer is one damaged line received at the destination outlet.
+type transferDamagedLayer struct {
+	itemType     string
+	productID    *int
+	ingredientID *int
+	batchID      string
+	quantity     float64
+	unitCost     float64
+}
+
+// createTransferDamageWriteOff opens a SUBMITTED write-off for damaged units
+// received through an internal transfer. The goods were added to destination
+// stock above, so the auto write-off reserves them and drops the Real ATP.
+func (s *Service) createTransferDamageWriteOff(ctx context.Context, tx repository.DBTX,
+	transfer *domain.TransferRow, layers []transferDamagedLayer,
+	req domain.TransferReceiveRequest, actorID string) error {
+	if s.writeOffs == nil || len(layers) == 0 {
+		return nil
+	}
+	companyID, err := s.repo.OutletCompanyID(ctx, tx, transfer.TargetOutletID)
+	if err != nil {
+		return err
+	}
+	items := make([]wastedomain.AutomatedWriteOffItem, 0, len(layers))
+	for _, layer := range layers {
+		weightGram := s.repo.ItemWeightGram(ctx, tx, layer.itemType, layer.productID, layer.ingredientID)
+		items = append(items, wastedomain.AutomatedWriteOffItem{
+			ItemType:        layer.itemType,
+			ProductID:       layer.productID,
+			IngredientID:    layer.ingredientID,
+			BatchID:         layer.batchID,
+			Quantity:        decimal.NewFromFloat(layer.quantity),
+			EstimatedWeight: decimal.NewFromFloat(layer.quantity * weightGram / 1000),
+		})
+	}
+	sourceID := transfer.ID
+	sourceNumber := transfer.TransferNumber
+	if req.ShipmentID != nil && strings.TrimSpace(*req.ShipmentID) != "" {
+		sourceID = strings.TrimSpace(*req.ShipmentID)
+	}
+	if req.ShipmentNumber != nil && strings.TrimSpace(*req.ShipmentNumber) != "" {
+		sourceNumber = strings.TrimSpace(*req.ShipmentNumber)
+	}
+	notes := "Barang rusak dalam perjalanan transfer " + transfer.TransferNumber
+	if req.CourierName != nil && strings.TrimSpace(*req.CourierName) != "" {
+		notes += " (kurir: " + strings.TrimSpace(*req.CourierName) + ")"
+	}
+	res, err := s.writeOffs.CreateAutomatedWriteOff(ctx, tx, wastedomain.AutomatedWriteOffInput{
+		CompanyID:            companyID,
+		OutletID:             transfer.TargetOutletID,
+		WriteOffReason:       "DAMAGED_IN_TRANSIT",
+		ReasonNotes:          notes,
+		EvidencePhotoURL:     req.DamageEvidencePhotoURL,
+		SourceType:           "DELIVERY_POD",
+		SourceDocumentID:     sourceID,
+		SourceDocumentNumber: sourceNumber,
+		Items:                items,
+	}, actorID)
+	if err != nil {
+		return err
+	}
+	return s.repo.InsertAudit(ctx, tx, "STOCK_TRANSFER", transfer.ID, "DAMAGE_WRITE_OFF", &transfer.TargetOutletID, actorID,
+		&notes, nil, auditIdentity(map[string]any{
+			"status":             res.Number,
+			"write_off_number":   res.Number,
+			"source_type":        "Bukti Terima Pengiriman",
+			"shipment_number":    sourceNumber,
+		}, transfer.TransferNumber, "", "", ""))
 }

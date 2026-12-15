@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/username/project-erp/backend/internal/shared/dbtx"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
@@ -23,11 +24,7 @@ var (
 
 // DBTX is the minimal executor contract so stock balances, ledger entries, and
 // audit rows can be committed inside one transaction.
-type DBTX interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+type DBTX = dbtx.DBTX
 
 type Repository struct {
 	db *pgxpool.Pool

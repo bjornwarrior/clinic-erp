@@ -261,6 +261,14 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
     await expect(page.locator('table').first()).toContainText('Nomor Pemusnahan')
     await expect(page.locator('table').first()).toContainText('Kerugian')
     await expectHumanFriendly(page)
+
+    // Deep link dari opname/POD/QC mengisi pencarian otomatis.
+    const firstNumber = (await page.locator('tbody tr td p.font-mono').first().innerText()).trim()
+    expect(firstNumber).toMatch(/^WOF-/)
+    await page.goto(`/waste/write-offs?search=${encodeURIComponent(firstNumber)}`)
+    await expect(page.getByLabel('Cari pemusnahan stok')).toHaveValue(firstNumber)
+    await expect(page.getByRole('row').filter({ hasText: firstNumber }).first()).toBeVisible()
+
     expect(errors).toEqual([])
   })
 

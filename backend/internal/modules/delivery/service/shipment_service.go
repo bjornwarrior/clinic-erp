@@ -554,6 +554,18 @@ func (s *Service) DeliverShipment(ctx context.Context, id string, input domain.D
 	if err != nil {
 		return err
 	}
+	anyDamaged := false
+	for _, item := range input.Items {
+		if item.QuantityDamaged.GreaterThan(decimal.Zero) {
+			anyDamaged = true
+			break
+		}
+	}
+	if anyDamaged {
+		if input.DamageEvidencePhotoURL == nil || strings.TrimSpace(*input.DamageEvidencePhotoURL) == "" {
+			return fmt.Errorf("%w: foto bukti kerusakan wajib diunggah saat terdapat barang rusak", ErrInvalidInput)
+		}
+	}
 	if shipment.ReferenceType == "STOCK_TRANSFER" && s.transfers != nil {
 		if err := s.receiveTransfer(ctx, shipment, input, actorID); err != nil {
 			return err
@@ -632,9 +644,18 @@ func (s *Service) receiveTransfer(ctx context.Context, shipment *domain.Shipment
 	if len(lines) == 0 {
 		return nil
 	}
+	shipmentID := shipment.ID
+	shipmentNumber := shipment.ShipmentNumber
+	courierName := shipment.CourierName
+	courierType := shipment.CourierType
 	_, err = s.transfers.ReceiveTransfer(ctx, transfer.ID, inventorydomain.TransferReceiveRequest{
-		Notes: input.Notes,
-		Items: lines,
+		Notes:                  input.Notes,
+		Items:                  lines,
+		ShipmentID:             &shipmentID,
+		ShipmentNumber:         &shipmentNumber,
+		DamageEvidencePhotoURL: input.DamageEvidencePhotoURL,
+		CourierName:            &courierName,
+		CourierType:            &courierType,
 	}, actorID)
 	return err
 }

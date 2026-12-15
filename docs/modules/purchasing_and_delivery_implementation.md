@@ -320,3 +320,45 @@ Verifikasi: `TestReferenceSearchAcrossDocumentTypes`,
 `TestBillingOptionsAndReturnableGRNSearch` PASS; Playwright
 `delivery-and-lineage.spec.ts` 8/8, `purchasing-module.spec.ts` 9/9, dan
 `inventory-module.spec.ts` 19/19 PASS.
+
+## 9. Visualisasi Alur Dokumen Terpadu Delapan Tahap (Desember 2026)
+
+Peta alur dokumen (`/supply-chain/lineage`, alias `/purchasing/three-way-matching`) kini menampilkan **delapan tahap horizontal** yang menyatukan seluruh siklus permintaan hingga limbah B3:
+
+1. **Item Request (IR)** — permintaan barang cabang.
+2. **Item Transit (Internal)** — pemenuhan dari stok pusat *tanpa PR*.
+3. **Purchase Request (PR)** — kebutuhan yang diteruskan ke pengadaan.
+4. **Purchase Order (PO)** — jangkar #1 three-way matching.
+5. **DO & GRN (1:1 Kirim)** — jangkar #2; setiap surat jalan dipasangkan dengan penerimaan barangnya.
+6. **Faktur & Nota Debit** — jangkar #3; nilai tagihan dan kredit retur per item.
+7. **Distribusi Pasca-GRN** — transfer stok ke cabang tujuan.
+8. **Limbah B3 & Write-Off** — pemusnahan stok dan manifest pengangkutan.
+
+Ringkasan empat KPI dihitung dari dokumen yang benar-benar terhubung: jumlah dokumen + rincian per jenis, status three-way matching beserta persentase kecocokan item, total nilai pengadaan + status penagihan, serta jumlah cabang tujuan + nilai nota debit/pemusnahan. Matriks bawah menyediakan tiga sudut pandang: kecocokan item PO↔GRN↔Faktur, rincian pemenuhan IR melalui transfer vs pengadaan, dan jejak audit kronologis lintas dokumen.
+
+Kanvas interaktif mendukung zoom 40%–200%, geser, sesuaikan layar, atur ulang posisi, sorot jalur relasi, fokus ke dokumen lain, dan unduh PNG/JPEG. Seluruh label memakai Bahasa Indonesia formal tanpa garis bawah, UUID mentah, atau dump JSON.
+
+```mermaid
+flowchart TB
+    subgraph Hulu
+      IR[IR] --> IT[IT]
+      IR --> PR[PR]
+    end
+    subgraph Pengadaan
+      PR --> PO[PO]
+    end
+    subgraph Penerimaan
+      PO --> DO[DO]
+      DO --> GRN[GRN]
+    end
+    subgraph Keuangan
+      GRN --> BILL[Faktur]
+      GRN --> DN[Nota Debit]
+    end
+    subgraph Hilir
+      GRN --> TRF[Transfer Pasca-GRN]
+      GRN --> WOF[Write-Off & Manifest B3]
+    end
+```
+
+Verifikasi: `go build`/`go vet`/`go test ./internal/modules/...` PASS; `npm run -s build` PASS; Playwright `delivery-and-lineage.spec.ts` **9/9 PASS**.

@@ -127,7 +127,10 @@ function cleanupTestData() {
         WHERE reference_number = '${MOVEMENT_REF}' OR notes LIKE 'E2E %' OR reference_number LIKE 'E2E-%'
        UNION
        SELECT id::text FROM inventory.item_batches WHERE product_id = ${testProductId}
-     );
+     )
+        OR COALESCE(new_values->>'batch_number', old_values->>'batch_number') IN (
+          SELECT batch_number FROM inventory.item_batches WHERE product_id = ${testProductId}
+        );
     DELETE FROM inventory.stock_movements
      WHERE reference_number = '${MOVEMENT_REF}' OR notes LIKE 'E2E %' OR reference_number LIKE 'E2E-%';
     DELETE FROM inventory.stock_movement_details
@@ -142,6 +145,20 @@ function cleanupTestData() {
     DELETE FROM inventory.stock_adjustment_items
      WHERE product_id = ${testProductId}
         OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    CREATE TEMP TABLE e2e_product_wofs AS
+      SELECT DISTINCT swo.id
+        FROM waste.stock_write_offs swo
+        JOIN waste.stock_write_off_items swoi ON swoi.stock_write_off_id = swo.id
+       WHERE swoi.product_id = ${testProductId}
+          OR swoi.batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
+    DELETE FROM waste.waste_manifest_items
+     WHERE clinical_waste_log_id IN (
+       SELECT id FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_product_wofs)
+     );
+    DELETE FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_product_wofs);
+    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id FROM e2e_product_wofs);
+    DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id IN (SELECT id FROM e2e_product_wofs);
+    DELETE FROM waste.stock_write_offs WHERE id IN (SELECT id FROM e2e_product_wofs);
     DELETE FROM inventory.stock_reservations
      WHERE product_id = ${testProductId}
         OR batch_id IN (SELECT id FROM inventory.item_batches WHERE product_id = ${testProductId});
@@ -187,6 +204,27 @@ function cleanupSprint32Data() {
     CREATE TEMP TABLE e2e_transfer_shipments AS
       SELECT shipment_id AS id FROM inventory.stock_transfers
        WHERE notes = '${TRANSFER_NOTE}' AND shipment_id IS NOT NULL;
+    CREATE TEMP TABLE e2e_transfer_wofs AS
+      SELECT DISTINCT swo.id
+        FROM waste.stock_write_offs swo
+       WHERE swo.source_document_id IN (SELECT id FROM e2e_transfer_shipments)
+          OR swo.source_document_id IN (SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}')
+          OR swo.id IN (
+            SELECT swoi.stock_write_off_id
+              FROM waste.stock_write_off_items swoi
+             WHERE swoi.stock_reservation_id IN (
+               SELECT id FROM inventory.stock_reservations
+                WHERE source_id IN (SELECT id FROM inventory.stock_transfers WHERE notes = '${TRANSFER_NOTE}')
+             )
+          );
+    DELETE FROM waste.waste_manifest_items
+     WHERE clinical_waste_log_id IN (
+       SELECT id FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_transfer_wofs)
+     );
+    DELETE FROM waste.clinical_waste_logs WHERE source_document_id IN (SELECT id FROM e2e_transfer_wofs);
+    DELETE FROM waste.waste_audit_logs WHERE entity_id IN (SELECT id FROM e2e_transfer_wofs);
+    DELETE FROM waste.stock_write_off_items WHERE stock_write_off_id IN (SELECT id FROM e2e_transfer_wofs);
+    DELETE FROM waste.stock_write_offs WHERE id IN (SELECT id FROM e2e_transfer_wofs);
     UPDATE inventory.stock_transfers SET shipment_id = NULL WHERE notes = '${TRANSFER_NOTE}';
     DELETE FROM delivery.cost_allocations WHERE shipment_id IN (SELECT id FROM e2e_transfer_shipments);
     DELETE FROM delivery.proof_of_deliveries WHERE shipment_id IN (SELECT id FROM e2e_transfer_shipments);
@@ -1132,6 +1170,8 @@ test('inter-branch transfer is created, approved, shipped and received with dama
     psql(`SELECT quantity_sent::text || '|' || quantity_received::text || '|' || quantity_damaged::text
             FROM inventory.stock_transfer_items WHERE stock_transfer_id = '${transferId}' LIMIT 1;`),
   ).toBe('2.0000|1.0000|1.0000')
+  // Both units physically arrive at the target: 1 good unit plus 1 damaged
+  // unit that is quarantined and reserved for destruction.
   expect(
     Number(
       psql(`SELECT COALESCE(SUM(bs.quantity), 0)::text
@@ -1139,7 +1179,20 @@ test('inter-branch transfer is created, approved, shipped and received with dama
               JOIN inventory.item_batches b ON b.id = bs.batch_id
              WHERE b.product_id = ${testProductId} AND bs.outlet_id = ${TARGET_OUTLET_ID};`),
     ),
-  ).toBe(1)
+  ).toBe(2)
+  // The damaged unit is locked by the auto write-off, so Real ATP only shows
+  // the good unit.
+  expect(
+    psql(`SELECT COALESCE(SUM(r.quantity), 0)::text
+            FROM inventory.stock_reservations r
+            JOIN inventory.item_batches b ON b.id = r.batch_id
+           WHERE b.product_id = ${testProductId} AND r.outlet_id = ${TARGET_OUTLET_ID}
+             AND r.status = 'ACTIVE';`),
+  ).toBe('1.0000')
+  expect(
+    psql(`SELECT COUNT(*)::text FROM waste.stock_write_offs
+            WHERE source_type = 'DELIVERY_POD' AND source_document_number = '${transferNumber}';`),
+  ).toBe('1')
   expect(
     psql(`SELECT COUNT(*)::text || '|' || COALESCE(SUM(amount), 0)::text
             FROM inventory.cost_adjustments
@@ -1173,9 +1226,10 @@ test('inter-branch transfer is created, approved, shipped and received with dama
 })
 
 test('batch page opens scoped to the active outlet and shows remaining vs initial per outlet', async ({ page }) => {
-  // The header outlet is the transfer target branch, which just received 1 of
-  // the 2 shipped units (FEFO picks the nearest-expiry batch that still has
-  // stock, so the received batch is resolved from the database).
+  // The header outlet is the transfer target branch, which just received both
+  // shipped units: 1 good unit plus 1 damaged unit that is quarantined and
+  // reserved for destruction (FEFO picks the nearest-expiry batch that still
+  // has stock, so the received batch is resolved from the database).
   const received = psql(
     `SELECT b.batch_number || '|' || bs.quantity::text || '|' || bs.initial_quantity::text || '|' || b.initial_quantity::text
        FROM inventory.batch_stocks bs
@@ -1185,9 +1239,20 @@ test('batch page opens scoped to the active outlet and shows remaining vs initia
   )
   const [receivedBatch, receivedQuantity, receivedInitial, globalInitial] = received.split('|')
   expect(receivedBatch).toBeTruthy()
-  expect(Number(receivedQuantity)).toBe(1)
-  expect(Number(receivedInitial)).toBe(1)
+  expect(Number(receivedQuantity)).toBe(2)
+  expect(Number(receivedInitial)).toBe(2)
   expect(Number(globalInitial)).toBe(5)
+
+  // The damaged unit is still physically present but locked so Real ATP only
+  // counts the good unit.
+  const quarantined = psql(
+    `SELECT COALESCE(SUM(r.quantity), 0)::text
+       FROM inventory.stock_reservations r
+       JOIN inventory.item_batches b ON b.id = r.batch_id
+      WHERE b.product_id = ${testProductId} AND r.outlet_id = ${TARGET_OUTLET_ID}
+        AND r.status = 'ACTIVE';`,
+  )
+  expect(Number(quarantined)).toBe(1)
 
   await page.addInitScript(
     ([accessKey, outletKey, accessValue, outletValue]) => {
@@ -1225,9 +1290,9 @@ test('batch page opens scoped to the active outlet and shows remaining vs initia
   const row = page.getByRole('row').filter({ hasText: receivedBatch }).first()
   await expect(row).toBeVisible()
   await expect(row).toContainText(TARGET_OUTLET_NAME)
-  // Per-outlet remaining / initial: 1 received of 1 inbound at this branch,
-  // not the global lot size of 5.
-  await expect(row.getByTestId('batch-quantity')).toHaveText(/^1\s*\/\s*1$/)
+  // Per-outlet remaining / initial: 2 received of 2 inbound at this branch
+  // (1 good + 1 damaged quarantined), not the global lot size of 5.
+  await expect(row.getByTestId('batch-quantity')).toHaveText(/^2\s*\/\s*2$/)
   await expect(row.locator('[title^="Total lot global"]')).toHaveAttribute('title', /Total lot global: 5/)
 
   await page.getByRole('button', { name: 'Reset Filter Batch' }).click()
@@ -1385,7 +1450,9 @@ test('valuation expands FIFO layers and a landed cost raises inventory value', a
     `SELECT vl.batch_id::text || '|' || b.batch_number
        FROM inventory.valuation_layers vl
        JOIN inventory.item_batches b ON b.id = vl.batch_id
-      WHERE vl.product_id = ${testProductId} AND vl.outlet_id = ${OUTLET_ID} AND vl.quantity_remaining > 0
+       JOIN inventory.batch_stocks bs ON bs.batch_id = vl.batch_id AND bs.outlet_id = ${OUTLET_ID}
+      WHERE vl.product_id = ${testProductId} AND vl.outlet_id = ${OUTLET_ID}
+        AND vl.quantity_remaining > 0 AND b.is_active = true
       ORDER BY b.batch_number
       LIMIT 1;`,
   )
@@ -1496,10 +1563,12 @@ test('audit cards surface document and batch numbers and search filters by them'
   )
   expect(transferNumber).toMatch(/^TRF-/)
 
+  // Newest audit entry of the active outlet that carries a batch number.
   const auditBatch = psql(
     `SELECT entity_type || '|' || COALESCE(new_values->>'batch_number', old_values->>'batch_number')
        FROM inventory.inventory_audit_logs
-      WHERE COALESCE(new_values->>'batch_number', old_values->>'batch_number') <> ''
+      WHERE outlet_id = ${OUTLET_ID}
+        AND COALESCE(new_values->>'batch_number', old_values->>'batch_number') <> ''
       ORDER BY created_at DESC LIMIT 1;`,
   )
   const [batchEntity, batchNumber] = auditBatch.split('|')
@@ -1527,4 +1596,74 @@ test('audit cards surface document and batch numbers and search filters by them'
   expect(cardText).not.toContain('_')
   expect(cardText).not.toMatch(UUID_PATTERN)
   expect(cardText).not.toContain('{"')
+})
+
+test('stock opname splits damaged units into a submitted write-off without an adjustment', async ({ page }) => {
+  await page.goto('/inventory/opname')
+  await page.waitForLoadState('networkidle')
+
+  await page.getByRole('button', { name: 'Mulai Sesi' }).first().click()
+  const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Mulai Sesi Stock Opname' })
+  await expect(createDialog).toBeVisible()
+  await createDialog.getByPlaceholder('Contoh: opname spot rak A').fill(OPNAME_NOTE)
+  await createDialog.getByRole('button', { name: 'Mulai Sesi' }).click()
+  await expect(createDialog).toHaveCount(0)
+
+  const countNumber = psql(
+    `SELECT count_number FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}' ORDER BY created_at DESC LIMIT 1;`,
+  )
+  const countId = psql(
+    `SELECT id FROM inventory.stock_counts WHERE notes = '${OPNAME_NOTE}' ORDER BY created_at DESC LIMIT 1;`,
+  )
+  expect(countNumber.length).toBeGreaterThan(0)
+
+  await page.getByLabel('Cari sesi opname').fill(countNumber)
+  const listRow = page.getByRole('row').filter({ hasText: countNumber }).first()
+  await expect(listRow).toBeVisible()
+  await listRow.getByRole('button', { name: 'Kertas Kerja' }).click()
+
+  const worksheet = page.locator('div.fixed.inset-0').filter({ hasText: countNumber })
+  await expect(worksheet).toBeVisible()
+  await expect(worksheet.getByRole('columnheader', { name: 'Fisik Baik' })).toBeVisible()
+  await expect(worksheet.getByRole('columnheader', { name: 'Rusak' })).toBeVisible()
+  await expect(worksheet.getByRole('columnheader', { name: 'Kedaluwarsa' })).toBeVisible()
+
+  const lineRow = worksheet.locator('tbody tr').filter({ hasText: TEST_NAME }).first()
+  await expect(lineRow).toBeVisible()
+  const goodInput = lineRow.getByLabel(`Fisik baik ${TEST_NAME}`)
+  const systemQty = Number(await goodInput.inputValue())
+  expect(systemQty).toBeGreaterThan(0)
+  // The split keeps the physical total equal to the system quantity, so no
+  // adjustment is generated while one damaged unit is quarantined.
+  await goodInput.fill(String(systemQty - 1))
+  await lineRow.getByLabel(`Barang rusak ${TEST_NAME}`).fill('1')
+
+  await worksheet.getByRole('button', { name: 'Setujui & Finalisasi Opname' }).click()
+  await expect(worksheet.getByText(/Opname selesai tanpa selisih/)).toBeVisible()
+
+  expect(psql(`SELECT status FROM inventory.stock_counts WHERE id = '${countId}';`)).toBe('RECONCILED')
+  expect(
+    psql(`SELECT COUNT(*)::text FROM inventory.stock_adjustments WHERE stock_count_id = '${countId}';`),
+  ).toBe('0')
+
+  const wofId = psql(
+    `SELECT id FROM waste.stock_write_offs WHERE source_type = 'STOCK_OPNAME' AND source_document_id = '${countId}' LIMIT 1;`,
+  )
+  const wofNumber = psql(
+    `SELECT write_off_number FROM waste.stock_write_offs WHERE source_type = 'STOCK_OPNAME' AND source_document_id = '${countId}' LIMIT 1;`,
+  )
+  expect(wofId.length).toBeGreaterThan(0)
+  expect(wofNumber).toMatch(/^WOF-/)
+  expect(
+    psql(`SELECT status || '|' || deducts_inventory || '|' || write_off_reason
+            FROM waste.stock_write_offs WHERE id = '${wofId}';`),
+  ).toBe('SUBMITTED|true|DAMAGED_IN_STORAGE')
+
+  // The write-off link and the quarantine banner surface in the posted sheet.
+  const link = worksheet.getByRole('link', { name: wofNumber })
+  await expect(link).toBeVisible()
+  await expect(worksheet.getByText(/telah dikarantina melalui pemusnahan stok/)).toBeVisible()
+
+  await link.click()
+  await expect(page).toHaveURL(new RegExp(`/waste/write-offs\\?search=${wofNumber}`))
 })

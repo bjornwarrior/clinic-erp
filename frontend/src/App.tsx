@@ -640,6 +640,16 @@ export function App() {
                 }
               />
               <Route
+                path="/purchasing/three-way-matching"
+                element={
+                  <ProtectedRoute permission="supply_chain:lineage:read">
+                    <DashboardLayout>
+                      <SupplyChainLineagePage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/waste/write-offs"
                 element={
                   <ProtectedRoute permission="waste:write_off:read">

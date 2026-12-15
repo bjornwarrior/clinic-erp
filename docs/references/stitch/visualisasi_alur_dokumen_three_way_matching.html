@@ -1,0 +1,1121 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Visualisasi Alur Dokumen &amp; Three-Way Matching — Glory Clinic ERP</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-blue': '#2563EB',
+        'primary-soft': '#EFF6FF',
+        'on-primary-soft': '#1E40AF',
+        'success': '#047857',
+        'on-success': '#FFFFFF',
+        'success-container': '#ECFDF5',
+        'on-success-container': '#065F46',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#F0F9FF',
+        'on-info-container': '#075985',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFFBEB',
+        'on-warning-container': '#92400E',
+        'muted-container': '#F1F5F9',
+        'on-muted-container': '#334155',
+        'light-primary': '#004AC6',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#2563EB',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#475569',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#E2E8F0',
+        'light-on-secondary-container': '#1E293B',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FEF2F2',
+        'light-on-error-container': '#991B1B',
+        'light-background': '#F8FAFC',
+        'light-on-background': '#0F172A',
+        'light-surface': '#F8FAFC',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F8FAFC',
+        'light-surface-container': '#F1F5F9',
+        'light-surface-container-high': '#E2E8F0',
+        'light-surface-container-highest': '#CBD5E1',
+        'light-on-surface': '#0F172A',
+        'light-on-surface-variant': '#475569',
+        'light-outline': '#64748B',
+        'light-outline-variant': '#E2E8F0',
+        'dark-primary': '#B4C5FF',
+        'dark-on-primary': '#002A78',
+        'dark-primary-container': '#2563EB',
+        'dark-on-primary-container': '#EEEFFF',
+        'dark-secondary': '#94A3B8',
+        'dark-on-secondary': '#0F172A',
+        'dark-secondary-container': '#1E293B',
+        'dark-on-secondary-container': '#E2E8F0',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#0F172A',
+        'dark-on-background': '#F8FAFC',
+        'dark-surface': '#0F172A',
+        'dark-surface-container-lowest': '#1E293B',
+        'dark-surface-container-low': '#1E293B',
+        'dark-surface-container': '#334155',
+        'dark-surface-container-high': '#475569',
+        'dark-surface-container-highest': '#64748B',
+        'dark-on-surface': '#F8FAFC',
+        'dark-on-surface-variant': '#CBD5E1',
+        'dark-outline': '#94A3B8',
+        'dark-outline-variant': '#334155',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '20px',
+        'section': '24px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-lg': ['22px', { lineHeight: '28px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '600' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'mono-sm': ['11px', { lineHeight: '16px', letterSpacing: '-0.1px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '150ms',
+        'surface-exit': '120ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@500;600&amp;family=Plus+Jakarta+Sans:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    /* Custom subtle scrollbar for horizontal DAG canvas */
+    .dag-scroll::-webkit-scrollbar { height: 8px; }
+    .dag-scroll::-webkit-scrollbar-track { background: #F1F5F9; border-radius: 9999px; }
+    .dag-scroll::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 9999px; }
+    .dag-scroll::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+  </style>
+</head>
+<body class="bg-light-background text-light-on-background font-body antialiased">
+
+  <div class="min-h-[1024px] flex bg-light-background" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- LEFT SIDEBAR (240px) -->
+    <aside class="w-[240px] shrink-0 min-h-[1024px] bg-light-surface-container-lowest border-r border-light-outline-variant flex flex-col justify-between" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="p-gutter-lg flex flex-col gap-gutter-xl">
+        <!-- Brand Logo -->
+        <div class="flex items-center gap-gutter-md px-gutter-xs">
+          <div class="w-8 h-8 rounded-DEFAULT bg-brand-blue text-light-on-primary flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">medical_services</span>
+          </div>
+          <div class="flex flex-col">
+            <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface leading-tight">Glory Clinic</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-primary uppercase tracking-wider">Medical ERP</span>
+          </div>
+        </div>
+
+        <!-- Navigation Menu -->
+        <nav aria-label="Navigasi Utama" class="flex flex-col gap-gutter-xs">
+          <a href="#dashboard" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">dashboard</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Dashboard</span>
+          </a>
+
+          <!-- Expanded Group: Pengadaan & Logistik -->
+          <div class="mt-gutter-xs">
+            <div class="flex items-center justify-between px-gutter-md py-gutter-sm text-light-on-surface">
+              <div class="flex items-center gap-gutter-md">
+                <span class="material-symbols-outlined text-[18px] text-brand-blue" aria-hidden="true">local_shipping</span>
+                <span data-design-text-token="title-sm" class="font-title text-title-sm">Pengadaan &amp; Logistik</span>
+              </div>
+              <span class="material-symbols-outlined text-[16px] text-light-outline" aria-hidden="true">expand_more</span>
+            </div>
+
+            <div class="ml-gutter-lg pl-gutter-md border-l border-light-outline-variant flex flex-col gap-0.5 mt-gutter-xs">
+              <a href="#ir" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Item Request</span>
+              </a>
+              <a href="#it" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Item Transit</span>
+              </a>
+              <a href="#pr" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Purchase Request</span>
+              </a>
+              <a href="#po" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Purchase Order</span>
+              </a>
+              <a href="#do" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Surat Jalan / DO</span>
+              </a>
+              <a href="#grn" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Penerimaan Barang / GRN</span>
+              </a>
+              <a href="#faktur" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Faktur Pemasok</span>
+              </a>
+              <a href="#dn" class="px-gutter-sm py-1.5 rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm">Nota Debit</span>
+              </a>
+            </div>
+          </div>
+
+          <a href="#inventaris" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change mt-gutter-xs">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">inventory_2</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Inventaris &amp; Stok</span>
+          </a>
+
+          <a href="#limbah" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded-sm text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_sweep</span>
+            <span data-design-text-token="body-md" class="font-body text-body-md">Limbah Medis &amp; B3</span>
+          </a>
+
+          <!-- Active Highlighted Item -->
+          <a href="/supply-chain/lineage" aria-current="page" class="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded-sm bg-primary-soft text-on-primary-soft border border-brand-blue/20 mt-gutter-xs">
+            <span class="material-symbols-outlined text-[18px] text-brand-blue" aria-hidden="true">account_tree</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Alur Dokumen Terpadu</span>
+          </a>
+        </nav>
+      </div>
+
+      <!-- Sidebar Footer -->
+      <div class="p-gutter-lg border-t border-light-outline-variant">
+        <div class="flex items-center justify-between text-light-on-surface-variant">
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">/supply-chain/lineage</span>
+          <span class="px-1.5 py-0.5 rounded-xs bg-success-container text-on-success-container font-label text-label-sm">v4.2</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="flex-1 min-w-0 flex flex-col">
+
+      <!-- TOP BAR -->
+      <header class="bg-light-surface-container-lowest border-b border-light-outline-variant px-page-margin py-gutter-md flex flex-wrap items-center justify-between gap-gutter-lg">
+        <div class="flex flex-col gap-0.5">
+          <div class="flex items-center gap-gutter-sm text-light-on-surface-variant">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm">Pengadaan &amp; Logistik</span>
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">chevron_right</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-primary">Alur Dokumen Terpadu</span>
+          </div>
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface text-balance">
+            Visualisasi Alur Dokumen &amp; Three-Way Matching
+          </h1>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-gutter-md">
+          <!-- Outlet Selector Dropdown -->
+          <div class="relative">
+            <label for="outlet-select" class="sr-only">Pilih Outlet</label>
+            <div class="flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm bg-light-surface-container-low border border-light-outline-variant">
+              <span class="material-symbols-outlined text-[16px] text-brand-blue" aria-hidden="true">apartment</span>
+              <select id="outlet-select" class="bg-transparent border-0 p-0 pr-6 font-label text-label-md text-light-on-surface focus:ring-0 cursor-pointer">
+                <option value="PST-00" selected>[PST-00] Gudang Pusat Jakarta</option>
+                <option value="BKS-01">[BKS-01] Klinik Bekasi</option>
+                <option value="JKT-01">[JKT-01] Klinik Jakarta Selatan</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Quick Action Buttons -->
+          <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant" aria-hidden="true">download</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Unduh Laporan Audit</span>
+          </button>
+
+          <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm bg-light-primary text-light-on-primary hover:bg-brand-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">add</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">+ Lacak Dokumen Baru</span>
+          </button>
+
+          <!-- User Profile Pill -->
+          <div class="flex items-center gap-gutter-sm pl-gutter-md border-l border-light-outline-variant">
+            <div class="w-7 h-7 rounded-full bg-primary-soft text-on-primary-soft flex items-center justify-center font-label text-label-sm">
+              HW
+            </div>
+            <div class="hidden xl:flex flex-col">
+              <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface leading-tight">Hendra Wijaya</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant leading-tight">Audit &amp; Pengadaan</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- MAIN CONTENT AREA -->
+      <main class="p-page-margin flex flex-col gap-gutter-xl">
+
+        <!-- SECTION 1 — AJAX DOCUMENT SEARCH & PERSPECTIVE BAR -->
+        <section aria-label="Pencarian Dokumen &amp; Perspektif Pelacakan" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col gap-gutter-md">
+          <!-- Search Input Row -->
+          <div class="flex flex-col gap-gutter-md">
+            <div class="relative flex items-center">
+              <span class="material-symbols-outlined text-[20px] text-light-outline absolute left-3 pointer-events-none" aria-hidden="true">search</span>
+              <input id="doc-search-input" type="text" value="PO-202612-0274" placeholder="Cari nomor dokumen (IR, TRF, PR, PO, DO, GRN, BILL, DN, WOF) atau nama vendor..." aria-label="Cari nomor dokumen atau nama vendor" class="w-full pl-10 pr-36 py-2.5 rounded-DEFAULT bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-md text-light-on-surface placeholder:font-body placeholder:text-body-md placeholder:text-light-outline focus:bg-light-surface-container-lowest focus:border-brand-blue focus:ring-2 focus:ring-primary-soft transition-colors duration-state-change">
+              <div class="absolute right-3 flex items-center gap-gutter-sm">
+                <span class="inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-xs bg-light-surface-container text-light-on-surface-variant">
+                  <span class="material-symbols-outlined text-[14px] text-brand-blue" aria-hidden="true">sync</span>
+                  <span data-design-text-token="label-sm" class="font-label text-label-sm">AJAX Sync</span>
+                </span>
+                <button id="toggle-preview-btn" type="button" class="px-gutter-sm py-1 rounded-xs bg-primary-soft text-on-primary-soft font-label text-label-sm hover:bg-brand-blue hover:text-light-on-primary transition-colors duration-state-change">
+                  Sembunyikan Daftar
+                </button>
+              </div>
+            </div>
+
+            <!-- Filter Pills & Selected Document Pill -->
+            <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+              <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter Tipe Dokumen">
+                <button type="button" data-filter="ALL" class="filter-pill px-gutter-md py-1 rounded-full bg-light-primary text-light-on-primary font-label text-label-sm transition-colors duration-state-change">Semua</button>
+                <button type="button" data-filter="IR" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">IR</button>
+                <button type="button" data-filter="IT" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">Item Transit</button>
+                <button type="button" data-filter="PR" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">PR</button>
+                <button type="button" data-filter="PO" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">PO</button>
+                <button type="button" data-filter="DO_GRN" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">DO / GRN</button>
+                <button type="button" data-filter="FAKTUR" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">Faktur</button>
+                <button type="button" data-filter="B3" class="filter-pill px-gutter-md py-1 rounded-full bg-light-surface-container text-light-on-surface-variant hover:bg-light-surface-container-high font-label text-label-sm transition-colors duration-state-change">Limbah B3</button>
+              </div>
+
+              <!-- Selected Document Pill -->
+              <div class="inline-flex items-center gap-gutter-sm px-gutter-md py-1.5 rounded-full bg-primary-soft border border-brand-blue/30 text-on-primary-soft">
+                <span class="w-2 h-2 rounded-full bg-brand-blue"></span>
+                <span id="active-focus-label" data-design-text-token="label-md" class="font-label text-label-md">
+                  Fokus Pelacakan: <span class="font-mono">PO-202612-0274</span> · Pesanan Pembelian (PT Medika Utama)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cleanly Integrated Interactive Dropdown Preview -->
+          <div id="ajax-dropdown-preview" class="border border-light-outline-variant rounded-DEFAULT bg-light-surface-container-low/70 p-gutter-sm">
+            <div class="flex items-center justify-between px-gutter-sm pb-gutter-xs border-b border-light-outline-variant mb-gutter-xs">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">Pratinjau Hasil Pencarian Dokumen (Klik untuk Fokus)</span>
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-outline">Menampilkan 4 dokumen relevan</span>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-sm" id="search-results-list">
+              <!-- Option 1 (Active) -->
+              <button type="button" data-doc-type="PO" class="search-option flex items-center justify-between gap-gutter-md p-gutter-sm rounded-sm bg-light-surface-container-lowest border border-brand-blue text-left transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-md min-w-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-primary shrink-0">PO-202612-0274</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-xs bg-primary-soft text-on-primary-soft font-label text-label-sm shrink-0">PO</span>
+                  <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant truncate">PT Medika Utama · Gudang Pusat</span>
+                </div>
+                <div class="flex items-center gap-gutter-sm shrink-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">12 Des 2026</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Matched</span>
+                </div>
+              </button>
+
+              <!-- Option 2 -->
+              <button type="button" data-doc-type="DO_GRN" class="search-option flex items-center justify-between gap-gutter-md p-gutter-sm rounded-sm bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue text-left transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-md min-w-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface shrink-0">GRN-202612-0274</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-xs bg-info-container text-on-info-container font-label text-label-sm shrink-0">GRN</span>
+                  <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant truncate">Kirim ke-1 · DO-MED-9941</span>
+                </div>
+                <div class="flex items-center gap-gutter-sm shrink-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">13 Des 2026</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Diterima</span>
+                </div>
+              </button>
+
+              <!-- Option 3 -->
+              <button type="button" data-doc-type="FAKTUR" class="search-option flex items-center justify-between gap-gutter-md p-gutter-sm rounded-sm bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue text-left transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-md min-w-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface shrink-0">BILL-202612-0831</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-xs bg-success-container text-on-success-container font-label text-label-sm shrink-0">Faktur</span>
+                  <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant truncate">INV-MU-8831 · PT Medika Utama</span>
+                </div>
+                <div class="flex items-center gap-gutter-sm shrink-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">14 Des 2026</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-info-container text-on-info-container font-label text-label-sm">Siap Bayar</span>
+                </div>
+              </button>
+
+              <!-- Option 4 -->
+              <button type="button" data-doc-type="B3" class="search-option flex items-center justify-between gap-gutter-md p-gutter-sm rounded-sm bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue text-left transition-colors duration-state-change">
+                <div class="flex items-center gap-gutter-md min-w-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface shrink-0">WOF-202612-0014</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-xs bg-muted-container text-on-muted-container font-label text-label-sm shrink-0">Limbah B3</span>
+                  <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant truncate">Manifest MNF-0005 · TPS Pusat</span>
+                </div>
+                <div class="flex items-center gap-gutter-sm shrink-0">
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">14 Des 2026</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">Tolak QC</span>
+                </div>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 2 — 4 KPI SUMMARY CARDS (4-Column Grid) -->
+        <section aria-label="Ringkasan KPI Alur Dokumen" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-lg items-stretch">
+          <!-- KPI Card 1 -->
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">DOKUMEN TERHUBUNG</h2>
+              <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-primary-soft text-on-primary-soft font-label text-label-sm shrink-0">Tersambung</span>
+            </header>
+            <div>
+              <p data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface tabular-nums">11 Dokumen</p>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant mt-1">2 IR · 2 PR · 1 PO · 2 DO/GRN · 1 Faktur · 2 IT Cabang · 1 DN</p>
+            </div>
+          </article>
+
+          <!-- KPI Card 2 -->
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">STATUS THREE-WAY MATCHING</h2>
+              <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm shrink-0">Sesuai</span>
+            </header>
+            <div>
+              <p data-design-text-token="headline-lg" class="font-headline text-headline-lg text-success tabular-nums">MATCHED 100%</p>
+              <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant mt-1">PO-202612-0274 ↔ 2 GRN ↔ INV-MU-8831</p>
+            </div>
+          </article>
+
+          <!-- KPI Card 3 -->
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">TOTAL NILAI PENGADAAN</h2>
+              <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-info-container text-on-info-container font-label text-label-sm shrink-0">Terverifikasi</span>
+            </header>
+            <div>
+              <p data-design-text-token="headline-lg" class="font-mono text-headline-lg text-light-on-surface tabular-nums">Rp 25.400.000</p>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant mt-1">Diterima 100% · Tagihan Siap Bayar</p>
+            </div>
+          </article>
+
+          <!-- KPI Card 4 -->
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="h-full bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-gutter-lg flex flex-col justify-between gap-gutter-sm">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase tracking-wider">DISTRIBUSI &amp; PENYESUAIAN</h2>
+              <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm shrink-0">Tindak Lanjut</span>
+            </header>
+            <div>
+              <p data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface tabular-nums">2 Cabang Tujuan</p>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant mt-1">1 Nota Debit Retur (<span class="font-mono tabular-nums">Rp 1.200.000</span>)</p>
+            </div>
+          </article>
+        </section>
+
+        <!-- SECTION 3 — INTERACTIVE MULTI-LANE SUPPLY CHAIN LINEAGE GRAPH (MANY-TO-MANY DAG CANVAS) -->
+        <section aria-label="Peta Alur Dokumen Terpadu" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden">
+          <!-- Card Header & Legend Pills -->
+          <div class="px-gutter-lg py-gutter-md border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-md bg-light-surface-container-low/50">
+            <div class="flex items-center gap-gutter-sm">
+              <span class="material-symbols-outlined text-[18px] text-brand-blue" aria-hidden="true">hub</span>
+              <h2 data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface uppercase tracking-wider">
+                PETA ALUR DOKUMEN TERPADU (MANY-TO-MANY LINEAGE)
+              </h2>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+              <span class="inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-full bg-primary-soft text-on-primary-soft font-label text-label-sm">
+                <span class="w-3 h-0.5 bg-brand-blue rounded-full"></span>
+                Jalur Pengadaan Eksternal
+              </span>
+              <span class="inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                <span class="w-3 h-0.5 border-t-2 border-dashed border-success"></span>
+                Jalur Transfer Internal
+              </span>
+              <span class="inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-full bg-info-container text-on-info-container font-label text-label-sm">
+                <span class="material-symbols-outlined text-[14px]" aria-hidden="true">verified</span>
+                Jangkar Three-Way Match
+              </span>
+              <span class="inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-full bg-muted-container text-on-muted-container font-label text-label-sm">
+                <span class="w-3 h-0.5 bg-light-outline rounded-full"></span>
+                Jalur Limbah B3
+              </span>
+            </div>
+          </div>
+
+          <!-- Horizontal Scrollable 8-Stage Swimlane Flow -->
+          <div class="p-gutter-lg overflow-x-auto dag-scroll">
+            <div id="dag-canvas" class="relative min-w-[1860px] pb-gutter-sm">
+              <!-- Dynamic SVG Bezier Overlay -->
+              <svg id="dag-svg" class="absolute inset-0 w-full h-full pointer-events-none z-0" aria-hidden="true"></svg>
+
+              <!-- Top Linking Banner above middle columns (Stage 4 PO -> Stage 5 DO/GRN -> Stage 6 Faktur) -->
+              <div class="grid grid-cols-8 gap-gutter-lg mb-gutter-md relative z-10">
+                <div class="col-span-3"></div>
+                <div class="col-span-3">
+                  <div class="px-gutter-md py-1.5 rounded-sm bg-success-container border border-success/30 flex items-center justify-center gap-gutter-sm text-on-success-container">
+                    <span class="material-symbols-outlined text-[16px]" aria-hidden="true">verified</span>
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">
+                      THREE-WAY MATCHING TRIANGLE — MATCHED 100% (PO = GRN = FAKTUR)
+                    </span>
+                  </div>
+                </div>
+                <div class="col-span-2"></div>
+              </div>
+
+              <!-- 8-Stage Swimlane Grid -->
+              <div class="grid grid-cols-8 gap-gutter-lg relative z-10 items-start">
+
+                <!-- STAGE 1: ITEM REQUEST (IR) -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-light-surface-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">1. ITEM REQUEST (IR)</span>
+                  </div>
+
+                  <!-- Card A: IR-202612-0481 -->
+                  <article id="node-ir-1" data-node="ir-1" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">IR-202612-0481</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-info-container text-on-info-container font-label text-label-sm shrink-0">Diproses</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Klinik Bekasi · 5 Item</p>
+                  </article>
+
+                  <!-- Card B: IR-202612-0482 -->
+                  <article id="node-ir-2" data-node="ir-2" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">IR-202612-0482</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-info-container text-on-info-container font-label text-label-sm shrink-0">Diproses</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Klinik Jakarta Selatan · 3 Item</p>
+                  </article>
+                </div>
+
+                <!-- STAGE 2: ITEM TRANSIT (JALUR INTERNAL) -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-light-surface-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">2. ITEM TRANSIT (INTERNAL)</span>
+                  </div>
+
+                  <div class="h-14 hidden xl:block"></div>
+
+                  <!-- Parallel branch from IR-0482 -->
+                  <article id="node-it-1" data-node="it-1" class="dag-node bg-light-surface-container-lowest border border-success/40 hover:border-success rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">TRF-202612-0109</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm shrink-0">Terkirim</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Stok Tersedia di Pusat → JKT-01 (Tanpa PR)</p>
+                  </article>
+                </div>
+
+                <!-- STAGE 3: PURCHASE REQUEST (PR) -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-light-surface-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">3. PURCHASE REQUEST (PR)</span>
+                  </div>
+
+                  <!-- Card A: PR-202612-0390 -->
+                  <article id="node-pr-1" data-node="pr-1" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">PR-202612-0390</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-primary-soft text-on-primary-soft font-label text-label-sm shrink-0">Dikonversi</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Kekurangan Stok Bekasi</p>
+                  </article>
+
+                  <!-- Card B: PR-202612-0391 -->
+                  <article id="node-pr-2" data-node="pr-2" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">PR-202612-0391</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-primary-soft text-on-primary-soft font-label text-label-sm shrink-0">Dikonversi</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Kekurangan Stok JKT-01</p>
+                  </article>
+                </div>
+
+                <!-- STAGE 4: PURCHASE ORDER (PO) — FOCAL ACTIVE NODE -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-primary-soft border border-brand-blue/30 text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-primary-soft uppercase">4. PURCHASE ORDER (PO)</span>
+                  </div>
+
+                  <div class="h-6"></div>
+
+                  <article id="node-po" data-node="po" class="dag-node bg-light-surface-container-lowest border-2 border-brand-blue ring-4 ring-primary-soft rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-sm cursor-pointer">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-md" class="font-mono text-mono-md text-light-primary">PO-202612-0274</span>
+                    </div>
+                    <div>
+                      <span data-design-text-token="label-sm" class="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-primary-soft text-on-primary-soft font-label text-label-sm">3-Way Anchor #1</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                      PT Medika Utama · <span class="font-mono text-mono-sm text-light-on-surface tabular-nums font-semibold">Rp 25.400.000</span>
+                    </p>
+                    <footer class="pt-gutter-xs border-t border-light-outline-variant flex items-center justify-between">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-primary">Konsolidasi 2 PR</span>
+                      <span class="material-symbols-outlined text-[14px] text-brand-blue" aria-hidden="true">anchor</span>
+                    </footer>
+                  </article>
+                </div>
+
+                <!-- STAGE 5: DO & GRN (1:1 PENGIRIMAN) -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-light-surface-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">5. DO &amp; GRN (1:1 KIRIM)</span>
+                  </div>
+
+                  <!-- Pair 1 -->
+                  <article id="node-grn-1" data-node="grn-1" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue rounded-DEFAULT p-gutter-sm flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1 px-1.5 py-1 rounded-xs bg-light-surface-container-low border border-light-outline-variant">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">DO-MED-9941</span>
+                      <span class="material-symbols-outlined text-[12px] text-light-outline" aria-hidden="true">link</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-1 pt-0.5">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">GRN-202612-0274</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Diterima (Kirim ke-1)</span>
+                    </div>
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 18.000.000</span>
+                  </article>
+
+                  <!-- Pair 2 -->
+                  <article id="node-grn-2" data-node="grn-2" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-brand-blue rounded-DEFAULT p-gutter-sm flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1 px-1.5 py-1 rounded-xs bg-light-surface-container-low border border-light-outline-variant">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant">DO-MED-9958</span>
+                      <span class="material-symbols-outlined text-[12px] text-light-outline" aria-hidden="true">link</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-1 pt-0.5">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">GRN-202612-0279</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Diterima (Kirim ke-2)</span>
+                    </div>
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 7.400.000</span>
+                  </article>
+                </div>
+
+                <!-- STAGE 6: FAKTUR & NOTA DEBIT -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-light-surface-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">6. FAKTUR &amp; NOTA DEBIT</span>
+                  </div>
+
+                  <!-- Main Card: BILL-202612-0831 -->
+                  <article id="node-bill" data-node="bill" class="dag-node bg-light-surface-container-lowest border border-success/50 hover:border-brand-blue rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">BILL-202612-0831</span>
+                    <div>
+                      <span data-design-text-token="label-sm" class="inline-flex px-1.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">3-Way Anchor #3 · Siap Bayar</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                      Faktur Vendor: <span class="font-mono text-mono-sm text-light-on-surface">INV-MU-8831</span> · <span class="font-mono text-mono-sm text-light-on-surface tabular-nums font-semibold">Rp 25.400.000</span>
+                    </p>
+                  </article>
+
+                  <!-- Branch Card below: DN-202612-0012 -->
+                  <article id="node-dn" data-node="dn" class="dag-node bg-light-surface-container-lowest border border-warning/50 hover:border-warning rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">DN-202612-0012</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm shrink-0">Potong Tagihan</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                      Nota Debit Selisih · <span class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 1.200.000</span>
+                    </p>
+                  </article>
+                </div>
+
+                <!-- STAGE 7: DISTRIBUSI PASCA-GRN -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-light-surface-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant uppercase">7. DISTRIBUSI PASCA-GRN</span>
+                  </div>
+
+                  <!-- Card 1: TRF-202612-0210 -->
+                  <article id="node-dist-1" data-node="dist-1" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-success rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">TRF-202612-0210</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm shrink-0">→ Bekasi</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                      Surat Jalan <span class="font-mono text-mono-sm text-light-on-surface">SHP-202612-0088</span>
+                    </p>
+                  </article>
+
+                  <!-- Card 2: TRF-202612-0211 -->
+                  <article id="node-dist-2" data-node="dist-2" class="dag-node bg-light-surface-container-lowest border border-light-outline-variant hover:border-success rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">TRF-202612-0211</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm shrink-0">→ JKT-01</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                      Surat Jalan <span class="font-mono text-mono-sm text-light-on-surface">SHP-202612-0088</span>
+                    </p>
+                  </article>
+                </div>
+
+                <!-- STAGE 8: LIMBAH B3 & WRITE-OFF -->
+                <div class="flex flex-col gap-gutter-md">
+                  <div class="px-gutter-sm py-1 rounded-xs bg-muted-container border border-light-outline-variant text-center">
+                    <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-muted-container uppercase">8. LIMBAH B3 &amp; WRITE-OFF</span>
+                  </div>
+
+                  <div class="h-14 hidden xl:block"></div>
+
+                  <!-- Subtle muted card: WOF-202612-0014 -->
+                  <article id="node-wof" data-node="wof" class="dag-node bg-light-surface-container-low border border-light-outline-variant hover:border-light-outline rounded-DEFAULT p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors duration-state-change">
+                    <div class="flex items-center justify-between gap-1">
+                      <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">WOF-202612-0014</span>
+                      <span data-design-text-token="label-sm" class="px-1.5 py-0.5 rounded-full bg-muted-container text-on-muted-container font-label text-label-sm shrink-0">Tolak QC · TPS</span>
+                    </div>
+                    <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                      1 Vial Pecah → Manifest <span class="font-mono text-mono-sm text-light-on-surface">MNF-0005</span>
+                    </p>
+                  </article>
+                </div>
+
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 4 — ITEM-LEVEL THREE-WAY MATCH & DISTRIBUTION MATRIX -->
+        <section aria-label="Matriks Item Three-Way Matching &amp; Distribusi" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden">
+          <!-- Card Header with Tabs -->
+          <div class="px-gutter-lg pt-gutter-md border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-md">
+            <div class="flex items-center gap-gutter-lg" role="tablist" aria-label="Tampilan Matriks">
+              <button type="button" role="tab" aria-selected="true" data-tab-target="tab-matrix" class="matrix-tab pb-gutter-md border-b-2 border-brand-blue text-light-primary font-title text-title-sm transition-colors duration-state-change">
+                Matriks Item Three-Way Matching (Aktif)
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab-target="tab-branch" class="matrix-tab pb-gutter-md border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-title text-title-sm transition-colors duration-state-change">
+                Rincian Pemenuhan Cabang (IR → IT / PR)
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab-target="tab-audit" class="matrix-tab pb-gutter-md border-b-2 border-transparent text-light-on-surface-variant hover:text-light-on-surface font-title text-title-sm transition-colors duration-state-change">
+                Jejak Audit Dokumen
+              </button>
+            </div>
+
+            <div class="pb-gutter-md flex items-center gap-gutter-sm">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">Menampilkan 3 baris item utama</span>
+            </div>
+          </div>
+
+          <!-- TAB 1: Matriks Item Three-Way Matching -->
+          <div id="tab-matrix" role="tabpanel" class="overflow-x-auto">
+            <div data-component-id="table-standard" data-component-type="table" data-component-variant="standard">
+              <table class="w-full text-left border-collapse">
+                <thead class="bg-light-surface-container-low border-b border-light-outline-variant">
+                  <tr>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Kode &amp; Nama Item</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Sumber IR / PR</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Qty &amp; Nilai PO</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Qty &amp; Nilai GRN (2 Pengiriman)</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Qty &amp; Nilai Faktur</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Status Match</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Distribusi Pasca-GRN</span>
+                    </th>
+                    <th scope="col" class="px-gutter-md py-gutter-md text-light-on-surface-variant text-right">
+                      <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wider">Aksi</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-light-outline-variant">
+                  <!-- Row 1 -->
+                  <tr class="hover:bg-light-surface-container-low/60 transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Botox Allergan 100 IU</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">MED-BTX-100</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">IR-0481, IR-0482</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">→ PR-0390, PR-0391</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">10 Vial</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 12.000.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">10 Vial (6 + 4)</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 12.000.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">10 Vial</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 12.000.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container">
+                        <span data-design-text-token="label-sm" class="font-label text-label-sm">MATCHED</span>
+                      </span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">TRF-0210 (6) · TRF-0211 (4)</span>
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-outline">Bekasi &amp; JKT-01</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md text-right">
+                      <div class="inline-flex items-center gap-gutter-sm">
+                        <a href="#detail-btx" class="font-label text-label-sm text-light-primary hover:underline">Detail</a>
+                        <span class="text-light-outline-variant">|</span>
+                        <a href="#audit-btx" class="font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface hover:underline">Audit</a>
+                      </div>
+                    </td>
+                  </tr>
+
+                  <!-- Row 2 -->
+                  <tr class="hover:bg-light-surface-container-low/60 transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Dermal Filler Juvederm Voluma</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">MED-JVD-010</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">IR-0481</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">→ PR-0390</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">8 Box</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 8.400.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">8 Box (5 + 3)</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 8.400.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">8 Box</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 8.400.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container">
+                        <span data-design-text-token="label-sm" class="font-label text-label-sm">MATCHED</span>
+                      </span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">TRF-0210 (8)</span>
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-outline">Klinik Bekasi</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md text-right">
+                      <div class="inline-flex items-center gap-gutter-sm">
+                        <a href="#detail-jvd" class="font-label text-label-sm text-light-primary hover:underline">Detail</a>
+                        <span class="text-light-outline-variant">|</span>
+                        <a href="#audit-jvd" class="font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface hover:underline">Audit</a>
+                      </div>
+                    </td>
+                  </tr>
+
+                  <!-- Row 3 -->
+                  <tr class="hover:bg-light-surface-container-low/60 transition-colors duration-state-change">
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="title-sm" class="font-title text-title-sm text-light-on-surface">Reagen Abbott I-STAT</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">LAB-IST-045</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">IR-0482</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-outline">→ PR-0391</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">5 Pack</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 5.000.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">4 Pack + 1 Tolak QC</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-warning tabular-nums">Rp 3.800.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">5 Pack</span>
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">Rp 5.000.000</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <span data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container whitespace-nowrap">
+                        <span data-design-text-token="label-sm" class="font-label text-label-sm">DISCREPANCY (DN-0012)</span>
+                      </span>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md">
+                      <div class="flex flex-col">
+                        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface">TRF-0211 (4) · WOF-0014 (1)</span>
+                        <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-outline">JKT-01 &amp; TPS B3 Pusat</span>
+                      </div>
+                    </td>
+                    <td class="px-gutter-md py-gutter-md text-right">
+                      <div class="inline-flex items-center gap-gutter-sm">
+                        <a href="#detail-ist" class="font-label text-label-sm text-light-primary hover:underline">Detail</a>
+                        <span class="text-light-outline-variant">|</span>
+                        <a href="#audit-ist" class="font-label text-label-sm text-light-on-surface-variant hover:text-light-on-surface hover:underline">Audit</a>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 2: Rincian Pemenuhan Cabang (Hidden by default) -->
+          <div id="tab-branch" role="tabpanel" hidden class="p-gutter-lg">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-lg">
+              <div class="p-gutter-md rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low">
+                <div class="flex items-center justify-between mb-gutter-sm">
+                  <span data-design-text-token="mono-md" class="font-mono text-mono-md text-light-on-surface">IR-202612-0481 · Klinik Bekasi</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-primary-soft text-on-primary-soft font-label text-label-sm">100% Pengadaan PR</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                  Seluruh 5 item diteruskan ke <span class="font-mono">PR-202612-0390</span> → <span class="font-mono">PO-202612-0274</span> dan didistribusikan melalui <span class="font-mono">TRF-202612-0210</span>.
+                </p>
+              </div>
+              <div class="p-gutter-md rounded-DEFAULT border border-light-outline-variant bg-light-surface-container-low">
+                <div class="flex items-center justify-between mb-gutter-sm">
+                  <span data-design-text-token="mono-md" class="font-mono text-mono-md text-light-on-surface">IR-202612-0482 · Klinik Jakarta Selatan</span>
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Split IT + PR</span>
+                </div>
+                <p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">
+                  1 item dipenuhi langsung dari stok pusat via <span class="font-mono">TRF-202612-0109</span>; 2 item lainnya melalui <span class="font-mono">PR-202612-0391</span>.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: Jejak Audit Dokumen (Hidden by default) -->
+          <div id="tab-audit" role="tabpanel" hidden class="p-gutter-lg">
+            <ul class="flex flex-col gap-gutter-sm">
+              <li class="flex items-center justify-between p-gutter-sm rounded-sm bg-light-surface-container-low border border-light-outline-variant">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">
+                  <span class="font-mono text-mono-sm text-light-primary">14 Des 2026 14:20</span> — Nota Debit <span class="font-mono">DN-202612-0012</span> diterbitkan otomatis oleh Sistem QC (<span class="font-mono">Rp 1.200.000</span>)
+                </span>
+                <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">Sistem Audit</span>
+              </li>
+              <li class="flex items-center justify-between p-gutter-sm rounded-sm bg-light-surface-container-low border border-light-outline-variant">
+                <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">
+                  <span class="font-mono text-mono-sm text-light-primary">14 Des 2026 11:05</span> — Faktur <span class="font-mono">BILL-202612-0831</span> terverifikasi Three-Way Match dengan <span class="font-mono">PO-202612-0274</span>
+                </span>
+                <span data-design-text-token="label-sm" class="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Hendra Wijaya</span>
+              </li>
+            </ul>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Interactive DAG Bezier Connectors, Tabs, & Search Filter Script -->
+  <script>
+    (function () {
+      function drawEdges() {
+        var canvas = document.getElementById('dag-canvas');
+        var svg = document.getElementById('dag-svg');
+        if (!canvas || !svg) return;
+
+        var cRect = canvas.getBoundingClientRect();
+        svg.setAttribute('viewBox', '0 0 ' + canvas.scrollWidth + ' ' + canvas.scrollHeight);
+        svg.innerHTML = '';
+
+        var edges = [
+          // External Procurement (Royal Blue)
+          { from: 'node-ir-1', to: 'node-pr-1', color: '#2563EB', dash: '' },
+          { from: 'node-ir-2', to: 'node-pr-2', color: '#2563EB', dash: '' },
+          { from: 'node-pr-1', to: 'node-po', color: '#2563EB', dash: '' },
+          { from: 'node-pr-2', to: 'node-po', color: '#2563EB', dash: '' },
+          { from: 'node-po', to: 'node-grn-1', color: '#2563EB', dash: '' },
+          { from: 'node-po', to: 'node-grn-2', color: '#2563EB', dash: '' },
+          { from: 'node-grn-1', to: 'node-bill', color: '#2563EB', dash: '' },
+          { from: 'node-grn-2', to: 'node-bill', color: '#2563EB', dash: '' },
+          // Internal Transfer (Emerald Dashed)
+          { from: 'node-ir-2', to: 'node-it-1', color: '#047857', dash: '5,4' },
+          { from: 'node-grn-1', to: 'node-dist-1', color: '#047857', dash: '5,4' },
+          { from: 'node-grn-2', to: 'node-dist-2', color: '#047857', dash: '5,4' },
+          // Discrepancy / Debit Note (Amber)
+          { from: 'node-grn-2', to: 'node-dn', color: '#B45309', dash: '4,3' },
+          // B3 Waste Write-off (Muted Slate)
+          { from: 'node-grn-2', to: 'node-wof', color: '#64748B', dash: '' }
+        ];
+
+        edges.forEach(function (edge) {
+          var elFrom = document.getElementById(edge.from);
+          var elTo = document.getElementById(edge.to);
+          if (!elFrom || !elTo) return;
+
+          var r1 = elFrom.getBoundingClientRect();
+          var r2 = elTo.getBoundingClientRect();
+
+          var x1 = (r1.right - cRect.left) + canvas.scrollLeft;
+          var y1 = (r1.top + r1.height / 2) - cRect.top;
+          var x2 = (r2.left - cRect.left) + canvas.scrollLeft;
+          var y2 = (r2.top + r2.height / 2) - cRect.top;
+
+          var dx = Math.abs(x2 - x1) * 0.45;
+          var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2);
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', edge.color);
+          path.setAttribute('stroke-width', '1.75');
+          path.setAttribute('stroke-opacity', '0.7');
+          if (edge.dash) {
+            path.setAttribute('stroke-dasharray', edge.dash);
+          }
+          svg.appendChild(path);
+        });
+      }
+
+      window.addEventListener('load', drawEdges);
+      window.addEventListener('resize', drawEdges);
+      setTimeout(drawEdges, 150);
+
+      // Toggle AJAX Preview
+      var toggleBtn = document.getElementById('toggle-preview-btn');
+      var previewBox = document.getElementById('ajax-dropdown-preview');
+      if (toggleBtn && previewBox) {
+        toggleBtn.addEventListener('click', function () {
+          var isHidden = previewBox.hasAttribute('hidden');
+          if (isHidden) {
+            previewBox.removeAttribute('hidden');
+            toggleBtn.textContent = 'Sembunyikan Daftar';
+          } else {
+            previewBox.setAttribute('hidden', '');
+            toggleBtn.textContent = 'Tampilkan Daftar';
+          }
+          setTimeout(drawEdges, 50);
+        });
+      }
+
+      // Filter pills
+      var filterPills = document.querySelectorAll('.filter-pill');
+      var options = document.querySelectorAll('.search-option');
+      filterPills.forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          var type = pill.getAttribute('data-filter');
+          filterPills.forEach(function (p) {
+            p.classList.remove('bg-light-primary', 'text-light-on-primary');
+            p.classList.add('bg-light-surface-container', 'text-light-on-surface-variant');
+          });
+          pill.classList.remove('bg-light-surface-container', 'text-light-on-surface-variant');
+          pill.classList.add('bg-light-primary', 'text-light-on-primary');
+
+          options.forEach(function (opt) {
+            if (type === 'ALL' || opt.getAttribute('data-doc-type') === type) {
+              opt.removeAttribute('hidden');
+            } else {
+              opt.setAttribute('hidden', '');
+            }
+          });
+          setTimeout(drawEdges, 50);
+        });
+      });
+
+      // Matrix Tabs
+      var tabs = document.querySelectorAll('.matrix-tab');
+      var panels = ['tab-matrix', 'tab-branch', 'tab-audit'];
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var target = tab.getAttribute('data-tab-target');
+          tabs.forEach(function (t) {
+            t.setAttribute('aria-selected', 'false');
+            t.classList.remove('border-brand-blue', 'text-light-primary');
+            t.classList.add('border-transparent', 'text-light-on-surface-variant');
+          });
+          tab.setAttribute('aria-selected', 'true');
+          tab.classList.remove('border-transparent', 'text-light-on-surface-variant');
+          tab.classList.add('border-brand-blue', 'text-light-primary');
+
+          panels.forEach(function (pid) {
+            var panel = document.getElementById(pid);
+            if (!panel) return;
+            if (pid === target) {
+              panel.removeAttribute('hidden');
+            } else {
+              panel.setAttribute('hidden', '');
+            }
+          });
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

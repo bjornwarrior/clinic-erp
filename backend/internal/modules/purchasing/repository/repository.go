@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/username/project-erp/backend/internal/shared/dbtx"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
@@ -23,11 +23,7 @@ var (
 
 // DBTX is the minimal executor shared by the pool and pgx.Tx so every mutation
 // (document header, lines, inventory sync, and audit) commits atomically.
-type DBTX interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+type DBTX = dbtx.DBTX
 
 // rowScanner is satisfied by both pgx.Row and pgx.Rows.
 type rowScanner interface {

@@ -18,9 +18,25 @@ var (
 	ErrInvalidInput = repository.ErrInvalidInput
 )
 
-type Service struct{ repo *repository.Repository }
+type Service struct {
+	repo *repository.Repository
+	// financialDebitNotes is injected at wiring time so a vendor credit
+	// settlement can issue a financial debit note in the same DBTX.
+	financialDebitNotes FinancialDebitNoteIssuer
+}
 
-func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
+// FinancialDebitNoteIssuer is implemented by the purchasing service.
+type FinancialDebitNoteIssuer interface {
+	CreateFinancialDebitNote(ctx context.Context, tx repository.DBTX, input domain.FinancialDebitNoteInput, actorID string) (domain.FinancialDebitNoteResult, error)
+}
+
+func New(repo *repository.Repository, issuers ...FinancialDebitNoteIssuer) *Service {
+	svc := &Service{repo: repo}
+	if len(issuers) > 0 {
+		svc.financialDebitNotes = issuers[0]
+	}
+	return svc
+}
 
 // Repository exposes the underlying repository so the HTTP handler can bind
 // transactions where needed. The module itself keeps all business logic in the
@@ -28,12 +44,14 @@ func New(repo *repository.Repository) *Service { return &Service{repo: repo} }
 func (s *Service) Repository() *repository.Repository { return s.repo }
 
 var writeOffReasonLabels = map[string]string{
-	"EXPIRED":                 "Kedaluwarsa",
-	"DAMAGED_IN_STORAGE":      "Rusak di Penyimpanan",
-	"CONTAMINATED":            "Terkontaminasi",
-	"OPENED_VIAL_LEFTOVER":    "Sisa Vial Terbuka",
-	"RECALLED_NON_RETURNABLE": "Penarikan Peredaran",
-	"OTHER":                   "Alasan Lain",
+	"EXPIRED":                       "Kedaluwarsa",
+	"DAMAGED_IN_STORAGE":            "Rusak di Penyimpanan",
+	"CONTAMINATED":                  "Terkontaminasi",
+	"OPENED_VIAL_LEFTOVER":          "Sisa Vial Terbuka",
+	"RECALLED_NON_RETURNABLE":       "Penarikan Peredaran",
+	"DAMAGED_IN_TRANSIT":            "Rusak dalam Perjalanan",
+	"QC_REJECTED_DESTROY_ON_SITE":   "Ditolak QC dan Dimusnahkan di Tempat",
+	"OTHER":                         "Alasan Lain",
 }
 
 var writeOffStatusLabels = map[string]string{
@@ -56,6 +74,16 @@ var sourceTypeLabels = map[string]string{
 	"CLINICAL_TREATMENT":    "Tindakan Klinis",
 	"MANUAL_TPS_ENTRY":      "Input Manual TPS",
 	"EMPTY_VIAL_COLLECTION": "Pengumpulan Vial Bekas",
+	"MANUAL":                "Input Manual",
+	"STOCK_OPNAME":          "Stock Opname",
+	"DELIVERY_POD":          "Bukti Terima Pengiriman",
+	"GOODS_RECEIPT_REJECTION": "Penolakan QC Penerimaan",
+}
+
+var settlementSchemeLabels = map[string]string{
+	"FINANCIAL_CREDIT": "Kredit Finansial (Nota Debit)",
+	"REPLACEMENT":      "Penggantian Barang",
+	"INTERNAL_LOSS":    "Kerugian Internal",
 }
 
 var containerTypeLabels = map[string]string{

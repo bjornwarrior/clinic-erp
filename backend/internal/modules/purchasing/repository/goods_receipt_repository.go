@@ -164,7 +164,80 @@ func (r *Repository) GetGoodsReceipt(ctx context.Context, exec DBTX, id string) 
 	if err != nil {
 		return nil, err
 	}
+	row.WriteOffs, err = r.goodsReceiptWriteOffs(ctx, exec, id)
+	if err != nil {
+		return nil, err
+	}
 	return row, nil
+}
+
+// goodsReceiptWriteOffs lists destroy-on-site write-offs sourced from this GRN.
+func (r *Repository) goodsReceiptWriteOffs(ctx context.Context, exec DBTX, id string) ([]domain.GoodsReceiptWriteOff, error) {
+	rows, err := exec.Query(ctx, `SELECT id::text, write_off_number, status, COALESCE(settlement_scheme, '')
+		FROM waste.stock_write_offs
+		WHERE source_type = 'GOODS_RECEIPT_REJECTION' AND source_document_id = $1::uuid
+		ORDER BY created_at`, id)
+	if err != nil {
+		return nil, fmt.Errorf("ambil pemusnahan penerimaan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.GoodsReceiptWriteOff, 0)
+	for rows.Next() {
+		var w domain.GoodsReceiptWriteOff
+		if err := rows.Scan(&w.ID, &w.WriteOffNumber, &w.Status, &w.SettlementScheme); err != nil {
+			return nil, err
+		}
+		w.StatusLabel = goodsReceiptWriteOffStatusLabel(w.Status)
+		w.SettlementSchemeLabel = goodsReceiptSettlementLabel(w.SettlementScheme)
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+func goodsReceiptWriteOffStatusLabel(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "DRAFT":
+		return "Draf"
+	case "SUBMITTED":
+		return "Diajukan"
+	case "APPROVED":
+		return "Disetujui"
+	case "REJECTED":
+		return "Ditolak"
+	case "CANCELLED":
+		return "Dibatalkan"
+	default:
+		return "Pemusnahan"
+	}
+}
+
+func goodsReceiptSettlementLabel(scheme string) string {
+	switch strings.ToUpper(strings.TrimSpace(scheme)) {
+	case "FINANCIAL_CREDIT":
+		return "Kredit Finansial"
+	case "REPLACEMENT":
+		return "Penggantian Barang"
+	case "INTERNAL_LOSS":
+		return "Kerugian Internal"
+	default:
+		return ""
+	}
+}
+
+// IncrementRejectedResolvedQuantity atomically consumes rejected quantity so a
+// line cannot be returned and destroyed twice.
+func (r *Repository) IncrementRejectedResolvedQuantity(ctx context.Context, exec DBTX, itemID string, quantity decimal.Decimal) error {
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.goods_receipt_items
+		SET rejected_resolved_quantity = rejected_resolved_quantity + $2
+		WHERE id = $1::uuid
+		  AND rejected_resolved_quantity + $2 <= quantity_rejected`, itemID, quantity)
+	if err != nil {
+		return fmt.Errorf("perbarui kuantitas ditolak terselesaikan: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: kuantitas ditolak yang tersisa tidak mencukupi", ErrInvalidInput)
+	}
+	return nil
 }
 
 func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID string) ([]domain.GoodsReceiptItemRow, error) {
@@ -173,6 +246,7 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
 		gri.unit_id, u.code, u.name,
 		gri.quantity_ordered::text, gri.quantity_received::text, gri.quantity_accepted::text, gri.quantity_rejected::text,
+		gri.rejected_resolved_quantity::text,
 		gri.batch_id::text, gri.batch_number, gri.expiry_date::text, gri.rejection_reason,
 		COALESCE(gri.serial_numbers::text, '[]'),
 		(SELECT bs.quantity::text
@@ -198,12 +272,12 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 	out := make([]domain.GoodsReceiptItemRow, 0)
 	for rows.Next() {
 		var item domain.GoodsReceiptItemRow
-		var qtyOrdered, qtyReceived, qtyAccepted, qtyRejected, weight, volume, price, discount string
+		var qtyOrdered, qtyReceived, qtyAccepted, qtyRejected, qtyResolved, weight, volume, price, discount string
 		var serialRaw string
 		var availableBatch *string
 		if err := rows.Scan(&item.ID, &item.GoodsReceiptID, &item.PurchaseOrderItemID, &item.ItemType,
 			&item.ProductID, &item.IngredientID, &item.ItemCode, &item.ItemName,
-			&item.UnitID, &item.UnitCode, &item.UnitName, &qtyOrdered, &qtyReceived, &qtyAccepted, &qtyRejected,
+			&item.UnitID, &item.UnitCode, &item.UnitName, &qtyOrdered, &qtyReceived, &qtyAccepted, &qtyRejected, &qtyResolved,
 			&item.BatchID, &item.BatchNumber, &item.ExpiryDate, &item.RejectionReason, &serialRaw, &availableBatch,
 			&weight, &volume, &price, &discount, &item.CreatedAt); err != nil {
 			return nil, err
@@ -216,6 +290,11 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 		item.QuantityReceived = dec(qtyReceived)
 		item.QuantityAccepted = dec(qtyAccepted)
 		item.QuantityRejected = dec(qtyRejected)
+		item.RejectedResolvedQuantity = dec(qtyResolved)
+		item.RejectedRemainingQuantity = item.QuantityRejected.Sub(item.RejectedResolvedQuantity)
+		if item.RejectedRemainingQuantity.LessThan(decimal.Zero) {
+			item.RejectedRemainingQuantity = decimal.Zero
+		}
 		item.WeightGram = dec(weight)
 		item.VolumeCubicCentimeter = dec(volume)
 		item.UnitPrice = dec(price)

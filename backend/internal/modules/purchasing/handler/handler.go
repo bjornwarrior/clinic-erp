@@ -474,6 +474,23 @@ func (h *Handler) PostGoodsReceipt(c echo.Context) error {	actorID, _, err := h.
 	return response.JSON(c, http.StatusOK, "penerimaan barang berhasil diposting", nil)
 }
 
+// DestroyOnSite records rejected QC goods destroyed before entering stock.
+func (h *Handler) DestroyOnSite(c echo.Context) error {
+	actorID, scope, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.DestroyOnSiteInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload pemusnahan di tempat tidak valid", nil)
+	}
+	res, err := h.service.DestroyOnSite(c.Request().Context(), c.Param("id"), input, actorID, scope)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memusnahkan barang ditolak di tempat")
+	}
+	return response.JSON(c, http.StatusCreated, "barang ditolak berhasil dimusnahkan di tempat", res)
+}
+
 // --- Vendor Bills & Three-Way Matching --------------------------------------
 
 func (h *Handler) ListVendorBills(c echo.Context) error {

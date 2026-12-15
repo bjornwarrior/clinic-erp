@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, FileText, PackageX, Plus, Search, ShieldCheck, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -97,14 +98,18 @@ export function StockWriteOffsPage() {
   const { activeOutletId } = useAuth()
   const toast = usePurchasingToast()
   const queryClient = useQueryClient()
+  const [searchParams] = useSearchParams()
+  // Deep links from stock opname, delivery POD and QC receipts land here with
+  // the generated write-off number so the document is immediately visible.
+  const linkedSearch = searchParams.get('search') ?? ''
 
   const [outletId, setOutletId] = useState<number | ''>(() => activeOutletId ?? '')
   const [status, setStatus] = useState('')
   const [reason, setReason] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [searchInput, setSearchInput] = useState('')
-  const [search, setSearch] = useState('')
+  const [searchInput, setSearchInput] = useState(linkedSearch)
+  const [search, setSearch] = useState(linkedSearch)
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<SortDirection | ''>('')
@@ -404,6 +409,14 @@ export function StockWriteOffsPage() {
                       <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
                         {row.item_count} baris · {formatQty(row.total_quantity)} unit
                       </p>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        <Badge tone={row.deducts_inventory ? 'neutral' : 'info'}>
+                          {row.deducts_inventory ? row.source_type_label : 'Non-Stok (Tolak QC)'}
+                        </Badge>
+                        {row.source_document_number && (
+                          <span className="font-mono text-[10px] text-[var(--text-secondary)]">{row.source_document_number}</span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{row.outlet_name}</td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
@@ -555,6 +568,11 @@ function WriteOffDetailModal({
           <MetaItem label="Disetujui" value={row.approved_at ? formatDateTimeID(row.approved_at) : '-'} />
           <MetaItem label="Total Kerugian" value={formatRupiah(row.total_cost_of_goods_sold_loss)} />
           <MetaItem label="Berat Limbah" value={formatKg(row.total_estimated_weight_kilogram)} />
+          <MetaItem label="Sumber Dokumen" value={row.source_document_number ? `${row.source_type_label} · ${row.source_document_number}` : row.source_type_label} />
+          <MetaItem
+            label="Skema Penyelesaian"
+            value={row.settlement_scheme_label || (row.deducts_inventory ? 'Pemotongan Stok' : 'Tanpa Pemotongan Stok')}
+          />
         </MetaList>
 
         <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3">
@@ -564,6 +582,27 @@ function WriteOffDetailModal({
             <p className="mt-2 text-xs font-semibold text-rose-500">Alasan penolakan: {row.rejection_reason}</p>
           )}
         </div>
+
+        {!row.deducts_inventory && (
+          <Alert tone="info">
+            Dokumen ini tidak memotong stok karena barang ditolak QC tidak pernah masuk persediaan. Nilai kerugian
+            bersifat informasi untuk penyelesaian dengan pemasok.
+          </Alert>
+        )}
+
+        {row.evidence_photo_url && (
+          <div className="rounded-xl border border-[var(--border-card)] p-4">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Foto Bukti</p>
+            <a
+              href={row.evidence_photo_url}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 inline-block text-xs font-semibold text-[var(--accent-primary)] underline"
+            >
+              Lihat foto bukti pemusnahan
+            </a>
+          </div>
+        )}
 
         <section>
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -593,9 +632,9 @@ function WriteOffDetailModal({
                       </span>
                     </td>
                     <td className="px-3 py-2">
-                      <span className="font-mono text-[11px] text-[var(--text-primary)]">{item.batch_number}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-primary)]">{item.batch_number || 'Non-Stok'}</span>
                       <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
-                        ED {formatDate(item.expiry_date)}
+                        {item.expiry_date ? `ED ${formatDate(item.expiry_date)}` : 'Tanpa batch'}
                       </span>
                     </td>
                     <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
@@ -659,7 +698,7 @@ function toDraftLine(option: BatchOption): DraftLine {
 
 function itemToDraftLine(item: StockWriteOffItem): DraftLine {
   return {
-    batch_id: item.batch_id,
+    batch_id: item.batch_id ?? '',
     batch_number: item.batch_number,
     item_type: item.item_type,
     item_code: item.item_code,

@@ -6,6 +6,8 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
 	"github.com/username/project-erp/backend/internal/modules/inventory/service"
+	wasterepo "github.com/username/project-erp/backend/internal/modules/waste/repository"
+	wastesvc "github.com/username/project-erp/backend/internal/modules/waste/service"
 )
 
 func init() {
@@ -14,7 +16,7 @@ func init() {
 
 // RegisterRoutes wires every Sprint 3.1 inventory endpoint under /api/v1/inventory.
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
-	svc := service.New(repository.New(db))
+	svc := service.New(repository.New(db), wastesvc.New(wasterepo.New(db)))
 	h := NewHandler(svc)
 
 	g := v1.Group("/inventory", mw.Authenticate)

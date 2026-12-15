@@ -705,6 +705,36 @@ function ShipmentDetailModal({
               <MetaItem label="Koordinat" value={shipment.proof_of_delivery.latitude && shipment.proof_of_delivery.longitude ? `${shipment.proof_of_delivery.latitude}, ${shipment.proof_of_delivery.longitude}` : '-'} />
             </MetaList>
             {shipment.proof_of_delivery.notes && <p className="mt-2 text-xs text-[var(--text-secondary)]">{shipment.proof_of_delivery.notes}</p>}
+            {shipment.proof_of_delivery.damage_evidence_photo_url && (
+              <div className="mt-3 space-y-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Foto Bukti Kerusakan</p>
+                <a
+                  href={shipment.proof_of_delivery.damage_evidence_photo_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block text-xs font-semibold text-[var(--accent-primary)] underline"
+                >
+                  Lihat foto bukti kerusakan
+                </a>
+              </div>
+            )}
+            {(shipment.write_offs ?? []).length > 0 && (
+              <div className="mt-3 space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Pemusnahan Stok Terkait</p>
+                <div className="flex flex-wrap gap-2">
+                  {(shipment.write_offs ?? []).map((wof) => (
+                    <Link
+                      key={wof.id}
+                      to={`/waste/write-offs?search=${encodeURIComponent(wof.write_off_number)}`}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-muted)]/60 px-2.5 py-1 font-mono text-[10px] font-semibold text-[var(--accent-primary)]"
+                    >
+                      {wof.write_off_number}
+                      <span className="font-sans font-normal text-[var(--text-secondary)]">· {wof.status_label}</span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         )}
       </div>
@@ -840,6 +870,7 @@ function DeliverModal({
   const [receivedBy, setReceivedBy] = useState('')
   const [relation, setRelation] = useState('')
   const [notes, setNotes] = useState('')
+  const [damagePhoto, setDamagePhoto] = useState('')
   const [items, setItems] = useState(
     (shipment.items ?? []).map((item) => ({
       id: item.id,
@@ -850,6 +881,8 @@ function DeliverModal({
       damaged: 0,
     })),
   )
+  const anyDamaged = items.some((item) => item.damaged > 0)
+  const damagePhotoMissing = anyDamaged && damagePhoto.trim() === ''
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -858,6 +891,7 @@ function DeliverModal({
         recipient_relation: relation.trim() || null,
         signature_image_url: null,
         photo_proof_url: null,
+        damage_evidence_photo_url: damagePhoto.trim() || null,
         latitude: null,
         longitude: null,
         notes: notes.trim() || null,
@@ -876,7 +910,7 @@ function DeliverModal({
       footer={
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>Batal</Button>
-          <Button variant="primary" disabled={mutation.isPending || receivedBy.trim() === ''} onClick={() => mutation.mutate()}>
+          <Button variant="primary" disabled={mutation.isPending || receivedBy.trim() === '' || damagePhotoMissing} onClick={() => mutation.mutate()}>
             Simpan Bukti Terima
           </Button>
         </div>
@@ -937,6 +971,19 @@ function DeliverModal({
         </div>
         <Field label="Catatan Penerimaan">
           <TextArea rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Kondisi barang saat diterima..." />
+        </Field>
+        {anyDamaged && (
+          <Alert tone="warning">
+            Terdapat barang rusak. Foto bukti kerusakan wajib diunggah, dan sistem akan otomatis membuat dokumen
+            pemusnahan stok di lokasi tujuan.
+          </Alert>
+        )}
+        <Field label={anyDamaged ? 'URL Foto Bukti Kerusakan' : 'URL Foto Bukti Kerusakan (opsional)'} required={anyDamaged}>
+          <TextInput
+            value={damagePhoto}
+            onChange={(event) => setDamagePhoto(event.target.value)}
+            placeholder={anyDamaged ? 'Tempel tautan foto kerusakan barang' : 'Opsional bila tidak ada barang rusak'}
+          />
         </Field>
       </div>
     </Modal>

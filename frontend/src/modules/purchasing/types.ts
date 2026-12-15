@@ -299,6 +299,8 @@ export interface GoodsReceiptItem {
   quantity_received: DecimalValue
   quantity_accepted: DecimalValue
   quantity_rejected: DecimalValue
+  rejected_resolved_quantity: DecimalValue
+  rejected_remaining_quantity: DecimalValue
   batch_id: string | null
   batch_number: string | null
   expiry_date: string | null
@@ -342,8 +344,18 @@ export interface GoodsReceiptRow {
   total_accepted: DecimalValue
   total_rejected: DecimalValue
   items?: GoodsReceiptItem[]
+  write_offs?: GoodsReceiptWriteOff[]
   created_at: string
   updated_at: string
+}
+
+export interface GoodsReceiptWriteOff {
+  id: string
+  write_off_number: string
+  status: string
+  status_label: string
+  settlement_scheme: string
+  settlement_scheme_label: string
 }
 
 export interface GoodsReceiptFilter {
@@ -850,4 +862,24 @@ export interface ReturnableBillOption {
   match_status_label: string
   goods_receipt_id?: string | null
   goods_receipt_number?: string | null
+}
+
+export interface DestroyOnSiteItemInput {
+  goods_receipt_item_id: string
+  quantity_to_destroy: number
+  waste_category_id: string
+  estimated_weight_kilogram: number
+}
+
+export interface DestroyOnSiteInput {
+  settlement_scheme: string
+  evidence_photo_url: string
+  notes: string
+  items: DestroyOnSiteItemInput[]
+}
+
+export interface DestroyOnSiteResult {
+  write_off_id: string
+  write_off_number: string
+  resolved_total: DecimalValue
 }

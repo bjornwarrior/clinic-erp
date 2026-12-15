@@ -128,6 +128,54 @@ func (s *Service) RequirePermission(permCode string) echo.MiddlewareFunc {
 	}
 }
 
+// RequireAnyPermission allows the request when the user holds at least one of
+// the supplied permission codes under the active branch context.
+func (s *Service) RequireAnyPermission(permCodes ...string) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			authCtx, ok := GetAuthContext(c)
+			if !ok {
+				return response.Error(c, http.StatusUnauthorized, "Konteks otentikasi tidak ditemukan", "unauthenticated")
+			}
+			rows, err := s.db.Query(c.Request().Context(), `
+				SELECT DISTINCT r.data_scope
+				FROM iam.user_roles ur
+				JOIN iam.roles r ON r.id = ur.role_id
+				JOIN iam.role_permissions rp ON rp.role_id = r.id
+				JOIN iam.permissions p ON p.id = rp.permission_id
+				WHERE ur.user_id = $1::uuid
+				  AND r.is_active = true
+				  AND p.code = ANY($2::text[])
+				  AND (
+					ur.outlet_id IS NULL
+					OR ($3::int IS NOT NULL AND ur.outlet_id = $3::int)
+				  )
+			`, authCtx.UserID, permCodes, authCtx.OutletID)
+			if err != nil {
+				return response.Error(c, http.StatusInternalServerError, "Gagal memeriksa otorisasi pengguna", "authz_check_failed")
+			}
+			defer rows.Close()
+
+			var scopes []string
+			for rows.Next() {
+				var sc string
+				if scanErr := rows.Scan(&sc); scanErr == nil {
+					scopes = append(scopes, sc)
+				}
+			}
+			if rows.Err() != nil {
+				return response.Error(c, http.StatusInternalServerError, "Gagal membaca cakupan otorisasi pengguna", "authz_scan_failed")
+			}
+			if len(scopes) == 0 {
+				return response.Error(c, http.StatusForbidden, "Anda tidak memiliki izin yang diperlukan pada konteks cabang ini", "forbidden")
+			}
+			authCtx.EffectiveScope = resolveHighestScope(scopes)
+			c.Set(authContextKey, authCtx)
+			return next(c)
+		}
+	}
+}
+
 func resolveHighestScope(scopes []string) string {
 	best := ScopeSelf
 	for _, sc := range scopes {

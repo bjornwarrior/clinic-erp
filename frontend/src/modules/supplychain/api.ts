@@ -12,40 +12,40 @@ export const LINEAGE_DOCUMENT_LABELS: Record<LineageDocumentType, string> = {
   DEBIT_NOTE: 'Nota Debit',
   STOCK_WRITE_OFF: 'Pemusnahan Stok',
   WASTE_MANIFEST: 'Manifest Pengangkutan B3',
+  STOCK_OPNAME: 'Stock Opname',
 }
 
-export const LINEAGE_STAGE_ORDER: LineageDocumentType[] = [
-  'ITEM_REQUEST',
-  'PURCHASE_REQUEST',
-  'PURCHASE_ORDER',
-  'GOODS_RECEIPT',
-  'STOCK_TRANSFER',
-  'SHIPMENT',
-  'VENDOR_BILL',
-  'DEBIT_NOTE',
-  'STOCK_WRITE_OFF',
-  'WASTE_MANIFEST',
-]
+export const LINEAGE_DOCUMENT_PAGES: Record<LineageDocumentType, string> = {
+  ITEM_REQUEST: '/inventory/item-requests',
+  PURCHASE_REQUEST: '/purchasing/requests',
+  PURCHASE_ORDER: '/purchasing/orders',
+  GOODS_RECEIPT: '/purchasing/receipts',
+  STOCK_TRANSFER: '/inventory/transfers',
+  SHIPMENT: '/logistics/shipments',
+  VENDOR_BILL: '/purchasing/bills',
+  DEBIT_NOTE: '/purchasing/returns',
+  STOCK_WRITE_OFF: '/waste/write-offs',
+  WASTE_MANIFEST: '/waste/manifests',
+  STOCK_OPNAME: '/inventory/opname',
+}
 
 export interface LineageQuery {
   document_type: LineageDocumentType
   document_id: string
-  direction?: 'BOTH' | 'UPSTREAM' | 'DOWNSTREAM'
 }
 
 export const supplyChainApi = {
-  searchDocuments: async (keyword: string) => {
+  searchDocuments: async (keyword: string, documentType = 'ALL', limit = 15) => {
     const res = await apiClient.get<ApiEnvelope<LineageSearchResult[]>>('/supply-chain/lineage/search', {
-      params: { q: keyword, limit: 20 },
+      params: { q: keyword, type: documentType, limit },
     })
     return res.data.data
   },
   lineage: async (query: LineageQuery) => {
     const res = await apiClient.get<ApiEnvelope<LineageResult>>('/supply-chain/lineage', {
       params: {
-        document_type: query.document_type,
-        document_id: query.document_id,
-        direction: query.direction ?? 'BOTH',
+        type: query.document_type,
+        id: query.document_id,
       },
     })
     return res.data.data

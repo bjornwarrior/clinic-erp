@@ -7,6 +7,8 @@ import type {
   DebitNoteFilter,
   DebitNotePayload,
   DebitNoteRow,
+  DestroyOnSiteInput,
+  DestroyOnSiteResult,
   GoodsReceiptFilter,
   GoodsReceiptPayload,
   GoodsReceiptRow,
@@ -161,6 +163,10 @@ export const purchasingApi = {
   cancelReceipt: async (id: string, reason?: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/receipts/${id}/cancel`, { reason: reason ?? null })
     return res.data
+  },
+  destroyOnSite: async (id: string, payload: DestroyOnSiteInput) => {
+    const res = await apiClient.post<ApiEnvelope<DestroyOnSiteResult>>(`/purchasing/receipts/${id}/destroy-on-site`, payload)
+    return res.data.data
   },
 
   // --- Vendor Bills & Three-Way Matching ----------------------------------

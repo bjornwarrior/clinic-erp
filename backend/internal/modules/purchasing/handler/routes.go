@@ -6,6 +6,8 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/service"
+	wasterepo "github.com/username/project-erp/backend/internal/modules/waste/repository"
+	wastesvc "github.com/username/project-erp/backend/internal/modules/waste/service"
 )
 
 func init() {
@@ -14,7 +16,7 @@ func init() {
 
 // RegisterRoutes wires every purchasing MVP-1 endpoint under /api/v1/purchasing.
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
-	svc := service.New(repository.New(db))
+	svc := service.New(repository.New(db), wastesvc.New(wasterepo.New(db)))
 	h := NewHandler(svc)
 
 	g := v1.Group("/purchasing", mw.Authenticate)
@@ -51,6 +53,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/receipts/preview-allocation", h.PreviewGoodsReceiptAllocation, mw.RequirePermission("purchasing:receipt:create"))
 	g.POST("/receipts", h.CreateGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))
 	g.POST("/receipts/:id/post", h.PostGoodsReceipt, mw.RequirePermission("purchasing:receipt:post"))
+	g.POST("/receipts/:id/destroy-on-site", h.DestroyOnSite, mw.RequireAnyPermission("purchasing:receipt:update", "waste:write_off:create"))
 	g.POST("/receipts/:id/cancel", h.CancelGoodsReceipt, mw.RequirePermission("purchasing:receipt:create"))
 
 	// --- Vendor Bills & Three-Way Matching -----------------------------------

@@ -404,3 +404,66 @@ sequenceDiagram
 - Playwright `delivery-and-lineage.spec.ts` **8/8 PASS** — termasuk combobox
   referensi satu kolom + opsi manual, auto-cakupan, auto-fill armada internal,
   dan tautan **Lanjut Buat Penerimaan Barang (GRN)** dengan ongkir terkunci.
+
+---
+
+## 12. Bukti Terima dengan Barang Rusak & Pemusnahan Otomatis (Sprint 3.5 — Desember 2026)
+
+Bukti terima (`POD`) kini mencatat barang rusak secara eksplisit dan meneruskannya ke modul limbah:
+
+- `delivery.proof_of_deliveries.damage_evidence_photo_url` menyimpan tautan foto bukti kerusakan.
+- Bila ada `quantity_damaged > 0`, unggah **URL Foto Bukti Kerusakan** wajib; backend menolak dengan HTTP 400 berpesan Indonesia dan transaksi tidak berjalan.
+- **Transfer internal:** cabang tujuan menerima unit baik dan mencatat unit rusak ke `batch_stocks` tujuan, lalu membuat WOF `SUBMITTED` di cabang tujuan (`source_type = 'DELIVERY_POD'`, alasan `DAMAGED_IN_TRANSIT`, `deducts_inventory = true`, `source_document_number` = nomor transfer, foto bukti disalin). Reservasi `WRITE_OFF` membuat **Real ATP unit rusak = 0**.
+- **Inbound eksternal (`PURCHASE_ORDER`):** tidak membuat WOF; kuantitas rusak diteruskan sebagai prefill `quantity_rejected` pada GRN sehingga QC/purchasing yang menentukan retur atau musnah di tempat.
+- Metadata kurir/pengemudi dan nomor surat jalan disalin ke catatan & audit WOF.
+- UI `/delivery/shipments`: input foto bukti kerusakan pada modal POD, banner hasil serah terima, dan badge `WOF-...` yang menaut ke halaman pemusnahan.
+
+Pengujian: `TestDeliveryPodDamageCreatesWriteOff` (Go) serta skenario Playwright `inter-branch transfer ... with damaged goods` — PASS.
+
+## 13. Visualisasi Alur Dokumen Delapan Tahap & Three-Way Matching Interaktif (Desember 2026)
+
+Halaman `/supply-chain/lineage` (alias `/purchasing/three-way-matching`) dirombak mengikuti referensi Stitch `visualisasi_alur_dokumen_three_way_matching.html`, namun tetap memakai `DashboardLayout` aplikasi sehingga tidak ada sidebar/topbar ganda.
+
+### 13.1 Kontrak Payload Lineage
+
+`GET /api/v1/supply-chain/lineage?type=...&id=...` kini mengembalikan:
+
+- `focal_node` — dokumen yang sedang ditelusuri beserta label jenis, status, lawan transaksi, dan nilai.
+- `summary` — empat KPI dinamis: `connected_documents_count` + `connected_breakdown_label`, `three_way_match_status/label/subtitle` + `match_percentage`, `total_procurement_amount` + `billing_status_label`, serta `destination_outlets_count`, `debit_note_total_amount`, dan `write_off_total_amount`.
+- `three_way_matching` — jangkar `purchase_order_numbers`, `goods_receipt_numbers`, `vendor_bill_numbers`.
+- `lanes` — delapan tahap: `STAGE_1_ITEM_REQUEST`, `STAGE_2_INTERNAL_TRANSIT` (catatan *Terpenuhi Stok Pusat — Tanpa PR*), `STAGE_3_PURCHASE_REQUEST`, `STAGE_4_PURCHASE_ORDER` (Jangkar #1), `STAGE_5_DELIVERY_AND_RECEIPT` (Jangkar #2, pasangan DO↔GRN 1:1), `STAGE_6_BILLING_AND_DEBIT_NOTE` (Jangkar #3), `STAGE_7_POST_GRN_DISTRIBUTION`, dan `STAGE_8_WASTE_AND_WRITE_OFF`.
+- `edges[]` — `from_id`, `to_id`, `relation_type` (`PROCUREMENT`, `INTERNAL_TRANSFER`, `BILLING`, `WASTE_OR_RETURN`), `relation_label`.
+- `item_matrices` — `three_way_items[]`, `branch_fulfillment_items[]`, `audit_events[]`.
+
+Pencarian `GET /api/v1/supply-chain/lineage/search?q=&type=&limit=15` menerima filter opsional `ALL`/`ITEM_REQUEST`/`STOCK_TRANSFER`/`PURCHASE_REQUEST`/`PURCHASE_ORDER`/`SHIPMENT`/`GOODS_RECEIPT`/`VENDOR_BILL`/`DEBIT_NOTE`/`STOCK_OPNAME`/`STOCK_WRITE_OFF`/`WASTE_MANIFEST`. Kueri kosong mengembalikan 12–15 dokumen terbaru sesuai filter.
+
+### 13.2 Komponen Frontend
+
+| Komponen | Tanggung jawab |
+|---|---|
+| `LineageSearchBar.tsx` | Pencarian debounce 300 ms, pil filter jenis dokumen, 15 dokumen terbaru saat fokus, kartu hasil dua baris. |
+| `LineageSwimlaneGraph.tsx` | Kanvas DAG delapan kolom, banner **Three-Way Matching Triangle**, konektor bezier SVG, sorot jalur hover/klik, kartu fokus `ring-2 ring-blue-600`, tombol **Fokus ke Dokumen Ini** dan **Buka Halaman Dokumen**. |
+| `LineageAuditMatrix.tsx` | Tiga tab: matriks item three-way, rincian pemenuhan cabang (IR → IT/PR), dan jejak audit dokumen. |
+| `LineagePage.tsx` | Empat kartu KPI, orkestrasi query, dan sinkronisasi `type`/`id` ke URL. |
+
+Kontrol kanvas: zoom 40%–200% (langkah 15%), indikator persentase, **Sesuaikan Layar**, **Atur Ulang Posisi** (100%), geser kanvas (`grab`/`grabbing`, ambang 5 px), dan zoom roda mouse yang berpusat pada kursor. Koordinat konektor dihitung ulang terhadap `getBoundingClientRect` dibagi level zoom agar tetap presisi saat digeser/diperbesar.
+
+**Unduh Gambar** menyediakan PNG dan JPEG melalui `html-to-image` (`pixelRatio: 2`, latar `#FFFFFF`), menormalkan transformasi pan/zoom sementara, dan menamai berkas secara dinamis (`alur-dokumen-PO-202612-0274.png|jpg`) dengan toast *Gambar visualisasi berhasil diunduh*.
+
+```mermaid
+flowchart LR
+    IR["IR<br/>Permintaan Barang"] -->|Transfer internal| IT["IT<br/>Tanpa PR"]
+    IR -->|Diteruskan| PR["PR"]
+    PR --> PO["PO<br/>Jangkar #1"]
+    PO --> DO["DO / Surat Jalan"]
+    DO --> GRN["GRN<br/>Jangkar #2"]
+    GRN --> BILL["Faktur<br/>Jangkar #3"]
+    GRN --> DN["Nota Debit"]
+    GRN --> IT2["Transfer Pasca-GRN"]
+    GRN --> WOF["Write-Off / Manifest B3"]
+```
+
+### 13.3 Verifikasi
+
+- Go: `TestLineageItemRequestSplitsIntoTransitAndPurchaseRequest`, `TestLineagePurchaseOrderConsolidatesRequestsReceiptsAndBill`, `TestLineageStockTransferWithManyUpstreamRequests` PASS.
+- Playwright `delivery-and-lineage.spec.ts`: 9/9 PASS — mencakup pencarian/pil filter, empat KPI, delapan tahap + banner segitiga, zoom, unduh PNG & JPEG, fokus dokumen, dan tiga tab matriks, sekaligus memastikan tidak ada UUID mentah, garis bawah, atau dump JSON.
