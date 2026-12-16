@@ -372,6 +372,16 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 			if sourceOutletID <= 0 {
 				return nil, fmt.Errorf("%w: gudang pusat belum ditandai, pilih cabang asal transfer", ErrInvalidRequest)
 			}
+			var deviceIDs []int
+			if strings.EqualFold(strings.TrimSpace(requestItem.ItemType), "DEVICE") {
+				if !allocation.Quantity.Equal(allocation.Quantity.Truncate(0)) || allocation.Quantity.IntPart() < 1 {
+					return nil, fmt.Errorf("%w: kuantitas perangkat harus bilangan bulat minimal 1", ErrInvalidRequest)
+				}
+				deviceIDs = allocation.FulfilledDeviceIDs
+				if len(deviceIDs) == 0 && allocation.FulfilledDeviceID != nil {
+					deviceIDs = []int{*allocation.FulfilledDeviceID}
+				}
+			}
 			transferID := transferIDs[sourceOutletID]
 			if transferID == "" {
 				number := movementNumber("TRF")
@@ -384,13 +394,22 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 				transferIDs[sourceOutletID] = created
 				transferNumbers[sourceOutletID] = number
 			}
-			transferItemID, err := s.repo.AddStockTransferItem(ctx, tx, transferID, requestItem, allocation.Quantity)
+			transferItemID, err := s.repo.AddStockTransferItem(ctx, tx, transferID, requestItem, allocation.Quantity, deviceIDs)
 			if err != nil {
 				return nil, err
 			}
 			transferItems[requestItem.ID] = transferItemID
 			allocation.SourceOutletID = &sourceOutletID
-			if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
+			// inventory.item_request_fulfillments only accepts PRODUCT and
+			// INGREDIENT rows, so a DEVICE allocation is recorded through the
+			// transfer link that keeps cancellation rollback and delivery sync
+			// working exactly like the bulk triage path.
+			if strings.EqualFold(strings.TrimSpace(requestItem.ItemType), "DEVICE") {
+				if err := s.repo.InsertTransferLink(ctx, tx, id, requestItem.ID, transferID, transferItemID,
+					allocation.Quantity, actorID); err != nil {
+					return nil, err
+				}
+			} else if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
 				transferID, transferItemID, "", "", actorID); err != nil {
 				return nil, err
 			}
@@ -408,7 +427,12 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 			if err != nil {
 				return nil, err
 			}
-			if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
+			if strings.EqualFold(strings.TrimSpace(requestItem.ItemType), "DEVICE") {
+				if err := s.repo.InsertPurchaseRequestLink(ctx, tx, id, requestItem.ID, purchaseRequestID, purchaseItemID,
+					allocation.Quantity, actorID); err != nil {
+					return nil, err
+				}
+			} else if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
 				"", "", purchaseRequestID, purchaseItemID, actorID); err != nil {
 				return nil, err
 			}

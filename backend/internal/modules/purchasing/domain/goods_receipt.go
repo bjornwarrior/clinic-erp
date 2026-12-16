@@ -35,8 +35,25 @@ type GoodsReceiptRow struct {
 	TotalRejected        decimal.Decimal        `json:"total_rejected"`
 	Items                []GoodsReceiptItemRow  `json:"items,omitempty"`
 	WriteOffs            []GoodsReceiptWriteOff `json:"write_offs,omitempty"`
+	RegisteredDevices    []RegisteredDeviceRow  `json:"registered_devices,omitempty"`
 	CreatedAt            time.Time              `json:"created_at"`
 	UpdatedAt            time.Time              `json:"updated_at"`
+}
+
+// RegisteredDeviceRow is one physical device unit registered from this
+// receipt. Target IR outlet columns are only filled when the unit traces back
+// to an item request issued by another branch.
+type RegisteredDeviceRow struct {
+	ID                 int     `json:"id"`
+	DeviceCode         string  `json:"device_code"`
+	DeviceName         string  `json:"device_name"`
+	DeviceType         string  `json:"device_type"`
+	SerialNumber       *string `json:"serial_number"`
+	OperationalStatus  string  `json:"operational_status"`
+	CurrentOutletID    int     `json:"current_outlet_id"`
+	CurrentOutletName  string  `json:"current_outlet_name"`
+	TargetIROutletID   *int    `json:"target_ir_outlet_id"`
+	TargetIROutletName *string `json:"target_ir_outlet_name"`
 }
 
 // GoodsReceiptWriteOff is a destroy-on-site document created from rejected QC

@@ -107,6 +107,12 @@ func nowMonth() string { return time.Now().Format("200601") }
 
 // NextDocumentNumber produces PREFIX-YYYYMM-XXXX inside the caller transaction.
 func (r *Repository) NextDocumentNumber(ctx context.Context, exec DBTX, table, column, prefix string) (string, error) {
+	// Serialise number generation per document family so concurrent
+	// transactions (e.g. integration tests across packages) never compute the
+	// same MAX+1 and collide on the unique document-number constraint.
+	if _, err := exec.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, table, column); err != nil {
+		return "", fmt.Errorf("kunci nomor dokumen: %w", err)
+	}
 	monthPrefix := prefix + "-" + nowMonth()
 	var maxSuffix int
 	query := fmt.Sprintf(`SELECT COALESCE(MAX(SUBSTRING(%s FROM '([0-9]+)$')::int), 0)

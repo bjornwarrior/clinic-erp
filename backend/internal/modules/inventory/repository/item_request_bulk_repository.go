@@ -54,6 +54,9 @@ func (r *Repository) TriageLinesByIDs(ctx context.Context, exec DBTX, ids []stri
 	if len(ids) == 0 {
 		return []TriageLineRow{}, nil
 	}
+	if exec == nil {
+		exec = r.db
+	}
 	rows, err := exec.Query(ctx, triageLineDetailSelect+`
 		WHERE iri.id = ANY($1::uuid[])
 		  AND ir.status IN ('APPROVED', 'PROCESSING', 'PARTIALLY_FULFILLED')
@@ -90,14 +93,28 @@ func (r *Repository) CreateBulkPurchaseRequest(ctx context.Context, exec DBTX, n
 
 func (r *Repository) AddPurchaseRequestItemRaw(ctx context.Context, exec DBTX, purchaseRequestID string, line TriageLineRow,
 	unitID int, quantity decimal.Decimal, companyID int) (string, error) {
+	spec, err := r.normalizePurchaseRequestItem(ctx, exec, purchaseRequestItemSpec{
+		ItemType:          line.ItemType,
+		ProductID:         line.ProductID,
+		IngredientID:      line.IngredientID,
+		DeviceType:        line.DeviceType,
+		DeviceName:        line.DeviceName,
+		DeviceBrand:       line.DeviceBrand,
+		DeviceModel:       line.DeviceModel,
+		ReferenceDeviceID: line.ReferenceDeviceID,
+		UnitID:            unitID,
+	})
+	if err != nil {
+		return "", err
+	}
 	var id string
 	if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_request_items
 		(purchase_request_id, item_type, product_id, ingredient_id, device_type, device_name, device_brand,
 		 device_model, reference_device_id, unit_id, quantity_requested, buyer_company_id)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id::text`,
-		purchaseRequestID, line.ItemType, line.ProductID, line.IngredientID,
-		line.DeviceType, line.DeviceName, line.DeviceBrand, line.DeviceModel, line.ReferenceDeviceID,
-		unitID, quantity, companyID).Scan(&id); err != nil {
+		purchaseRequestID, spec.ItemType, spec.ProductID, spec.IngredientID,
+		spec.DeviceType, spec.DeviceName, spec.DeviceBrand, spec.DeviceModel, spec.ReferenceDeviceID,
+		spec.UnitID, quantity, companyID).Scan(&id); err != nil {
 		return "", fmt.Errorf("simpan item permintaan pembelian: %w", err)
 	}
 	return id, nil
@@ -128,10 +145,13 @@ func (r *Repository) InsertTransferLink(ctx context.Context, exec DBTX, itemRequ
 }
 
 // AddStockTransferItemForLine inserts a transfer item straight from a triage
-// line, keeping the requested unit implicit (base unit of the item).
-func (r *Repository) AddStockTransferItemForLine(ctx context.Context, exec DBTX, transferID string, line TriageLineRow, quantity decimal.Decimal) (string, error) {
+// line, keeping the requested unit implicit (base unit of the item). DEVICE
+// lines are handed to the shared allocator together with the unit ids picked by
+// the officer; an empty list makes the allocator choose spec-matching units.
+func (r *Repository) AddStockTransferItemForLine(ctx context.Context, exec DBTX, transferID string, line TriageLineRow,
+	quantity decimal.Decimal, deviceIDs []int) (string, error) {
 	if line.ItemType == "DEVICE" {
-		ids, err := r.allocateTransferDevices(ctx, exec, transferID, line.ReferenceDeviceID, quantity)
+		ids, err := r.AllocateTransferDevicesForLine(ctx, exec, transferID, line, quantity, deviceIDs)
 		if err != nil {
 			return "", err
 		}

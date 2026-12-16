@@ -97,6 +97,16 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 			}
 			ref = found
 		}
+		// Konversi perangkat tanpa tautan eksplisit (misalnya payload triase
+		// permintaan barang) diselesaikan ke baris PR yang tepat. Hanya
+		// dipasangkan bila tepat satu kandidat cocok; jika nol atau lebih dari
+		// satu, baris dibiarkan tidak tertaut dan PO tetap dibuat.
+		if item.ItemType == "DEVICE" && ref == nil && len(input.PurchaseRequestIDs) > 0 {
+			if candidate := matchDeviceRequestLine(item, prRows); candidate != nil {
+				item.PurchaseRequestItemID = &candidate.ID
+				ref = candidate
+			}
+		}
 		if item.ItemType == "DEVICE" && ref != nil {
 			inheritDeviceMetadataFromRequest(item, ref)
 		}
@@ -457,4 +467,48 @@ func (s *Service) ApprovePurchaseOrder(ctx context.Context, id, actorID string) 
 
 func (s *Service) PurchaseOrderOptions(ctx context.Context, outletScope *int, search string, limit int) ([]domain.PurchaseOrderRow, error) {
 	return s.repo.PurchaseOrderOptions(ctx, outletScope, search, limit)
+}
+
+// matchDeviceRequestLine finds the single DEVICE line among the selected
+// purchase requests that a conversion line refers to when the client did not
+// send an explicit purchase_request_item_id. It returns nil when zero or more
+// than one candidate matches so the order stays unlinked instead of guessing.
+func matchDeviceRequestLine(item *domain.PurchaseOrderItemInput, prRows map[string]*domain.PurchaseRequestItemRow) *domain.PurchaseRequestItemRow {
+	var match *domain.PurchaseRequestItemRow
+	for _, candidate := range prRows {
+		if !strings.EqualFold(strings.TrimSpace(candidate.ItemType), "DEVICE") {
+			continue
+		}
+		if !deviceNameMatches(item.DeviceName, candidate.DeviceName) {
+			continue
+		}
+		if !deviceOptionalFieldMatches(item.DeviceBrand, candidate.DeviceBrand) ||
+			!deviceOptionalFieldMatches(item.DeviceModel, candidate.DeviceModel) {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = candidate
+	}
+	return match
+}
+
+// deviceOptionalFieldMatches compares an optional PO field against the source
+// PR line. An empty PO value means "tidak dispesifikasikan" and matches any
+// source value; a specified value must equal the source (case-insensitive,
+// trimmed).
+func deviceOptionalFieldMatches(value, source *string) bool {
+	specified := strings.TrimSpace(stringValueOrEmpty(value))
+	if specified == "" {
+		return true
+	}
+	return strings.EqualFold(specified, strings.TrimSpace(stringValueOrEmpty(source)))
+}
+
+func stringValueOrEmpty(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

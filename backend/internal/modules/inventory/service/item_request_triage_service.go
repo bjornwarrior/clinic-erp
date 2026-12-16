@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -180,6 +181,14 @@ func (s *Service) BulkTriageTransfers(ctx context.Context, input domain.BulkTran
 		return nil, fmt.Errorf("%w: tidak ada baris triage untuk cabang aktif", ErrInvalidRequest)
 	}
 
+	// The frontend builds device_ids by walking line_ids in order, so the rows
+	// are re-sorted to that exact order before a single unit id is consumed.
+	lines = reorderTriageLines(lines, lineIDs)
+	devicePicks, err := assignTriageDeviceIDs(lines, input.DeviceIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	grouped := map[int][]repository.TriageLineRow{}
 	order := make([]int, 0)
 	for _, line := range lines {
@@ -214,7 +223,7 @@ func (s *Service) BulkTriageTransfers(ctx context.Context, input domain.BulkTran
 			if !qty.GreaterThan(decimal.Zero) {
 				continue
 			}
-			transferItemID, err := s.repo.AddStockTransferItemForLine(ctx, tx, transferID, line, qty)
+			transferItemID, err := s.repo.AddStockTransferItemForLine(ctx, tx, transferID, line, qty, devicePicks[line.ID])
 			if err != nil {
 				return nil, err
 			}
@@ -272,6 +281,52 @@ func normalizeLineIDs(ids []string) []string {
 		out = append(out, trimmed)
 	}
 	return out
+}
+
+// reorderTriageLines sorts the loaded rows into the exact order of the
+// requested line ids. The database returns them in its own order, while the
+// flat device_ids payload was built by the frontend in line_ids order.
+func reorderTriageLines(lines []repository.TriageLineRow, order []string) []repository.TriageLineRow {
+	position := make(map[string]int, len(order))
+	for i, id := range order {
+		position[id] = i
+	}
+	sort.SliceStable(lines, func(i, j int) bool {
+		return position[lines[i].ID] < position[lines[j].ID]
+	})
+	return lines
+}
+
+// assignTriageDeviceIDs slices the flat device_ids payload per DEVICE line in
+// line order: PRODUCT and INGREDIENT lines never consume an id, and a payload
+// that runs out before every DEVICE line is covered fails with
+// ErrInsufficientDeviceUnits instead of silently allocating other units.
+func assignTriageDeviceIDs(lines []repository.TriageLineRow, deviceIDs []int) (map[string][]int, error) {
+	picks := map[string][]int{}
+	remaining := deviceIDs
+	explicit := len(deviceIDs) > 0
+	for _, line := range lines {
+		if !strings.EqualFold(strings.TrimSpace(line.ItemType), "DEVICE") {
+			continue
+		}
+		qty := line.QuantityRemaining
+		if !qty.GreaterThan(decimal.Zero) {
+			continue
+		}
+		if !qty.Equal(qty.Truncate(0)) || qty.IntPart() < 1 {
+			return nil, fmt.Errorf("%w: kuantitas perangkat harus bilangan bulat minimal 1", ErrInvalidRequest)
+		}
+		if !explicit {
+			continue
+		}
+		needed := int(qty.IntPart())
+		if len(remaining) < needed {
+			return nil, ErrInsufficientDeviceUnits
+		}
+		picks[line.ID] = append([]int{}, remaining[:needed]...)
+		remaining = remaining[needed:]
+	}
+	return picks, nil
 }
 
 func uniqueRequestIDs(lines []repository.TriageLineRow) []string {

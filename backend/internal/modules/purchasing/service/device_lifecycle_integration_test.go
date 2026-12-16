@@ -378,18 +378,24 @@ func TestDeviceTransitTriageMovesUnitToBranch(t *testing.T) {
 	f := loadDeviceFixture(t, h)
 	invSvc := inventoryservice.New(inventoryrepository.New(h.pool))
 	// Pick the concrete unit the allocator will lock: the lowest-id AVAILABLE
-	// device at the central warehouse (the allocator orders by id).
+	// device at the central warehouse matching the request specification
+	// (MEDICAL / Ultrasound Unit / Philips / IntelliVue MX450).
 	stamp := time.Now().Format("20060102150405000000")
 	var deviceID int
 	created := false
 	err := h.pool.QueryRow(ctx, `SELECT id FROM master.devices
 		WHERE outlet_id = $1 AND operational_status = 'AVAILABLE' AND is_active
+		  AND room_id IS NULL
+		  AND device_type = 'MEDICAL'
+		  AND LOWER(TRIM(device_name)) = LOWER(TRIM('Ultrasound Unit'))
+		  AND COALESCE(LOWER(TRIM(brand)), '') = 'philips'
+		  AND COALESCE(LOWER(TRIM(model_name)), '') = 'intellivue mx450'
 		ORDER BY id LIMIT 1`, f.CentralID).Scan(&deviceID)
 	if err != nil {
 		deviceCode := "DEV-TEST-" + stamp
 		if err := h.pool.QueryRow(ctx, `INSERT INTO master.devices
-			(outlet_id, device_code, device_name, device_type, serial_number, operational_status, is_active)
-			VALUES ($1, $2, 'Ultrasound Unit', 'MEDICAL', $3, 'AVAILABLE', true)
+			(outlet_id, device_code, device_name, device_type, brand, model_name, serial_number, operational_status, is_active)
+			VALUES ($1, $2, 'Ultrasound Unit', 'MEDICAL', 'Philips', 'IntelliVue MX450', $3, 'AVAILABLE', true)
 			RETURNING id`, f.CentralID, deviceCode, "SN-TRANSIT-"+stamp).Scan(&deviceID); err != nil {
 			t.Fatalf("siapkan perangkat gudang pusat: %v", err)
 		}
@@ -492,6 +498,241 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// lineageHasNode reports whether the traversal graph contains at least one
+// node of the given document type.
+func lineageHasNode(lineage *supplychaindomain.LineageResult, documentType string) bool {
+	for i := range lineage.Nodes {
+		if lineage.Nodes[i].DocumentType == documentType {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDeviceLineageTracesFromItemRequestThroughBill walks the DEVICE chain
+// end-to-end: an approved item request triaged to a purchase request, a PO
+// converted WITHOUT an explicit purchase_request_item_id (proving the service
+// auto-links the device line), the posted receipt with serial numbers, the
+// vendor bill, and finally the lineage graph plus the registered-device
+// payload of GET-level receipt data.
+func TestDeviceLineageTracesFromItemRequestThroughBill(t *testing.T) {
+	h := newPurchasingHarness(t)
+	ctx := context.Background()
+	f := loadDeviceFixture(t, h)
+	invSvc := inventoryservice.New(inventoryrepository.New(h.pool))
+	supSvc := supplychainservice.New(supplychainrepository.New(h.pool))
+	stamp := time.Now().Format("20060102150405000000")
+
+	requestID, lineID := insertApprovedDeviceItemRequest(t, h, f, "IR-DEV-LINEAGE-"+stamp, f.RequesterA,
+		"Ventilator Unit", "MEDICAL", 2)
+	var purchaseRequestID, orderID, receiptID, billID string
+	t.Cleanup(func() {
+		cleanupDeviceProcurement(t, h, requestID, purchaseRequestID, orderID, receiptID, billID)
+	})
+
+	triage, err := invSvc.BulkTriagePurchaseRequests(ctx, inventorydomain.BulkPurchaseRequestInput{
+		LineIDs:                []string{lineID},
+		DestinationOutletID:    f.CentralID,
+		BuyerCompanyID:         h.fix.CompanyID,
+		RequestingDepartmentID: f.DepartmentID,
+		Urgency:                "URGENT",
+	}, h.fix.UserID, nil)
+	if err != nil {
+		t.Fatalf("triage permintaan pembelian perangkat: %v", err)
+	}
+	purchaseRequestID = triage.PurchaseRequestID
+	if purchaseRequestID == "" {
+		t.Fatal("triage harus menghasilkan permintaan pembelian")
+	}
+
+	for _, step := range []struct {
+		label string
+		fn    func() error
+	}{
+		{"setujui PR L1", func() error { return h.svc.ApprovePurchaseRequestLevel1(ctx, purchaseRequestID, h.fix.UserID) }},
+		{"setujui PR L2", func() error { return h.svc.ApprovePurchaseRequestLevel2(ctx, purchaseRequestID, h.fix.UserID) }},
+	} {
+		if err := step.fn(); err != nil {
+			t.Fatalf("%s: %v", step.label, err)
+		}
+	}
+
+	// PO sengaja dibuat tanpa PurchaseRequestItemID eksplisit: hanya
+	// PurchaseRequestIDs yang dikirim, sehingga tautan baris perangkat wajib
+	// terbentuk otomatis di sisi layanan.
+	orderInput := domain.PurchaseOrderInput{
+		VendorID:            h.fix.VendorID,
+		BuyerCompanyID:      h.fix.CompanyID,
+		DestinationOutletID: f.CentralID,
+		PurchaseRequestIDs:  []string{purchaseRequestID},
+		CurrencyCode:        "IDR",
+		ExchangeRate:        decimal.NewFromInt(1),
+		Items: []domain.PurchaseOrderItemInput{{
+			ItemType:        "DEVICE",
+			DeviceType:      strPtr("MEDICAL"),
+			DeviceName:      strPtr("Ventilator Unit"),
+			UnitID:          f.PCSUnitID,
+			QuantityOrdered: decimal.NewFromInt(2),
+			UnitPrice:       decimal.NewFromInt(60000000),
+			BuyerCompanyID:  h.fix.CompanyID,
+		}},
+	}
+	orderID, err = h.svc.CreatePurchaseOrder(ctx, orderInput, h.fix.UserID, nil)
+	if err != nil {
+		t.Fatalf("buat PO perangkat tanpa tautan eksplisit: %v", err)
+	}
+
+	var linkedPRItemID *string
+	var storedBrand, storedModel *string
+	if err := h.pool.QueryRow(ctx, `SELECT purchase_request_item_id::text, device_brand, device_model
+		FROM purchasing.purchase_order_items WHERE purchase_order_id = $1::uuid`, orderID).
+		Scan(&linkedPRItemID, &storedBrand, &storedModel); err != nil {
+		t.Fatalf("baca tautan baris PO: %v", err)
+	}
+	if linkedPRItemID == nil || strings.TrimSpace(*linkedPRItemID) == "" {
+		t.Fatal("purchase_request_item_id pada baris PO DEVICE harus terisi otomatis dari PR terpilih")
+	}
+	if storedBrand == nil || *storedBrand != "Philips" || storedModel == nil || *storedModel != "IntelliVue MX450" {
+		t.Fatalf("spesifikasi pabrikan harus diwarisi dari PR, dapat %v/%v", storedBrand, storedModel)
+	}
+
+	if err := h.svc.SubmitPurchaseOrder(ctx, orderID, h.fix.UserID); err != nil {
+		t.Fatalf("ajukan PO: %v", err)
+	}
+	if err := h.svc.ApprovePurchaseOrder(ctx, orderID, h.fix.UserID); err != nil {
+		t.Fatalf("setujui PO: %v", err)
+	}
+	order, err := h.svc.GetPurchaseOrder(ctx, orderID)
+	if err != nil {
+		t.Fatalf("ambil PO: %v", err)
+	}
+	if len(order.Items) != 1 {
+		t.Fatalf("PO harus punya satu baris, dapat %d", len(order.Items))
+	}
+
+	serialA := fmt.Sprintf("SN-LIN-A-%s", stamp)
+	serialB := fmt.Sprintf("SN-LIN-B-%s", stamp)
+	receiptInput := domain.GoodsReceiptInput{
+		PurchaseOrderID:      orderID,
+		ReceiverCompanyID:    h.fix.CompanyID,
+		DestinationOutletID:  f.CentralID,
+		CostAllocationMethod: "BY_VALUE",
+		Items: []domain.GoodsReceiptItemInput{{
+			PurchaseOrderItemID: order.Items[0].ID,
+			ItemType:            "DEVICE",
+			DeviceType:          order.Items[0].DeviceType,
+			DeviceName:          order.Items[0].DeviceName,
+			DeviceBrand:         order.Items[0].DeviceBrand,
+			DeviceModel:         order.Items[0].DeviceModel,
+			UnitID:              f.PCSUnitID,
+			QuantityReceived:    decimal.NewFromInt(2),
+			QuantityAccepted:    decimal.NewFromInt(2),
+			DeviceUnits: []domain.DeviceUnit{
+				{SerialNumber: serialA},
+				{SerialNumber: serialB},
+			},
+		}},
+	}
+	receiptID, err = h.svc.CreateGoodsReceipt(ctx, receiptInput, h.fix.UserID, nil)
+	if err != nil {
+		t.Fatalf("buat GRN perangkat: %v", err)
+	}
+	if err := h.svc.PostGoodsReceipt(ctx, receiptID, h.fix.UserID); err != nil {
+		t.Fatalf("posting GRN perangkat: %v", err)
+	}
+
+	billID, err = h.svc.CreateVendorBill(ctx, domain.VendorBillInput{
+		VendorInvoiceNumber: "INV-LIN-" + stamp,
+		PurchaseOrderID:     orderID,
+		SubtotalAmount:      decimal.NewFromInt(60000000).Mul(decimal.NewFromInt(2)),
+	}, h.fix.UserID)
+	if err != nil {
+		t.Fatalf("buat faktur pemasok perangkat: %v", err)
+	}
+
+	// Alur dokumen dari permintaan barang harus mencapai faktur pemasok.
+	lineage, err := supSvc.Lineage(ctx, supplychaindomain.LineageFilter{
+		DocumentType: "ITEM_REQUEST",
+		DocumentID:   requestID,
+	})
+	if err != nil {
+		t.Fatalf("telusuri alur dari permintaan barang: %v", err)
+	}
+	for _, want := range []string{"PURCHASE_REQUEST", "PURCHASE_ORDER", "GOODS_RECEIPT", "VENDOR_BILL"} {
+		if !lineageHasNode(lineage, want) {
+			t.Fatalf("alur dari permintaan barang harus memuat dokumen %s", want)
+		}
+	}
+
+	// Data tingkat endpoint penerimaan: unit terdaftar beserta DEV- code,
+	// nomor seri, status, dan cabang tujuan.
+	receipt, err := h.svc.GetGoodsReceipt(ctx, receiptID)
+	if err != nil {
+		t.Fatalf("ambil rincian penerimaan: %v", err)
+	}
+	if len(receipt.RegisteredDevices) != 2 {
+		t.Fatalf("penerimaan harus memuat 2 perangkat terdaftar, dapat %d", len(receipt.RegisteredDevices))
+	}
+	var centralName string
+	if err := h.pool.QueryRow(ctx, `SELECT name FROM master.outlets WHERE id = $1`, f.CentralID).
+		Scan(&centralName); err != nil {
+		t.Fatalf("baca nama gudang pusat: %v", err)
+	}
+	seenSerials := map[string]bool{}
+	for _, device := range receipt.RegisteredDevices {
+		if !strings.HasPrefix(device.DeviceCode, "DEV-") {
+			t.Fatalf("kode perangkat harus berawalan DEV-, dapat %s", device.DeviceCode)
+		}
+		if device.SerialNumber == nil || (*device.SerialNumber != serialA && *device.SerialNumber != serialB) {
+			t.Fatalf("nomor seri perangkat tidak dikenal: %v", device.SerialNumber)
+		}
+		seenSerials[*device.SerialNumber] = true
+		if device.OperationalStatus != "AVAILABLE" {
+			t.Fatalf("perangkat harus AVAILABLE, dapat %s", device.OperationalStatus)
+		}
+		if device.CurrentOutletID != f.CentralID || device.CurrentOutletName != centralName {
+			t.Fatalf("perangkat harus berada di gudang pusat (%s), dapat %d/%s",
+				centralName, device.CurrentOutletID, device.CurrentOutletName)
+		}
+		if device.TargetIROutletID == nil || *device.TargetIROutletID != f.RequesterA ||
+			device.TargetIROutletName == nil || strings.TrimSpace(*device.TargetIROutletName) == "" {
+			t.Fatalf("perangkat harus menautkan cabang peminta IR, dapat %v/%v",
+				device.TargetIROutletID, device.TargetIROutletName)
+		}
+	}
+	if !seenSerials[serialA] || !seenSerials[serialB] {
+		t.Fatalf("perangkat terdaftar harus memuat kedua nomor seri, dapat %v", seenSerials)
+	}
+
+	// Buktikan jalur relasi cadangan: tanpa tautan baris langsung, PO tetap
+	// terhubung ke PR lewat kecocokan kepala + nama perangkat DEVICE, dan
+	// matriks item tetap memuat nomor PR.
+	if _, err := h.pool.Exec(ctx, `UPDATE purchasing.purchase_order_items
+		SET purchase_request_item_id = NULL WHERE purchase_order_id = $1::uuid`, orderID); err != nil {
+		t.Fatalf("lepas tautan baris PO: %v", err)
+	}
+	fallback, err := supSvc.Lineage(ctx, supplychaindomain.LineageFilter{
+		DocumentType: "PURCHASE_ORDER",
+		DocumentID:   orderID,
+	})
+	if err != nil {
+		t.Fatalf("telusuri alur PO tanpa tautan baris: %v", err)
+	}
+	if !lineageHasNode(fallback, "PURCHASE_REQUEST") {
+		t.Fatal("PO tanpa tautan baris harus tetap terhubung ke PR lewat kepala + nama perangkat")
+	}
+	matrixPRFilled := false
+	for _, item := range fallback.ItemMatrices.ThreeWayItems {
+		if len(item.SourcePRNumbers) > 0 {
+			matrixPRFilled = true
+			break
+		}
+	}
+	if !matrixPRFilled {
+		t.Fatal("matriks item harus tetap memuat nomor PR tanpa tautan baris langsung")
+	}
 }
 
 // TestDeviceTransitDamageCreatesMaintenanceWriteOff proves the damaged branch:

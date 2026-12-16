@@ -358,6 +358,7 @@ export interface GoodsReceiptRow {
   total_rejected: DecimalValue
   items?: GoodsReceiptItem[]
   write_offs?: GoodsReceiptWriteOff[]
+  registered_devices?: RegisteredDeviceRow[]
   created_at: string
   updated_at: string
 }
@@ -369,6 +370,19 @@ export interface GoodsReceiptWriteOff {
   status_label: string
   settlement_scheme: string
   settlement_scheme_label: string
+}
+
+export interface RegisteredDeviceRow {
+  id: number
+  device_code: string
+  device_name: string
+  device_type: string
+  serial_number: string | null
+  operational_status: string
+  current_outlet_id: number
+  current_outlet_name: string
+  target_ir_outlet_id: number | null
+  target_ir_outlet_name: string | null
 }
 
 export interface GoodsReceiptFilter {

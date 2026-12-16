@@ -20,6 +20,12 @@ var (
 	ErrInsufficientStock = repository.ErrInsufficientStock
 	ErrInvalidState      = repository.ErrInvalidState
 	ErrInvalidRequest    = errors.New("permintaan inventory tidak valid")
+	// ErrInsufficientDeviceUnits maps to HTTP 400 with the exact sentence the
+	// triage picker shows when the source warehouse runs out of matching units.
+	ErrInsufficientDeviceUnits = repository.ErrInsufficientDeviceUnits
+	// ErrInvalidDeviceUnit maps to HTTP 400 when an explicitly picked unit is
+	// unavailable or already locked by another transfer.
+	ErrInvalidDeviceUnit = repository.ErrInvalidDeviceUnit
 )
 
 type Service struct {

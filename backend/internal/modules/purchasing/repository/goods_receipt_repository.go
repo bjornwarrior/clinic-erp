@@ -170,7 +170,46 @@ func (r *Repository) GetGoodsReceipt(ctx context.Context, exec DBTX, id string) 
 	if err != nil {
 		return nil, err
 	}
+	// Unit perangkat terdaftar diikat lewat master.devices.goods_receipt_id
+	// (diisi saat posting GRN); hanya relevan bila penerimaan punya baris.
+	if len(row.Items) > 0 {
+		devices, err := r.registeredDevices(ctx, exec, id)
+		if err != nil {
+			return nil, err
+		}
+		row.RegisteredDevices = devices
+	}
 	return row, nil
+}
+
+// registeredDevices lists every device unit registered from this receipt,
+// including the originating item-request outlet when the unit was requested
+// by another branch.
+func (r *Repository) registeredDevices(ctx context.Context, exec DBTX, receiptID string) ([]domain.RegisteredDeviceRow, error) {
+	rows, err := exec.Query(ctx, `SELECT d.id, d.device_code, d.device_name, d.device_type, d.serial_number,
+		d.operational_status, d.outlet_id, o.name,
+		ir.requesting_outlet_id, io.name
+		FROM master.devices d
+		JOIN master.outlets o ON o.id = d.outlet_id
+		LEFT JOIN inventory.item_requests ir ON ir.id = d.item_request_id
+		LEFT JOIN master.outlets io ON io.id = ir.requesting_outlet_id
+		WHERE d.goods_receipt_id = $1::uuid
+		ORDER BY d.device_code`, receiptID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil perangkat terdaftar pada penerimaan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.RegisteredDeviceRow, 0)
+	for rows.Next() {
+		var device domain.RegisteredDeviceRow
+		if err := rows.Scan(&device.ID, &device.DeviceCode, &device.DeviceName, &device.DeviceType,
+			&device.SerialNumber, &device.OperationalStatus, &device.CurrentOutletID, &device.CurrentOutletName,
+			&device.TargetIROutletID, &device.TargetIROutletName); err != nil {
+			return nil, err
+		}
+		out = append(out, device)
+	}
+	return out, rows.Err()
 }
 
 // goodsReceiptWriteOffs lists destroy-on-site write-offs sourced from this GRN.

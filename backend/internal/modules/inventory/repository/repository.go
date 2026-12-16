@@ -20,6 +20,12 @@ var (
 	ErrDuplicate         = errors.New("data inventory sudah terdaftar (duplikat)")
 	ErrInsufficientStock = errors.New("stok tersedia tidak mencukupi")
 	ErrInvalidState      = errors.New("status dokumen tidak mengizinkan aksi ini")
+	// ErrInsufficientDeviceUnits is raised when the source outlet cannot cover
+	// the requested perangkat units with spec-matching spare units.
+	ErrInsufficientDeviceUnits = errors.New("Unit perangkat dengan spesifikasi sesuai tidak mencukupi di cabang sumber")
+	// ErrInvalidDeviceUnit is raised when an explicitly picked perangkat unit
+	// is not available at the source outlet or is already locked by a transfer.
+	ErrInvalidDeviceUnit = errors.New("Unit perangkat terpilih tidak tersedia di cabang sumber atau sudah dikunci transfer lain")
 )
 
 // DBTX is the minimal executor contract so stock balances, ledger entries, and

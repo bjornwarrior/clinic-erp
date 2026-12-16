@@ -399,6 +399,24 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("PURCHASE_REQUEST", prID, "Permintaan pembelian turunan")
 		}
 		rows.Close()
+		// Triage massal hanya menulis pivot M:N (tanpa item_request_id pada
+		// kepala PR maupun baris pemenuhan), jadi pivot ikut menjadi sumber
+		// relasi agar rantai IR → PR tetap utuh.
+		rows, err = exec.Query(ctx, `SELECT DISTINCT purchase_request_id::text
+			FROM inventory.item_request_purchase_request_links
+			WHERE item_request_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var prID string
+			if err := rows.Scan(&prID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("PURCHASE_REQUEST", prID, "Permintaan pembelian turunan")
+		}
+		rows.Close()
 		rows, err = exec.Query(ctx, `SELECT id::text FROM inventory.stock_transfers WHERE item_request_id = $1::uuid`, id)
 		if err != nil {
 			return nil, err
@@ -420,11 +438,30 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		if itemRequestID != nil {
 			add("ITEM_REQUEST", *itemRequestID, "Berasal dari permintaan barang")
 		}
+		// Tiga jalur relasi PR ↔ PO: tautan langsung per baris item,
+		// tautan kepala + kecocokan item PRODUK/BAHAN, dan tautan kepala +
+		// kecocokan nama perangkat DEVICE — plus pivot relasi M:N.
 		rows, err := exec.Query(ctx, `SELECT DISTINCT po.id::text
 			FROM purchasing.purchase_request_items pri
 			JOIN purchasing.purchase_order_items poi ON poi.purchase_request_item_id = pri.id
 			JOIN purchasing.purchase_orders po ON po.id = poi.purchase_order_id
 			WHERE pri.purchase_request_id = $1::uuid
+			UNION
+			SELECT DISTINCT po.id::text
+			FROM purchasing.purchase_request_items pri
+			JOIN purchasing.purchase_orders po ON po.purchase_request_id = pri.purchase_request_id
+			JOIN purchasing.purchase_order_items poi ON poi.purchase_order_id = po.id
+			WHERE pri.purchase_request_id = $1::uuid
+			  AND ((poi.item_type = 'PRODUCT' AND pri.item_type = 'PRODUCT' AND poi.product_id = pri.product_id)
+			    OR (poi.item_type = 'INGREDIENT' AND pri.item_type = 'INGREDIENT' AND poi.ingredient_id = pri.ingredient_id))
+			UNION
+			SELECT DISTINCT po.id::text
+			FROM purchasing.purchase_request_items pri
+			JOIN purchasing.purchase_orders po ON po.purchase_request_id = pri.purchase_request_id
+			JOIN purchasing.purchase_order_items poi ON poi.purchase_order_id = po.id
+			WHERE pri.purchase_request_id = $1::uuid
+			  AND poi.item_type = 'DEVICE' AND pri.item_type = 'DEVICE'
+			  AND LOWER(TRIM(poi.device_name)) = LOWER(TRIM(pri.device_name))
 			UNION
 			SELECT purchase_order_id::text FROM purchasing.purchase_request_order_links WHERE purchase_request_id = $1::uuid`, id)
 		if err != nil {
@@ -453,12 +490,49 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("ITEM_REQUEST", irID, "Memenuhi permintaan barang")
 		}
 		rows.Close()
+		// Sumber kedua: pivot M:N triase massal (kepala PR tanpa item_request_id).
+		rows, err = exec.Query(ctx, `SELECT DISTINCT item_request_id::text
+			FROM inventory.item_request_purchase_request_links
+			WHERE purchase_request_id = $1::uuid`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var irID string
+			if err := rows.Scan(&irID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("ITEM_REQUEST", irID, "Memenuhi permintaan barang")
+		}
+		rows.Close()
 	case "PURCHASE_ORDER":
+		// Tiga jalur relasi PO ↔ PR (kebalikan dari sisi PR): tautan langsung
+		// per baris item, tautan kepala + kecocokan item PRODUK/BAHAN, dan
+		// tautan kepala + kecocokan nama perangkat DEVICE — plus pivot M:N.
 		rows, err := exec.Query(ctx, `SELECT DISTINCT pr.id::text
 			FROM purchasing.purchase_order_items poi
 			JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
 			JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
 			WHERE poi.purchase_order_id = $1::uuid
+			UNION
+			SELECT DISTINCT pr.id::text
+			FROM purchasing.purchase_order_items poi
+			JOIN purchasing.purchase_orders po ON po.id = poi.purchase_order_id
+			JOIN purchasing.purchase_requests pr ON pr.id = po.purchase_request_id
+			JOIN purchasing.purchase_request_items pri ON pri.purchase_request_id = pr.id
+			WHERE poi.purchase_order_id = $1::uuid
+			  AND ((poi.item_type = 'PRODUCT' AND pri.item_type = 'PRODUCT' AND poi.product_id = pri.product_id)
+			    OR (poi.item_type = 'INGREDIENT' AND pri.item_type = 'INGREDIENT' AND poi.ingredient_id = pri.ingredient_id))
+			UNION
+			SELECT DISTINCT pr.id::text
+			FROM purchasing.purchase_order_items poi
+			JOIN purchasing.purchase_orders po ON po.id = poi.purchase_order_id
+			JOIN purchasing.purchase_requests pr ON pr.id = po.purchase_request_id
+			JOIN purchasing.purchase_request_items pri ON pri.purchase_request_id = pr.id
+			WHERE poi.purchase_order_id = $1::uuid
+			  AND poi.item_type = 'DEVICE' AND pri.item_type = 'DEVICE'
+			  AND LOWER(TRIM(poi.device_name)) = LOWER(TRIM(pri.device_name))
 			UNION
 			SELECT purchase_request_id::text FROM purchasing.purchase_request_order_links WHERE purchase_order_id = $1::uuid`, id)
 		if err != nil {
@@ -837,7 +911,12 @@ func (r *Repository) LoadThreeWayItemRows(ctx context.Context, exec DBTX, purcha
 			WHERE gri.purchase_order_item_id = poi.id AND dv.serial_number IS NOT NULL), ARRAY[]::text[])
 		FROM purchasing.purchase_order_items poi
 		JOIN purchasing.purchase_orders po ON po.id = poi.purchase_order_id
-		LEFT JOIN purchasing.purchase_request_items pri ON pri.id = poi.purchase_request_item_id
+		LEFT JOIN purchasing.purchase_request_items pri
+			ON pri.id = poi.purchase_request_item_id
+			OR (po.purchase_request_id IS NOT NULL
+			    AND pri.purchase_request_id = po.purchase_request_id
+			    AND poi.item_type = 'DEVICE' AND pri.item_type = 'DEVICE'
+			    AND LOWER(TRIM(poi.device_name)) = LOWER(TRIM(pri.device_name)))
 		LEFT JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
 		LEFT JOIN inventory.item_requests ir ON ir.id = pr.item_request_id
 		LEFT JOIN master.products p ON p.id = poi.product_id

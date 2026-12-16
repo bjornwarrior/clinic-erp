@@ -66,6 +66,7 @@ type wasteHarness struct {
 	prevProductType    *int
 	prevVendorFlagged  bool
 	prevVendorLicense  *string
+	ownedProduct       bool
 }
 
 func newWasteHarness(t *testing.T) *wasteHarness {
@@ -86,14 +87,22 @@ func newWasteHarness(t *testing.T) *wasteHarness {
 		WHERE o.is_active = true ORDER BY o.id LIMIT 1`).Scan(&h.fix.OutletID, &h.fix.CompanyID); err != nil {
 		t.Fatalf("cari cabang: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT p.id, p.name, p.unit_id, COALESCE(u.code, ''),
-		p.requires_empty_container_return, p.default_waste_type_id
-		FROM master.products p
-		JOIN master.units u ON u.id = p.unit_id
-		WHERE p.is_active = true ORDER BY p.id LIMIT 1`).
-		Scan(&h.fix.ProductID, &h.fix.ProductName, &h.fix.UnitID, &h.fix.UnitCode,
-			&h.prevProductFlagged, &h.prevProductType); err != nil {
-		t.Fatalf("cari produk: %v", err)
+	// Buat produk khusus per harness agar saldo product_stocks tidak bertabrakan
+	// dengan paket uji lain yang berjalan paralel dan memakai produk pertama.
+	if err := pool.QueryRow(ctx, `SELECT id FROM master.units ORDER BY id LIMIT 1`).Scan(&h.fix.UnitID); err != nil {
+		t.Fatalf("cari satuan: %v", err)
+	}
+	h.fix.ProductName = "Produk Uji Pemusnahan " + h.stamp
+	if err := pool.QueryRow(ctx, `INSERT INTO master.products
+		(sku, name, unit_id, product_type, is_active, is_tracked_batch, requires_empty_container_return)
+		VALUES ($1, $2, $3, 'RETAIL', true, true, false)
+		RETURNING id`,
+		"TST-WOF-"+h.stamp, h.fix.ProductName, h.fix.UnitID).Scan(&h.fix.ProductID); err != nil {
+		t.Fatalf("buat produk uji: %v", err)
+	}
+	h.ownedProduct = true
+	if err := pool.QueryRow(ctx, `SELECT code FROM master.units WHERE id = $1`, h.fix.UnitID).Scan(&h.fix.UnitCode); err != nil {
+		t.Fatalf("baca kode satuan: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT id, vendor_code FROM master.vendors
 		WHERE is_active = true ORDER BY id LIMIT 1`).Scan(&h.fix.VendorID, new(string)); err != nil {
@@ -127,6 +136,9 @@ func newWasteHarness(t *testing.T) *wasteHarness {
 			VALUES ('PRODUCT', $1, $2, 'MAIN', 0, 0)`, h.fix.ProductID, h.fix.OutletID); err != nil {
 			t.Fatalf("buat saldo cabang uji: %v", err)
 		}
+		h.fix.UnitCode = ""
+		h.prevStockQty = "0"
+		h.prevStockReserved = "0"
 	}
 
 	h.fix.BatchNumber = "BT-WOF-" + h.stamp
@@ -203,9 +215,13 @@ func (h *wasteHarness) cleanup(t *testing.T) {
 			WHERE item_type = 'PRODUCT' AND product_id = $1 AND outlet_id = $2 AND location_code = 'MAIN'`,
 			h.fix.ProductID, h.fix.OutletID)
 	}
-	_, _ = h.pool.Exec(ctx, `UPDATE master.products
-		SET requires_empty_container_return = $2, default_waste_type_id = $3, updated_at = NOW()
-		WHERE id = $1`, h.fix.ProductID, h.prevProductFlagged, h.prevProductType)
+	if h.ownedProduct {
+		_, _ = h.pool.Exec(ctx, `DELETE FROM master.products WHERE id = $1`, h.fix.ProductID)
+	} else {
+		_, _ = h.pool.Exec(ctx, `UPDATE master.products
+			SET requires_empty_container_return = $2, default_waste_type_id = $3, updated_at = NOW()
+			WHERE id = $1`, h.fix.ProductID, h.prevProductFlagged, h.prevProductType)
+	}
 	_, _ = h.pool.Exec(ctx, `UPDATE master.vendors
 		SET is_hazardous_waste_transporter = $2, environmental_license_number = $3, updated_at = NOW()
 		WHERE id = $1`, h.fix.VendorID, h.prevVendorFlagged, h.prevVendorLicense)

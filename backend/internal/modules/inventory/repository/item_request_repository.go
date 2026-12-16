@@ -176,7 +176,15 @@ func scanItemRequest(row pgx.Row) (*domain.ItemRequestRow, error) {
 	return &it, nil
 }
 
-const itemRequestItemsSelect = `SELECT iri.id::text, iri.item_request_id::text, iri.item_type, iri.product_id, iri.ingredient_id,
+// itemRequestSourceOutletExpr resolves the warehouse every DEVICE Real ATP
+// figure is checked against: the requesting outlet's default source warehouse,
+// else the active central warehouse.
+const itemRequestSourceOutletExpr = `COALESCE(
+	(SELECT o2.default_source_outlet_id FROM inventory.item_requests ir2
+	 JOIN master.outlets o2 ON o2.id = ir2.requesting_outlet_id WHERE ir2.id = iri.item_request_id),
+	(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1))`
+
+var itemRequestItemsSelect = `SELECT iri.id::text, iri.item_request_id::text, iri.item_type, iri.product_id, iri.ingredient_id,
 	iri.device_type, iri.device_name, iri.device_brand, iri.device_model, iri.reference_device_id,
 	COALESCE(p.sku, i.code, CASE WHEN iri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
 	COALESCE(p.name, i.name, iri.device_name), iri.unit_id, u.code, u.name,
@@ -186,11 +194,7 @@ const itemRequestItemsSelect = `SELECT iri.id::text, iri.item_request_id::text, 
 	iri.notes,
 	CASE WHEN iri.item_type = 'DEVICE' THEN
 		COALESCE((SELECT COUNT(*) FROM master.devices d
-			WHERE d.outlet_id = COALESCE(
-				(SELECT o2.default_source_outlet_id FROM inventory.item_requests ir2
-				 JOIN master.outlets o2 ON o2.id = ir2.requesting_outlet_id WHERE ir2.id = iri.item_request_id),
-				(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1))
-			  AND d.operational_status = 'AVAILABLE' AND d.is_active), 0)
+			WHERE ` + deviceSpecMatchSQL(iriDeviceSpecFields, "d", itemRequestSourceOutletExpr) + `), 0)
 	ELSE
 		COALESCE((SELECT ps.available_quantity FROM inventory.product_stocks ps
 			WHERE ps.outlet_id = COALESCE(
@@ -408,9 +412,10 @@ func (r *Repository) CreateStockTransfer(ctx context.Context, exec DBTX, number 
 	return id, nil
 }
 
-func (r *Repository) AddStockTransferItem(ctx context.Context, exec DBTX, transferID string, item domain.ItemRequestItemRow, quantity decimal.Decimal) (string, error) {
+func (r *Repository) AddStockTransferItem(ctx context.Context, exec DBTX, transferID string, item domain.ItemRequestItemRow,
+	quantity decimal.Decimal, deviceIDs []int) (string, error) {
 	if item.ItemType == "DEVICE" {
-		ids, err := r.allocateTransferDevices(ctx, exec, transferID, item.ReferenceDeviceID, quantity)
+		ids, err := r.AllocateTransferDevicesForLine(ctx, exec, transferID, triageLineFromItem(item), quantity, deviceIDs)
 		if err != nil {
 			return "", err
 		}
@@ -521,14 +526,28 @@ func urgencyToPriority(urgency string) string {
 
 func (r *Repository) AddPurchaseRequestItem(ctx context.Context, exec DBTX, purchaseRequestID string, item domain.ItemRequestItemRow,
 	quantity decimal.Decimal, companyID int) (string, error) {
+	spec, err := r.normalizePurchaseRequestItem(ctx, exec, purchaseRequestItemSpec{
+		ItemType:          item.ItemType,
+		ProductID:         item.ProductID,
+		IngredientID:      item.IngredientID,
+		DeviceType:        item.DeviceType,
+		DeviceName:        item.DeviceName,
+		DeviceBrand:       item.DeviceBrand,
+		DeviceModel:       item.DeviceModel,
+		ReferenceDeviceID: item.ReferenceDeviceID,
+		UnitID:            item.UnitID,
+	})
+	if err != nil {
+		return "", err
+	}
 	var id string
 	if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_request_items
 		(purchase_request_id, item_type, product_id, ingredient_id, device_type, device_name, device_brand,
 		 device_model, reference_device_id, unit_id, quantity_requested, buyer_company_id)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id::text`,
-		purchaseRequestID, item.ItemType, item.ProductID, item.IngredientID,
-		item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID,
-		item.UnitID, quantity, companyID).Scan(&id); err != nil {
+		purchaseRequestID, spec.ItemType, spec.ProductID, spec.IngredientID,
+		spec.DeviceType, spec.DeviceName, spec.DeviceBrand, spec.DeviceModel, spec.ReferenceDeviceID,
+		spec.UnitID, quantity, companyID).Scan(&id); err != nil {
 		return "", fmt.Errorf("simpan item permintaan pembelian: %w", err)
 	}
 	return id, nil
@@ -774,8 +793,7 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 		(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1))`
 	atpExpr := `(CASE WHEN iri.item_type = 'DEVICE' THEN
 		COALESCE((SELECT COUNT(*) FROM master.devices dv
-			WHERE dv.outlet_id = ` + sourceExpr + `
-			  AND dv.operational_status = 'AVAILABLE' AND dv.is_active), 0)
+			WHERE ` + deviceSpecMatchSQL(iriDeviceSpecFields, "dv", sourceExpr) + `), 0)
 	ELSE
 		COALESCE((SELECT ps.available_quantity FROM inventory.product_stocks ps
 			WHERE ps.outlet_id = ` + sourceExpr + `

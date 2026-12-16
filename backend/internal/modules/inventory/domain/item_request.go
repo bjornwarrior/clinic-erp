@@ -145,6 +145,7 @@ type FulfillAllocationInput struct {
 	FulfilledProductID      *int            `json:"fulfilled_product_id"`
 	FulfilledIngredientID   *int            `json:"fulfilled_ingredient_id"`
 	FulfilledDeviceID       *int            `json:"fulfilled_device_id"`
+	FulfilledDeviceIDs      []int           `json:"fulfilled_device_ids"`
 	UnitID                  int             `json:"unit_id"`
 	SubstitutionReason      *string         `json:"substitution_reason"`
 }
@@ -223,7 +224,25 @@ type BulkPurchaseRequestItemInput struct {
 type BulkTransferInput struct {
 	LineIDs        []string `json:"line_ids"`
 	SourceOutletID int      `json:"source_outlet_id"`
-	Notes          *string  `json:"notes"`
+	// DeviceIDs is the flat list of concrete perangkat units picked in the
+	// triage picker. It is consumed in order by the DEVICE lines so one unit
+	// is never allocated twice inside the same bulk payload.
+	DeviceIDs []int    `json:"device_ids"`
+	Notes     *string  `json:"notes"`
+}
+
+// TriageDeviceUnit is one spare perangkat unit offered by the triage picker:
+// available at the source warehouse, not installed in a room and not locked by
+// another transfer.
+type TriageDeviceUnit struct {
+	ID                int     `json:"id"`
+	DeviceCode        string  `json:"device_code"`
+	DeviceName        string  `json:"device_name"`
+	DeviceType        string  `json:"device_type"`
+	DeviceBrand       *string `json:"device_brand"`
+	DeviceModel       *string `json:"device_model"`
+	SerialNumber      *string `json:"serial_number"`
+	OperationalStatus string  `json:"operational_status"`
 }
 
 type BulkTriageResult struct {

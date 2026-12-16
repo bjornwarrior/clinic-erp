@@ -22,7 +22,7 @@ import {
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { deviceApi } from '../master/device/api'
-import { deviceTypeLabel } from '../master/device/labels'
+import { deviceStatusLabel, deviceTypeLabel } from '../master/device/labels'
 import { purchasingApi } from './api'
 import { wasteApi } from '../waste/api'
 import type { WasteType } from '../waste/types'
@@ -547,6 +547,8 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
         )}
 
         <AutoDraftDistributionPanel purchaseOrderId={receipt.purchase_order_id} receiptStatus={receipt.status} />
+
+        <RegisteredDevicesPanel receipt={receipt} />
 
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat rincian penerimaan..." />
@@ -1547,6 +1549,85 @@ function ReceiptFormModal({
  * cabang peminta selama draf transfer belum disetujui. Total stok terkunci
  * tidak berubah; backend menghitung ulang pembagian kuota secara FIFO.
  */
+function RegisteredDevicesPanel({ receipt }: { receipt: GoodsReceiptRow }) {
+  const devices = receipt.registered_devices ?? []
+  if (devices.length === 0) return null
+
+  const sourceOutletId = receipt.destination_outlet_id
+  const targetOutletId = devices.find((device) => device.target_ir_outlet_id !== null)?.target_ir_outlet_id ?? null
+  const transferable = devices.filter(
+    (device) => device.operational_status === 'AVAILABLE' && device.current_outlet_id === sourceOutletId,
+  )
+  const alreadyAtTarget = targetOutletId !== null && targetOutletId === sourceOutletId
+  const params = new URLSearchParams({ create: '1', source_outlet_id: String(sourceOutletId) })
+  if (targetOutletId !== null && targetOutletId !== sourceOutletId) {
+    params.set('destination_outlet_id', String(targetOutletId))
+  }
+  params.set('device_ids', transferable.map((device) => device.id).join(','))
+  const transferHref = `/inventory/transfers?${params.toString()}`
+
+  return (
+    <section className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)]">
+      <header className="flex flex-col gap-2 border-b border-[var(--border-card)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-semibold text-[var(--text-primary)]">Unit Perangkat Terdaftar &amp; Distribusi Pasca-GRN</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+            {devices.length} unit perangkat terdaftar atas penerimaan ini. Kirimkan unit yang masih tersedia di cabang
+            penerima ke cabang peminta melalui Item Transit agar status unit berpindah secara tercatat.
+          </p>
+        </div>
+        {alreadyAtTarget ? (
+          <Badge tone="success">Sudah berada di cabang tujuan</Badge>
+        ) : transferable.length === 0 ? (
+          <Badge tone="neutral">Tidak ada unit tersedia untuk dikirim</Badge>
+        ) : (
+          <Link
+            to={transferHref}
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-4 text-xs font-semibold text-white transition hover:opacity-90"
+          >
+            Kirim ke Cabang (Item Transit)
+          </Link>
+        )}
+      </header>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <th className="px-4 py-2.5">Kode Unit</th>
+              <th className="px-4 py-2.5">Perangkat</th>
+              <th className="px-4 py-2.5">Nomor Seri</th>
+              <th className="px-4 py-2.5">Status</th>
+              <th className="px-4 py-2.5">Lokasi Saat Ini</th>
+              <th className="px-4 py-2.5">Cabang Tujuan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {devices.map((device) => (
+              <tr key={device.id} className="border-b border-[var(--border-card)] last:border-b-0">
+                <td className="px-4 py-2.5 font-mono text-xs font-semibold text-[var(--text-primary)]">{device.device_code}</td>
+                <td className="px-4 py-2.5 text-xs">
+                  <p className="font-semibold text-[var(--text-primary)]">{device.device_name}</p>
+                  <p className="text-[10px] text-[var(--text-secondary)]">{deviceTypeLabel(device.device_type)}</p>
+                </td>
+                <td className="px-4 py-2.5 font-mono text-xs text-[var(--text-secondary)]">{device.serial_number ?? '-'}</td>
+                <td className="px-4 py-2.5">
+                  <Badge tone={device.operational_status === 'AVAILABLE' ? 'success' : 'info'}>
+                    {deviceStatusLabel(device.operational_status)}
+                  </Badge>
+                </td>
+                <td className="px-4 py-2.5 text-xs text-[var(--text-secondary)]">{device.current_outlet_name}</td>
+                <td className="px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+                  {device.target_ir_outlet_name ?? receipt.outlet_name}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
 function AutoDraftDistributionPanel({
   purchaseOrderId,
   receiptStatus,

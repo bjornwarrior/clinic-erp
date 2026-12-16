@@ -1936,3 +1936,171 @@ test('manual DEVICE movement records a room relocation and is filterable by item
 
   cleanupDeviceMovementE2E()
 })
+
+/**
+ * Triage DEVICE — Real ATP ketat berbasis spesifikasi dan pemilih unit fisik.
+ *
+ * Gudang pusat (outlet 14) diberi lima unit: dua sesuai spesifikasi dan siap
+ * pakai, satu berbeda merek, satu sudah terpasang di ruangan, dan satu sedang
+ * digunakan. Real ATP wajib menampilkan 2, lalu pemilih unit fisik hanya
+ * menawarkan dua unit yang benar-benar sesuai.
+ */
+const TRIAGE_DEVICE_NAME = `E2E Triage Perangkat ${STAMP}`
+const TRIAGE_MATCH_A = `E2E-TRG-A-${STAMP}`
+const TRIAGE_MATCH_B = `E2E-TRG-B-${STAMP}`
+const TRIAGE_WRONG_BRAND = `E2E-TRG-C-${STAMP}`
+const TRIAGE_IN_ROOM = `E2E-TRG-D-${STAMP}`
+const TRIAGE_IN_USE = `E2E-TRG-E-${STAMP}`
+const TRIAGE_ROOM_CODE = `E2E-TRG-RM-${STAMP}`
+
+function cleanupTriageDeviceE2E() {
+  psql(`
+    CREATE TEMP TABLE _trg_dev AS SELECT id FROM master.devices
+     WHERE device_code IN ('${TRIAGE_MATCH_A}', '${TRIAGE_MATCH_B}', '${TRIAGE_WRONG_BRAND}',
+                           '${TRIAGE_IN_ROOM}', '${TRIAGE_IN_USE}');
+    CREATE TEMP TABLE _trg_trf AS SELECT DISTINCT stock_transfer_id AS id
+      FROM inventory.stock_transfer_items WHERE device_id IN (SELECT id FROM _trg_dev);
+    DELETE FROM inventory.inventory_audit_logs WHERE entity_id IN (SELECT id FROM _trg_trf);
+    DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id IN (SELECT id FROM _trg_trf);
+    DELETE FROM inventory.stock_transfers WHERE id IN (SELECT id FROM _trg_trf);
+    DELETE FROM inventory.item_request_fulfillments
+     WHERE item_request_item_id IN (
+       SELECT id FROM inventory.item_request_items WHERE device_name = '${TRIAGE_DEVICE_NAME}');
+    DELETE FROM inventory.item_request_purchase_request_links
+     WHERE item_request_id IN (SELECT id FROM inventory.item_requests WHERE notes LIKE '%${TRIAGE_DEVICE_NAME}%');
+    DELETE FROM inventory.inventory_audit_logs
+     WHERE entity_id IN (SELECT id FROM inventory.item_requests WHERE notes LIKE '%${TRIAGE_DEVICE_NAME}%');
+    DELETE FROM inventory.item_request_items WHERE device_name = '${TRIAGE_DEVICE_NAME}';
+    DELETE FROM inventory.item_requests WHERE notes LIKE '%${TRIAGE_DEVICE_NAME}%';
+    DELETE FROM master.devices WHERE device_code IN ('${TRIAGE_MATCH_A}', '${TRIAGE_MATCH_B}', '${TRIAGE_WRONG_BRAND}',
+                                                     '${TRIAGE_IN_ROOM}', '${TRIAGE_IN_USE}');
+    DELETE FROM master.rooms WHERE code = '${TRIAGE_ROOM_CODE}';
+  `)
+}
+
+test('triage DEVICE counts strict Real ATP and offers only matching physical units', async ({ page }) => {
+  cleanupTriageDeviceE2E()
+  const failures = trackInventoryFailures(page)
+  const roomId = Number.parseInt(
+    psql(`INSERT INTO master.rooms (outlet_id, code, name, room_type)
+      VALUES (${OUTLET_ID}, '${TRIAGE_ROOM_CODE}', 'Ruang E2E Triage ${STAMP}', 'TREATMENT') RETURNING id;`),
+    10,
+  )
+
+  // Dua unit sesuai spesifikasi; tiga unit lain sengaja tidak memenuhi kriteria.
+  psql(`
+    INSERT INTO master.devices
+      (outlet_id, device_code, device_name, device_type, serial_number, brand, model_name,
+       room_id, operational_status, is_active, acquisition_cost)
+    VALUES
+      (${OUTLET_ID}, '${TRIAGE_MATCH_A}', '${TRIAGE_DEVICE_NAME}', 'MEDICAL', 'E2E-SN-TRG-A-${STAMP}',
+       'Philips', 'IntelliVue MX450', NULL, 'AVAILABLE', true, 45000000),
+      (${OUTLET_ID}, '${TRIAGE_MATCH_B}', '${TRIAGE_DEVICE_NAME}', 'MEDICAL', 'E2E-SN-TRG-B-${STAMP}',
+       'Philips', 'IntelliVue MX450', NULL, 'AVAILABLE', true, 45000000),
+      (${OUTLET_ID}, '${TRIAGE_WRONG_BRAND}', '${TRIAGE_DEVICE_NAME}', 'MEDICAL', 'E2E-SN-TRG-C-${STAMP}',
+       'Ge Healthcare', 'IntelliVue MX450', NULL, 'AVAILABLE', true, 45000000),
+      (${OUTLET_ID}, '${TRIAGE_IN_ROOM}', '${TRIAGE_DEVICE_NAME}', 'MEDICAL', 'E2E-SN-TRG-D-${STAMP}',
+       'Philips', 'IntelliVue MX450', ${roomId}, 'AVAILABLE', true, 45000000),
+      (${OUTLET_ID}, '${TRIAGE_IN_USE}', '${TRIAGE_DEVICE_NAME}', 'MEDICAL', 'E2E-SN-TRG-E-${STAMP}',
+       'Philips', 'IntelliVue MX450', NULL, 'IN_USE', true, 45000000);
+  `)
+
+  // Permintaan barang DEVICE dua unit dari cabang Kemang, langsung disetujui.
+  const adminLogin = await page.request.post(`${API_BASE_URL}/auth/login`, {
+    data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+  })
+  expect(adminLogin.ok()).toBeTruthy()
+  const adminToken = (await adminLogin.json())?.data?.access_token
+  expect(adminToken).toBeTruthy()
+  const authHeaders = { Authorization: `Bearer ${adminToken}` }
+
+  const createResponse = await page.request.post(`${API_BASE_URL}/inventory/item-requests`, {
+    headers: authHeaders,
+    data: {
+      requesting_outlet_id: TARGET_OUTLET_ID,
+      requesting_department_id: 6,
+      purpose: 'OUTLET_REPLENISHMENT',
+      urgency: 'NORMAL',
+      needed_by_date: isoDate(7),
+      notes: `Permintaan E2E triage perangkat ${STAMP}`,
+      items: [
+        {
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_type: 'MEDICAL',
+          device_name: TRIAGE_DEVICE_NAME,
+          device_brand: 'Philips',
+          device_model: 'IntelliVue MX450',
+          reference_device_id: null,
+          unit_id: Number(psql(`SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1;`)),
+          quantity_requested: 2,
+          notes: null,
+        },
+      ],
+    },
+  })
+  expect(createResponse.ok(), await createResponse.text()).toBeTruthy()
+  const irId = String((await createResponse.json())?.data?.id ?? '')
+  expect(irId).toBeTruthy()
+  for (const action of ['submit', 'approve']) {
+    const actionResponse = await page.request.post(`${API_BASE_URL}/inventory/item-requests/${irId}/${action}`, {
+      headers: authHeaders,
+    })
+    expect(actionResponse.ok(), `${action}: ${await actionResponse.text()}`).toBeTruthy()
+  }
+
+  await signIn(page)
+  await page.goto('/inventory/item-requests/triage')
+  await expect(page.getByRole('heading', { name: 'Triage Permintaan Barang' })).toBeVisible()
+  await page.getByLabel('Filter cabang peminta triage').selectOption(String(TARGET_OUTLET_ID))
+  await page.getByPlaceholder('Nomor permintaan / item...').fill(TRIAGE_DEVICE_NAME)
+
+  const row = page.locator('table tbody tr').filter({ hasText: TRIAGE_DEVICE_NAME }).first()
+  await expect(row).toBeVisible({ timeout: 15_000 })
+  // Kolom Real ATP Pusat (kolom ke-8 setelah checkbox).
+  await expect(row.locator('td').nth(7)).toHaveText('2')
+  await expect(row).not.toContainText('Kurang')
+
+  await row.getByRole('button', { name: 'Proses' }).click()
+  const modal = page.getByRole('dialog').filter({ hasText: 'Proses Pemenuhan' }).last()
+  await expect(modal).toBeVisible()
+  await expect(modal.getByText('Real ATP Pusat', { exact: true })).toBeVisible()
+  await expect(modal.getByText('Pilih Unit Perangkat Fisik', { exact: true })).toBeVisible()
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_A}`)).toBeVisible({ timeout: 15_000 })
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_B}`)).toBeVisible()
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_WRONG_BRAND}`)).toHaveCount(0)
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_IN_ROOM}`)).toHaveCount(0)
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_IN_USE}`)).toHaveCount(0)
+  await expect(modal.getByText(/0 dari 2 unit dipilih/)).toBeVisible()
+
+  await modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_A}`).check()
+  await modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_B}`).check()
+  await expect(modal.getByText(/2 dari 2 unit dipilih/)).toBeVisible()
+  await modal.getByRole('button', { name: 'Proses Pemenuhan' }).click()
+  await expect(
+    page.getByTestId('purchasing-toast').filter({ hasText: 'Alokasi pemenuhan berhasil diproses' }),
+  ).toBeVisible({ timeout: 15_000 })
+
+  // Satu baris transfer per unit dan kedua unit berpindah ke status Dalam Perjalanan.
+  expect(
+    psql(`SELECT count(*) FROM inventory.stock_transfer_items sti
+           JOIN master.devices d ON d.id = sti.device_id
+          WHERE d.device_code IN ('${TRIAGE_MATCH_A}', '${TRIAGE_MATCH_B}') AND sti.item_type = 'DEVICE';`),
+  ).toBe('2')
+  expect(
+    psql(`SELECT count(*) FROM master.devices
+          WHERE device_code IN ('${TRIAGE_MATCH_A}', '${TRIAGE_MATCH_B}') AND operational_status = 'IN_TRANSIT';`),
+  ).toBe('2')
+  expect(
+    psql(`SELECT count(*) FROM master.devices
+          WHERE device_code IN ('${TRIAGE_WRONG_BRAND}', '${TRIAGE_IN_ROOM}', '${TRIAGE_IN_USE}')
+            AND operational_status <> 'AVAILABLE';`),
+  ).toBe('1')
+
+  const visibleText = await page.locator('body').innerText()
+  expect(visibleText).not.toMatch(UUID_PATTERN)
+  expect(visibleText).not.toContain('_')
+  expect(failures).toEqual([])
+  cleanupTriageDeviceE2E()
+})

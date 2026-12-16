@@ -21,7 +21,6 @@ import { formatDate, formatNumber } from '../catalog/format'
 import { humanize, itemRequestStatusLabel, itemRequestStatusTone } from '../inventory/format'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
-import { deviceApi } from '../master/device/api'
 import { deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem, TriageFilter, TriageLineRow, TriageSummary } from '../inventory/types'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
@@ -110,6 +109,7 @@ function ItemRequestTriageContent() {
             fulfilled_ingredient_id: draft.fulfilledItem?.ingredient_id ?? line.ingredient_id,
             unit_id: draft.fulfilledItem?.unit_id ?? line.unit_id,
             substitution_reason: draft.substitutionReason.trim() || null,
+            fulfilled_device_ids: line.item_type === 'DEVICE' ? draft.deviceIds : undefined,
           },
         ],
       }),
@@ -149,9 +149,10 @@ function ItemRequestTriageContent() {
   }
 
   const bulkMutation = useMutation({
-    mutationFn: ({ mode, destinationId, sourceId, notes }: { mode: 'PURCHASE_REQUEST' | 'TRANSFER'; destinationId: number | null; sourceId: number | null; notes: string | null }) => {
+    mutationFn: ({ mode, destinationId, sourceId, notes, devicePicks }: { mode: 'PURCHASE_REQUEST' | 'TRANSFER'; destinationId: number | null; sourceId: number | null; notes: string | null; devicePicks?: Record<string, number[]> }) => {
       if (mode === 'TRANSFER') {
-        return inventoryApi.bulkTriageTransfer({ line_ids: selectedIds, source_outlet_id: sourceId, notes })
+        const deviceIds = selectedIds.flatMap((lineId) => devicePicks?.[lineId] ?? [])
+        return inventoryApi.bulkTriageTransfer({ line_ids: selectedIds, source_outlet_id: sourceId, notes, device_ids: deviceIds })
       }
       const selectedRows = rows.filter((row) => selectedIds.includes(row.id))
       const destination = options?.outlets.find((outlet) => outlet.id === destinationId) ?? null
@@ -423,10 +424,13 @@ function ItemRequestTriageContent() {
           mode={bulkMode}
           options={options}
           selectedCount={selectedIds.length}
+          selectedRows={selectedIds
+            .map((id) => rows.find((row) => row.id === id))
+            .filter((row): row is TriageLineRow => Boolean(row))}
           busy={bulkMutation.isPending}
           onClose={() => setBulkMode(null)}
-          onSubmit={(destinationId, sourceId, notes) =>
-            bulkMutation.mutate({ mode: bulkMode, destinationId, sourceId, notes })
+          onSubmit={(destinationId, sourceId, notes, devicePicks) =>
+            bulkMutation.mutate({ mode: bulkMode, destinationId, sourceId, notes, devicePicks })
           }
         />
       )}
@@ -438,6 +442,7 @@ function BulkTriageModal({
   mode,
   options,
   selectedCount,
+  selectedRows,
   busy,
   onClose,
   onSubmit,
@@ -445,17 +450,34 @@ function BulkTriageModal({
   mode: 'PURCHASE_REQUEST' | 'TRANSFER'
   options: NonNullable<Awaited<ReturnType<typeof inventoryApi.itemRequestOptions>>>
   selectedCount: number
+  selectedRows: TriageLineRow[]
   busy: boolean
   onClose: () => void
-  onSubmit: (destinationId: number | null, sourceId: number | null, notes: string | null) => void
+  onSubmit: (destinationId: number | null, sourceId: number | null, notes: string | null, devicePicks: Record<string, number[]>) => void
 }) {
   const central = options.central_warehouse ?? options.outlets.find((outlet) => outlet.is_central_warehouse) ?? null
   const [destinationId, setDestinationId] = useState<number | ''>(central?.id ?? '')
   const [sourceId, setSourceId] = useState<number | ''>('')
   const [notes, setNotes] = useState('')
+  const [devicePicks, setDevicePicks] = useState<Record<string, number[]>>({})
 
   const centralOutlets = options.outlets.filter((outlet) => outlet.is_central_warehouse)
   const otherOutlets = options.outlets.filter((outlet) => !outlet.is_central_warehouse)
+  const deviceRows = mode === 'TRANSFER' ? selectedRows.filter((row) => row.item_type === 'DEVICE') : []
+  const incompleteDeviceLines = deviceRows.filter(
+    (row) => (devicePicks[row.id]?.length ?? 0) !== Math.floor(row.quantity_remaining),
+  )
+  const deviceReady = incompleteDeviceLines.length === 0
+
+  const toggleDeviceUnit = (lineId: string, deviceId: number) => {
+    setDevicePicks((current) => {
+      const list = current[lineId] ?? []
+      return {
+        ...current,
+        [lineId]: list.includes(deviceId) ? list.filter((value) => value !== deviceId) : [...list, deviceId],
+      }
+    })
+  }
 
   return (
     <Modal
@@ -466,11 +488,16 @@ function BulkTriageModal({
       footer={
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>Batal</Button>
-          <Button variant="primary" disabled={busy} onClick={() => onSubmit(
-            mode === 'PURCHASE_REQUEST' ? (destinationId === '' ? null : Number(destinationId)) : null,
-            mode === 'TRANSFER' ? (sourceId === '' ? null : Number(sourceId)) : null,
-            notes.trim() || null,
-          )}>
+          <Button
+            variant="primary"
+            disabled={busy || (mode === 'TRANSFER' && !deviceReady)}
+            onClick={() => onSubmit(
+              mode === 'PURCHASE_REQUEST' ? (destinationId === '' ? null : Number(destinationId)) : null,
+              mode === 'TRANSFER' ? (sourceId === '' ? null : Number(sourceId)) : null,
+              notes.trim() || null,
+              devicePicks,
+            )}
+          >
             {mode === 'PURCHASE_REQUEST' ? 'Buat Permintaan Pembelian' : 'Buat Transfer Barang'}
           </Button>
         </div>
@@ -514,6 +541,30 @@ function BulkTriageModal({
             </SelectInput>
           </Field>
         )}
+        {deviceRows.length > 0 && (
+          <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/50 p-3">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+              <span>Pilih Unit Perangkat Fisik</span>
+              <Badge tone={deviceReady ? 'success' : 'warning'}>
+                {deviceReady ? 'Seluruh unit terpilih' : `${incompleteDeviceLines.length} baris belum lengkap`}
+              </Badge>
+            </div>
+            <div className="space-y-3">
+              {deviceRows.map((row) => (
+                <BulkDeviceUnitPicker
+                  key={row.id}
+                  line={row}
+                  sourceOutletId={sourceId}
+                  selected={devicePicks[row.id] ?? []}
+                  onToggle={(deviceId) => toggleDeviceUnit(row.id, deviceId)}
+                />
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-[var(--text-secondary)]">
+              Setiap unit dipilih sesuai spesifikasi baris permintaan dan dikunci sebagai dalam perjalanan setelah transfer dibuat.
+            </p>
+          </div>
+        )}
         <Field label="Catatan">
           <TextArea rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Opsional" />
         </Field>
@@ -527,6 +578,83 @@ function BulkTriageModal({
   )
 }
 
+function BulkDeviceUnitPicker({
+  line,
+  sourceOutletId,
+  selected,
+  onToggle,
+}: {
+  line: TriageLineRow
+  sourceOutletId: number | ''
+  selected: number[]
+  onToggle: (deviceId: number) => void
+}) {
+  const unitsQuery = useQuery({
+    queryKey: ['triage-device-units', line.id, sourceOutletId],
+    queryFn: () => inventoryApi.listTriageDeviceUnits({ line_id: line.id, source_outlet_id: sourceOutletId }),
+  })
+  const units = unitsQuery.data ?? []
+  const needed = Math.floor(line.quantity_remaining)
+  const complete = selected.length === needed
+
+  return (
+    <div className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-2.5">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span className="font-semibold text-[var(--text-primary)]">
+          {line.item_name} <span className="font-mono font-normal text-[var(--text-secondary)]">{line.item_code}</span>
+        </span>
+        <Badge tone={complete ? 'success' : 'warning'}>
+          {selected.length} dari {needed} unit dipilih
+        </Badge>
+      </div>
+      <p className="mb-1.5 text-[10px] text-[var(--text-secondary)]">
+        {[deviceTypeLabel(line.device_type), line.device_brand, line.device_model].filter(Boolean).join(' · ') || 'Perangkat'}
+      </p>
+      {unitsQuery.isLoading ? (
+        <p className="text-[11px] text-[var(--text-secondary)]">Memuat unit perangkat...</p>
+      ) : units.length === 0 ? (
+        <p className="text-[11px] text-rose-500">
+          Tidak ada unit dengan spesifikasi sesuai di cabang sumber. Baris ini perlu dialokasikan melalui permintaan pembelian.
+        </p>
+      ) : (
+        <ul className="grid gap-1.5 sm:grid-cols-2">
+          {units.map((unit) => {
+            const checked = selected.includes(unit.id)
+            return (
+              <li key={unit.id}>
+                <label
+                  className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+                    checked
+                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
+                      : 'border-[var(--border-card)] hover:border-slate-400'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`Pilih unit ${unit.device_code} untuk ${line.item_name}`}
+                    checked={checked}
+                    onChange={() => onToggle(unit.id)}
+                    className="mt-0.5 h-3.5 w-3.5 cursor-pointer rounded border-slate-300"
+                  />
+                  <span className="min-w-0">
+                    <span className="block font-semibold text-[var(--text-primary)]">{unit.device_name}</span>
+                    <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">
+                      {[unit.device_code, unit.serial_number].filter(Boolean).join(' · ')}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                      {[deviceTypeLabel(unit.device_type), unit.device_brand, unit.device_model].filter(Boolean).join(' · ')}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export interface FulfillDraft {
   channel: 'STOCK_TRANSFER' | 'PURCHASE_REQUEST'
   quantity: string
@@ -534,6 +662,7 @@ export interface FulfillDraft {
   fulfilledItem: SearchItem | null
   substitutionReason: string
   notes: string
+  deviceIds: number[]
 }
 
 function FulfillModal({
@@ -559,6 +688,7 @@ function FulfillModal({
     fulfilledItem: null,
     substitutionReason: '',
     notes: '',
+    deviceIds: [],
   })
 
   const sourceOutletId = draft.channel === 'STOCK_TRANSFER' ? draft.sourceOutletId : central?.id ?? ''
@@ -570,16 +700,29 @@ function FulfillModal({
   }, [draft.fulfilledItem, line, isDevice])
 
   const deviceAvailability = useQuery({
-    queryKey: ['triage-device-availability', sourceOutletId],
+    queryKey: ['triage-device-units', line.id, sourceOutletId],
     queryFn: () =>
-      deviceApi.list({
-        outlet_id: sourceOutletId === '' ? '' : Number(sourceOutletId),
-        operational_status: 'AVAILABLE',
-        limit: 100,
+      inventoryApi.listTriageDeviceUnits({
+        line_id: line.id,
+        source_outlet_id: sourceOutletId,
       }),
-    enabled: isDevice && sourceOutletId !== '',
+    enabled: isDevice && draft.channel === 'STOCK_TRANSFER',
   })
-  const availableDevices = deviceAvailability.data?.data ?? []
+  const availableDevices = deviceAvailability.data ?? []
+
+  const toggleDevice = (deviceId: number) => {
+    setDraft((current) => ({
+      ...current,
+      deviceIds: current.deviceIds.includes(deviceId)
+        ? current.deviceIds.filter((value) => value !== deviceId)
+        : [...current.deviceIds, deviceId],
+    }))
+  }
+
+  const deviceSelectionReady =
+    !isDevice ||
+    draft.channel !== 'STOCK_TRANSFER' ||
+    (draft.deviceIds.length > 0 && draft.deviceIds.length === Math.floor(Number(draft.quantity) || 0))
 
   return (
     <Modal
@@ -592,7 +735,7 @@ function FulfillModal({
           <Button variant="secondary" onClick={onClose}>Batal</Button>
           <Button
             variant="primary"
-            disabled={busy || Number(draft.quantity) <= 0 || (substituted && draft.substitutionReason.trim() === '')}
+            disabled={busy || Number(draft.quantity) <= 0 || (substituted && draft.substitutionReason.trim() === '') || !deviceSelectionReady}
             onClick={() => onSubmit(line, draft)}
           >
             Proses Pemenuhan
@@ -656,7 +799,9 @@ function FulfillModal({
                   {[deviceTypeLabel(line.device_type), line.device_brand, line.device_model].filter(Boolean).join(' · ') || 'Perangkat'}
                 </span>
                 <span className="mt-1 block text-[10px] text-[var(--text-secondary)]">
-                  Sistem memilih unit fisik berstatus Tersedia dari cabang sumber secara otomatis.
+                  {draft.channel === 'STOCK_TRANSFER'
+                    ? 'Pilih unit fisik yang spesifikasinya sesuai dari cabang sumber.'
+                    : 'Pengadaan melalui pemasok; unit didaftarkan ulang setelah penerimaan barang.'}
                 </span>
               </div>
             </Field>
@@ -676,26 +821,56 @@ function FulfillModal({
         {isDevice && draft.channel === 'STOCK_TRANSFER' && (
           <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
             <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-              <span>Unit Tersedia di Cabang Sumber</span>
-              <Badge tone={availableDevices.length > 0 ? 'success' : 'danger'}>{availableDevices.length} unit</Badge>
+              <span>Pilih Unit Perangkat Fisik</span>
+              <Badge tone={availableDevices.length > 0 ? 'success' : 'danger'}>
+                {draft.deviceIds.length} dari {formatNumber(Number(draft.quantity) || 0)} unit dipilih
+              </Badge>
             </div>
             {deviceAvailability.isLoading ? (
               <p className="text-xs text-[var(--text-secondary)]">Memuat unit perangkat...</p>
             ) : availableDevices.length === 0 ? (
               <p className="text-xs text-[var(--text-secondary)]">
-                Tidak ada unit tersedia. Gunakan saluran Permintaan Pembelian untuk pengadaan perangkat baru.
+                Tidak ada unit dengan spesifikasi sesuai di cabang sumber. Gunakan saluran Permintaan Pembelian untuk pengadaan perangkat baru.
               </p>
             ) : (
               <ul className="grid gap-1.5 sm:grid-cols-2">
-                {availableDevices.map((device) => (
-                  <li key={device.id} className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
-                    <span className="block font-semibold text-[var(--text-primary)]">{device.device_name}</span>
-                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
-                      {[device.device_code, device.serial_number].filter(Boolean).join(' · ')}
-                    </span>
-                  </li>
-                ))}
+                {availableDevices.map((device) => {
+                  const checked = draft.deviceIds.includes(device.id)
+                  return (
+                    <li key={device.id}>
+                      <label
+                        className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-[11px] transition ${
+                          checked
+                            ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
+                            : 'border-[var(--border-card)] bg-[var(--bg-surface)] hover:border-slate-400'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih unit ${device.device_code}`}
+                          checked={checked}
+                          onChange={() => toggleDevice(device.id)}
+                          className="mt-0.5 h-3.5 w-3.5 cursor-pointer rounded border-slate-300"
+                        />
+                        <span className="min-w-0">
+                          <span className="block font-semibold text-[var(--text-primary)]">{device.device_name}</span>
+                          <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">
+                            {[device.device_code, device.serial_number].filter(Boolean).join(' · ')}
+                          </span>
+                          <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                            {[deviceTypeLabel(device.device_type), device.device_brand, device.device_model].filter(Boolean).join(' · ')}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  )
+                })}
               </ul>
+            )}
+            {draft.deviceIds.length > 0 && draft.deviceIds.length !== Math.floor(Number(draft.quantity) || 0) && (
+              <p className="mt-2 text-[11px] text-amber-600 dark:text-amber-400">
+                Jumlah unit terpilih harus sama dengan kuantitas dialokasikan ({formatNumber(Number(draft.quantity) || 0)}).
+              </p>
             )}
           </div>
         )}

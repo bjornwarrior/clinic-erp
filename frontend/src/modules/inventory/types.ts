@@ -1006,6 +1006,7 @@ export interface FulfillAllocationPayload {
   fulfilled_ingredient_id: number | null
   unit_id: number
   substitution_reason: string | null
+  fulfilled_device_ids?: number[]
 }
 
 export interface FulfillPayload {
@@ -1050,6 +1051,17 @@ export interface TriageSummary {
   requested_quantity: number
   available_quantity: number
   shortage_quantity: number
+}
+
+export interface TriageDeviceUnit {
+  id: number
+  device_code: string
+  device_name: string
+  device_type: string
+  device_brand: string | null
+  device_model: string | null
+  serial_number: string | null
+  operational_status: string
 }
 
 export interface TriageFilter {
