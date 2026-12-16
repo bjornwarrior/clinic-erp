@@ -489,6 +489,9 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
   const totalAccepted = items.reduce((sum, item) => sum + toNumber(item.quantity_accepted), 0)
   const totalRejected = items.reduce((sum, item) => sum + toNumber(item.quantity_rejected), 0)
   const remainingRejected = items.reduce((sum, item) => sum + toNumber(item.rejected_remaining_quantity), 0)
+  // Penerimaan khusus perangkat tidak memiliki alokasi FIFO barang habis pakai:
+  // distribusinya dikelola per unit lewat Item Transit, bukan draf transfer otomatis.
+  const hasOnlyDeviceItems = items.length > 0 && items.every((item) => item.item_type === 'DEVICE')
   const canDestroy =
     (receipt.status === 'RECEIVED' || receipt.status === 'INSPECTED' || receipt.status === 'RETURNED_PARTIAL') &&
     remainingRejected > 0
@@ -546,7 +549,9 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
           </p>
         )}
 
-        <AutoDraftDistributionPanel purchaseOrderId={receipt.purchase_order_id} receiptStatus={receipt.status} />
+        {detailQuery.isLoading || hasOnlyDeviceItems ? null : (
+          <AutoDraftDistributionPanel purchaseOrderId={receipt.purchase_order_id} receiptStatus={receipt.status} />
+        )}
 
         <RegisteredDevicesPanel receipt={receipt} />
 
@@ -1559,12 +1564,16 @@ function RegisteredDevicesPanel({ receipt }: { receipt: GoodsReceiptRow }) {
     (device) => device.operational_status === 'AVAILABLE' && device.current_outlet_id === sourceOutletId,
   )
   const alreadyAtTarget = targetOutletId !== null && targetOutletId === sourceOutletId
-  const params = new URLSearchParams({ create: '1', source_outlet_id: String(sourceOutletId) })
-  if (targetOutletId !== null && targetOutletId !== sourceOutletId) {
-    params.set('destination_outlet_id', String(targetOutletId))
+  const buildTransferHref = (deviceIds: number[]) => {
+    const params = new URLSearchParams({ create: '1', source_outlet_id: String(sourceOutletId) })
+    if (targetOutletId !== null && targetOutletId !== sourceOutletId) {
+      params.set('destination_outlet_id', String(targetOutletId))
+    }
+    params.set('device_ids', deviceIds.join(','))
+    return `/inventory/transfers?${params.toString()}`
   }
-  params.set('device_ids', transferable.map((device) => device.id).join(','))
-  const transferHref = `/inventory/transfers?${params.toString()}`
+  const transferHref = buildTransferHref(transferable.map((device) => device.id))
+  const transferableIds = new Set(transferable.map((device) => device.id))
 
   return (
     <section className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)]">
@@ -1599,6 +1608,7 @@ function RegisteredDevicesPanel({ receipt }: { receipt: GoodsReceiptRow }) {
               <th className="px-4 py-2.5">Status</th>
               <th className="px-4 py-2.5">Lokasi Saat Ini</th>
               <th className="px-4 py-2.5">Cabang Tujuan</th>
+              <th className="px-4 py-2.5 text-right">Aksi</th>
             </tr>
           </thead>
           <tbody>
@@ -1618,6 +1628,18 @@ function RegisteredDevicesPanel({ receipt }: { receipt: GoodsReceiptRow }) {
                 <td className="px-4 py-2.5 text-xs text-[var(--text-secondary)]">{device.current_outlet_name}</td>
                 <td className="px-4 py-2.5 text-xs text-[var(--text-secondary)]">
                   {device.target_ir_outlet_name ?? receipt.outlet_name}
+                </td>
+                <td className="px-4 py-2.5 text-right">
+                  {transferableIds.has(device.id) ? (
+                    <Link
+                      to={buildTransferHref([device.id])}
+                      className="inline-flex h-8 items-center whitespace-nowrap rounded-lg border border-[var(--border-card)] px-3 text-[11px] font-semibold text-[var(--accent-primary)] transition hover:bg-[var(--bg-muted)]"
+                    >
+                      Kirim Unit
+                    </Link>
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-secondary)]">-</span>
+                  )}
                 </td>
               </tr>
             ))}
