@@ -107,7 +107,14 @@ Definisi tahap tersimpan pada variabel `lineageStages` di `lineage_service.go` d
 | `STAGE_7_POST_GRN_DISTRIBUTION` | Distribusi Pasca-GRN | Transfer stok ke cabang tujuan |
 | `STAGE_8_WASTE_AND_WRITE_OFF` | Limbah B3 & Write-Off | Pemusnahan stok dan manifest B3 |
 
-Pengelompokan simpul ke tahap dilakukan oleh `buildLanes(nodes, order)`; tahap 4–6 adalah tiga jangkar (*anchor*) *three-way matching*.
+Pengelompokan simpul ke tahap dilakukan oleh `buildLanes(nodes, order, postGRNTransfers)`; tahap 4–6 adalah tiga jangkar (*anchor*) *three-way matching*.
+
+**Aturan Lajur 7 (`STAGE_7_POST_GRN_DISTRIBUTION`):** setiap simpul `STOCK_TRANSFER` ditempatkan di Lajur 7 bila memenuhi salah satu syarat:
+1. memiliki `stock_transfers.source_purchase_order_id` (draf distribusi otomatis PO), **atau**
+2. memiliki `stock_transfers.goods_receipt_id` (tautan eksplisit dari pintasan **Kirim ke Cabang (Item Transit)** pada detail GRN), **atau**
+3. terhubung ke simpul `GOODS_RECEIPT` melalui *edge* hasil traversal (termasuk transfer manual yang unit perangkatnya berasal dari GRN tersebut).
+
+`normalizeEdges` menormalkan arah panah agar selalu mengalir dari Tahap 5 (`GOODS_RECEIPT`) ke Tahap 7 (`STOCK_TRANSFER`) dengan label relasi **"Distribusi pasca-GRN"** dan kode relasi `INTERNAL_TRANSFER`.
 
 ---
 
@@ -158,6 +165,33 @@ flowchart LR
 ```
 
 Setiap panah pada gambar di atas adalah *edge* (`Edge{from_id, to_id, relation_type, relation_label}`) yang dihasilkan `(*Repository).Neighbors` lalu dinormalisasi `normalizeEdges`.
+
+#### Traversal dua arah `GOODS_RECEIPT ↔ STOCK_TRANSFER`
+
+`(*Repository).Neighbors` menemukan transfer hilir dari GRN melalui **dua jalur** (`UNION`/`OR`):
+
+1. **Tautan kolom** — `inventory.stock_transfers.goods_receipt_id = <grn_id>`.
+2. **Jejak unit perangkat** — `EXISTS (inventory.stock_transfer_items sti JOIN master.devices d ON d.id = sti.device_id WHERE sti.stock_transfer_id = st.id AND d.goods_receipt_id = <grn_id>)`.
+
+Dari sisi `STOCK_TRANSFER`, query yang sama berjalan terbalik untuk menemukan `purchasing.goods_receipts` hulu. Keduanya menghasilkan edge berlabel **"Distribusi pasca-GRN"**.
+
+Saat membuat transfer dari menu Inventori, `CreateTransfer` menerima `goods_receipt_id` opsional (divalidasi UUID dan keberadaannya di `purchasing.goods_receipts`). Bila kosong namun baris `DEVICE` menunjuk unit `master.devices` yang memiliki `goods_receipt_id`, layanan otomatis menyalin tautan tersebut ke `inventory.stock_transfers.goods_receipt_id` dalam transaksi `DBTX` yang sama.
+
+```mermaid
+sequenceDiagram
+  participant UI as Detail GRN
+  participant Transfer as Inventory Transfers
+  participant Service as TransferService
+  participant DB as PostgreSQL
+  participant Lineage as SupplyChain Lineage
+  UI->>Transfer: /inventory/transfers?create=1&goods_receipt_id=..&device_ids=..
+  Transfer->>Service: POST /inventory/transfers (goods_receipt_id, device_id)
+  Service->>DB: Validasi GRN + alokasi unit + simpan stock_transfers.goods_receipt_id
+  DB-->>Service: transfer_number
+  Lineage->>DB: Neighbors(GOODS_RECEIPT) via goods_receipt_id OR device.goods_receipt_id
+  DB-->>Lineage: STOCK_TRANSFER (Distribusi pasca-GRN)
+  Lineage-->>UI: Kartu transfer pada Lajur 7
+```
 
 ### 5.2 Segitiga *Three-Way Matching*
 
@@ -307,6 +341,8 @@ Komponen `LineageAuditMatrix` menampilkan tiga tab:
 | Audit | `item_matrices.audit_events` | Waktu, aktor, jenis & nomor dokumen, tindakan, ringkasan — selalu berupa teks manusiawi |
 
 `itemMatchStatus` menentukan status tiap baris (lihat §5.2). Pemetaan warna badge: `MATCHED` hijau, `DISCREPANCY`/`PENDING` kuning, `UNBILLED` netral.
+
+Kolom **Distribusi Pasca-GRN** pada matriks tiga arah diisi `LoadTransferDestinationRows` dengan membaca transfer yang tertaut ke PO melalui `st.source_purchase_order_id`, `st.goods_receipt_id`, maupun `device_id → master.devices.goods_receipt_id → purchasing.goods_receipts.purchase_order_id`.
 
 ### 9.2 Aturan perspektif (banyak-ke-banyak)
 

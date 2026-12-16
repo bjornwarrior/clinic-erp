@@ -28,6 +28,7 @@ type Node struct {
 	ReferenceType         string `json:"reference_type"`
 	ReferenceID           string `json:"reference_id"`
 	SourcePurchaseOrderID string `json:"source_purchase_order_id"`
+	SourceGoodsReceiptID  string `json:"source_goods_receipt_id"`
 	ItemRequestID         string `json:"item_request_id"`
 	ShipmentID            string `json:"shipment_id"`
 	PurchaseOrderID       string `json:"purchase_order_id"`

@@ -217,7 +217,8 @@ func (s *Service) Lineage(ctx context.Context, f domain.LineageFilter) (*domain.
 	root.IsRoot = true
 
 	nodes, order, edges := s.collectGraph(ctx, root)
-	lanes := buildLanes(nodes, order)
+	postGRNTransfers := postGRNTransferKeys(nodes, edges)
+	lanes := buildLanes(nodes, order, postGRNTransfers)
 	stageOf := map[string]int{}
 	for index, lane := range lanes {
 		for _, doc := range lane.Documents {
@@ -415,7 +416,27 @@ func relationTypeCode(label string) string {
 // LANE & KARTU DOKUMEN
 // -----------------------------------------------------------------------------
 
-func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
+// postGRNTransferKeys menandai transfer yang terhubung ke penerimaan barang
+// lewat edge GOODS_RECEIPT <-> STOCK_TRANSFER (baik dari goods_receipt_id
+// maupun unit perangkat), sehingga selalu tampil pada Lajur 7.
+func postGRNTransferKeys(nodes map[string]*domain.Node, edges []domain.Edge) map[string]bool {
+	keys := map[string]bool{}
+	for _, edge := range edges {
+		from, to := nodes[edge.FromID], nodes[edge.ToID]
+		if from == nil || to == nil {
+			continue
+		}
+		if from.DocumentType == "GOODS_RECEIPT" && to.DocumentType == "STOCK_TRANSFER" {
+			keys[to.Key] = true
+		}
+		if to.DocumentType == "GOODS_RECEIPT" && from.DocumentType == "STOCK_TRANSFER" {
+			keys[from.Key] = true
+		}
+	}
+	return keys
+}
+
+func classifyStage(node *domain.Node, byKey map[string]*domain.Node, postGRNTransfers map[string]bool) string {
 	switch node.DocumentType {
 	case "ITEM_REQUEST":
 		return stageItemRequest
@@ -430,7 +451,9 @@ func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
 	case "STOCK_OPNAME", "STOCK_WRITE_OFF", "WASTE_MANIFEST":
 		return stageWaste
 	case "STOCK_TRANSFER":
-		if strings.TrimSpace(node.SourcePurchaseOrderID) != "" {
+		if strings.TrimSpace(node.SourcePurchaseOrderID) != "" ||
+			strings.TrimSpace(node.SourceGoodsReceiptID) != "" ||
+			postGRNTransfers[node.Key] {
 			return stagePostGRNDistribution
 		}
 		return stageInternalTransit
@@ -439,7 +462,12 @@ func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
 		case "GOODS_RECEIPT", "PURCHASE_ORDER":
 			return stageDeliveryReceipt
 		case "STOCK_TRANSFER":
-			if transfer, ok := byKey["STOCK_TRANSFER:"+node.ReferenceID]; ok && strings.TrimSpace(transfer.SourcePurchaseOrderID) != "" {
+			transferKey := "STOCK_TRANSFER:" + node.ReferenceID
+			if postGRNTransfers[transferKey] || strings.TrimSpace(node.SourceGoodsReceiptID) != "" {
+				return stagePostGRNDistribution
+			}
+			if transfer, ok := byKey[transferKey]; ok &&
+				(strings.TrimSpace(transfer.SourcePurchaseOrderID) != "" || strings.TrimSpace(transfer.SourceGoodsReceiptID) != "") {
 				return stagePostGRNDistribution
 			}
 			return stageInternalTransit
@@ -450,7 +478,7 @@ func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
 	return ""
 }
 
-func buildLanes(nodes map[string]*domain.Node, order []string) []domain.LineageLane {
+func buildLanes(nodes map[string]*domain.Node, order []string, postGRNTransfers map[string]bool) []domain.LineageLane {
 	keyByNumber := map[string]string{}
 	for _, key := range order {
 		keyByNumber[nodes[key].DocumentNumber] = key
@@ -458,7 +486,7 @@ func buildLanes(nodes map[string]*domain.Node, order []string) []domain.LineageL
 	buckets := map[string][]domain.LineageDocument{}
 	for _, key := range order {
 		node := nodes[key]
-		stage := classifyStage(node, nodes)
+		stage := classifyStage(node, nodes, postGRNTransfers)
 		if stage == "" {
 			continue
 		}

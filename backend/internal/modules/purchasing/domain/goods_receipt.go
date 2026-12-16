@@ -52,6 +52,7 @@ type RegisteredDeviceRow struct {
 	OperationalStatus  string  `json:"operational_status"`
 	CurrentOutletID    int     `json:"current_outlet_id"`
 	CurrentOutletName  string  `json:"current_outlet_name"`
+	ItemRequestID      *string `json:"item_request_id"`
 	TargetIROutletID   *int    `json:"target_ir_outlet_id"`
 	TargetIROutletName *string `json:"target_ir_outlet_name"`
 }

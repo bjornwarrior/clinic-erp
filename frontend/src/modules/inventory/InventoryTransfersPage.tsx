@@ -45,6 +45,8 @@ export interface TransferCreateSeed {
   sourceId: number | ''
   targetId: number | ''
   deviceIds: number[]
+  goodsReceiptId: string
+  itemRequestId: string
 }
 
 function parsePositiveInt(value: string | null): number | '' {
@@ -53,9 +55,14 @@ function parsePositiveInt(value: string | null): number | '' {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : ''
 }
 
+function parseUuid(value: string | null): string {
+  const trimmed = (value ?? '').trim()
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed) ? trimmed : ''
+}
+
 /**
  * Membaca query string hasil tautan "Kirim ke Cabang (Item Transit)" pada modal
- * penerimaan barang: `?create=1&source_outlet_id=..&destination_outlet_id=..&device_ids=..`.
+ * penerimaan barang: `?create=1&goods_receipt_id=..&item_request_id=..&source_outlet_id=..&destination_outlet_id=..&device_ids=..`.
  */
 function readTransferCreateSeed(params: URLSearchParams): TransferCreateSeed | null {
   if (params.get('create') !== '1') return null
@@ -67,6 +74,8 @@ function readTransferCreateSeed(params: URLSearchParams): TransferCreateSeed | n
     sourceId: parsePositiveInt(params.get('source_outlet_id')),
     targetId: parsePositiveInt(params.get('destination_outlet_id')),
     deviceIds,
+    goodsReceiptId: parseUuid(params.get('goods_receipt_id')),
+    itemRequestId: parseUuid(params.get('item_request_id')),
   }
 }
 
@@ -456,6 +465,8 @@ function CreateTransferDialog({
       : [emptyTransferItem(0)],
   )
   const [error, setError] = useState<string | null>(null)
+  const goodsReceiptId = seed?.goodsReceiptId ?? ''
+  const itemRequestId = seed?.itemRequestId ?? ''
 
   const deviceQuery = useQuery({
     queryKey: ['inventory-transfer-devices', sourceOutletId],
@@ -497,6 +508,8 @@ function CreateTransferDialog({
       return inventoryApi.createTransfer({
         source_outlet_id: sourceOutletId === '' ? null : Number(sourceOutletId),
         target_outlet_id: Number(targetOutletId),
+        goods_receipt_id: goodsReceiptId || null,
+        item_request_id: itemRequestId || null,
         status: 'REQUESTED',
         notes: notes.trim() ? notes.trim() : null,
         items,

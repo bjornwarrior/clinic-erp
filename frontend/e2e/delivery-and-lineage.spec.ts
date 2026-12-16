@@ -579,6 +579,11 @@ test.describe.serial('Alur Perangkat Ujung ke Ujung — Permintaan Barang hingga
       CREATE TEMP TABLE _dl_dev AS SELECT id FROM master.devices
  WHERE goods_receipt_id IN (SELECT id FROM _dl_grn)
         OR serial_number IN ('${serialOne}', '${serialTwo}');
+      CREATE TEMP TABLE _dl_trf AS SELECT DISTINCT st.id FROM inventory.stock_transfers st
+ WHERE st.goods_receipt_id IN (SELECT id FROM _dl_grn)
+        OR st.item_request_id IN (SELECT id FROM _dl_ir)
+        OR EXISTS (SELECT 1 FROM inventory.stock_transfer_items sti
+                   WHERE sti.stock_transfer_id = st.id AND sti.device_id IN (SELECT id FROM _dl_dev));
       DELETE FROM purchasing.three_way_matches
  WHERE vendor_bill_id IN (SELECT id FROM _dl_bill)
         OR purchase_order_id IN (SELECT id FROM _dl_po)
@@ -591,6 +596,11 @@ test.describe.serial('Alur Perangkat Ujung ke Ujung — Permintaan Barang hingga
  WHERE source_document_id IN (SELECT id FROM _dl_grn)
     OR id IN (SELECT stock_movement_id FROM inventory.stock_movement_details WHERE device_id IN (SELECT id FROM _dl_dev));
       DELETE FROM inventory.cost_adjustments WHERE source_document_id IN (SELECT id FROM _dl_grn);
+      DELETE FROM inventory.inventory_audit_logs
+ WHERE entity_type = 'STOCK_TRANSFER' AND entity_id IN (SELECT id FROM _dl_trf);
+      DELETE FROM inventory.item_request_transfer_links WHERE stock_transfer_id IN (SELECT id FROM _dl_trf);
+      DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id IN (SELECT id FROM _dl_trf);
+      DELETE FROM inventory.stock_transfers WHERE id IN (SELECT id FROM _dl_trf);
       DELETE FROM master.devices WHERE id IN (SELECT id FROM _dl_dev);
       DELETE FROM purchasing.goods_receipt_items WHERE goods_receipt_id IN (SELECT id FROM _dl_grn);
       DELETE FROM purchasing.goods_receipts WHERE id IN (SELECT id FROM _dl_grn);
@@ -835,8 +845,22 @@ test.describe.serial('Alur Perangkat Ujung ke Ujung — Permintaan Barang hingga
       await expect(transferDialog.getByText(code, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     }
     await expect(transferDialog.getByLabel('Catatan')).toHaveValue('Distribusi unit perangkat hasil penerimaan barang.')
-    await transferDialog.getByRole('button', { name: 'Tutup' }).click()
-    await expect(transferDialog).toHaveCount(0)
+    await transferDialog.getByRole('button', { name: 'Simpan Pengajuan' }).click()
+    await expect(transferDialog).toHaveCount(0, { timeout: 15_000 })
+    await expectHumanFriendly(page)
+
+    const transferNumber = psql(
+      `SELECT transfer_number FROM inventory.stock_transfers WHERE goods_receipt_id = '${grnId}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(transferNumber).toMatch(/^TRF-/)
+
+    // Alur dokumen dari GRN harus menampilkan kartu transfer di Lajur 7.
+    await page.goto(`/supply-chain/lineage?type=GOODS_RECEIPT&id=${grnId}`)
+    await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
+    const postGRNLane = page.locator('[data-testid="lineage-lane"][data-lane-key="STAGE_7_POST_GRN_DISTRIBUTION"]')
+    await expect(postGRNLane).toBeVisible({ timeout: 20_000 })
+    await expect(postGRNLane.getByText(transferNumber, { exact: true }).first()).toBeVisible({ timeout: 20_000 })
+    await expectHumanFriendly(page)
     expect(errors).toEqual([])
   })
 })

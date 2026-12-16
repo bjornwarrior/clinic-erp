@@ -222,6 +222,7 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			'Transfer antar-cabang',
 			(SELECT COUNT(*) FROM inventory.stock_transfer_items sti WHERE sti.stock_transfer_id = st.id),
 			COALESCE(st.source_purchase_order_id::text, ''),
+			COALESCE(st.goods_receipt_id::text, ''),
 			COALESCE(st.item_request_id::text, ''),
 			COALESCE(st.shipment_id::text, ''),
 			so.name, ta.name,
@@ -233,7 +234,7 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			JOIN master.outlets ta ON ta.id = st.target_outlet_id
 			WHERE st.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
 			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
-			&node.SourcePurchaseOrderID, &node.ItemRequestID, &node.ShipmentID,
+			&node.SourcePurchaseOrderID, &node.SourceGoodsReceiptID, &node.ItemRequestID, &node.ShipmentID,
 			&node.SourceOutletName, &node.TargetOutletName, &node.RelatedDocument)
 	case "SHIPMENT":
 		err = exec.QueryRow(ctx, `SELECT s.shipment_number, s.status, s.created_at,
@@ -244,6 +245,7 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			s.reference_type, s.reference_id::text,
 			COALESCE(so.name, ''), COALESCE(ta.name, ''),
 			COALESCE(st.source_purchase_order_id::text, ''),
+			COALESCE(st.goods_receipt_id::text, ''),
 			COALESCE((CASE s.reference_type
 				WHEN 'GOODS_RECEIPT' THEN (SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.id = s.reference_id)
 				WHEN 'PURCHASE_ORDER' THEN (SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = s.reference_id ORDER BY gr.received_at DESC LIMIT 1)
@@ -258,7 +260,7 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			WHERE s.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
 			&node.OutletName, &node.OutletCode, &node.VendorName, &amount, &node.Description, &node.ItemCount,
 			&node.ReferenceType, &node.ReferenceID, &node.SourceOutletName, &node.TargetOutletName,
-			&node.SourcePurchaseOrderID, &node.PairedDocumentNumber)
+			&node.SourcePurchaseOrderID, &node.SourceGoodsReceiptID, &node.PairedDocumentNumber)
 		if node.ReferenceType == "PURCHASE_ORDER" {
 			node.PurchaseOrderID = node.ReferenceID
 		}
@@ -653,10 +655,30 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("STOCK_WRITE_OFF", childID, "Dimusnahkan melalui pemusnahan stok")
 		}
 		rows.Close()
+		rows, err = exec.Query(ctx, `SELECT DISTINCT st.id::text
+			FROM inventory.stock_transfers st
+			WHERE st.goods_receipt_id = $1::uuid
+			   OR EXISTS (
+				SELECT 1 FROM inventory.stock_transfer_items sti
+				JOIN master.devices d ON d.id = sti.device_id
+				WHERE sti.stock_transfer_id = st.id AND d.goods_receipt_id = $1::uuid
+			   )`, id)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var transferID string
+			if err := rows.Scan(&transferID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			add("STOCK_TRANSFER", transferID, "Distribusi pasca-GRN")
+		}
+		rows.Close()
 	case "STOCK_TRANSFER":
-		var itemRequestID, poID, shipmentID *string
-		if err := exec.QueryRow(ctx, `SELECT item_request_id::text, source_purchase_order_id::text, shipment_id::text
-			FROM inventory.stock_transfers WHERE id = $1::uuid`, id).Scan(&itemRequestID, &poID, &shipmentID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		var itemRequestID, poID, shipmentID, goodsReceiptID *string
+		if err := exec.QueryRow(ctx, `SELECT item_request_id::text, source_purchase_order_id::text, shipment_id::text, goods_receipt_id::text
+			FROM inventory.stock_transfers WHERE id = $1::uuid`, id).Scan(&itemRequestID, &poID, &shipmentID, &goodsReceiptID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 		if itemRequestID != nil {
@@ -696,6 +718,26 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("SHIPMENT", shipment, "Surat jalan transfer")
 		}
 		rows.Close()
+		grnRows, err := exec.Query(ctx, `SELECT DISTINCT gr.id::text
+			FROM purchasing.goods_receipts gr
+			WHERE gr.id = $1::uuid
+			   OR EXISTS (
+				SELECT 1 FROM inventory.stock_transfer_items sti
+				JOIN master.devices d ON d.id = sti.device_id
+				WHERE sti.stock_transfer_id = $2::uuid AND d.goods_receipt_id = gr.id
+			   )`, goodsReceiptID, id)
+		if err != nil {
+			return nil, err
+		}
+		for grnRows.Next() {
+			var grnID string
+			if err := grnRows.Scan(&grnID); err != nil {
+				grnRows.Close()
+				return nil, err
+			}
+			add("GOODS_RECEIPT", grnID, "Distribusi pasca-GRN")
+		}
+		grnRows.Close()
 	case "SHIPMENT":
 		var referenceType, referenceID string
 		if err := exec.QueryRow(ctx, `SELECT reference_type, reference_id::text FROM delivery.shipments WHERE id = $1::uuid`, id).Scan(&referenceType, &referenceID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1056,7 +1098,7 @@ func (r *Repository) LoadTransferDestinationRows(ctx context.Context, exec DBTX,
 	if len(purchaseOrderIDs) == 0 {
 		return []TransferDestinationRow{}, nil
 	}
-	rows, err := exec.Query(ctx, `SELECT st.source_purchase_order_id::text, st.transfer_number, o.name,
+	rows, err := exec.Query(ctx, `SELECT COALESCE(st.source_purchase_order_id, gr.purchase_order_id)::text, st.transfer_number, o.name,
 		sti.item_type, sti.product_id, sti.ingredient_id,
 		COALESCE(p.name, i.name, dv.device_name),
 		sti.quantity_requested::text
@@ -1066,7 +1108,9 @@ func (r *Repository) LoadTransferDestinationRows(ctx context.Context, exec DBTX,
 		LEFT JOIN master.products p ON p.id = sti.product_id
 		LEFT JOIN master.ingredients i ON i.id = sti.ingredient_id
 		LEFT JOIN master.devices dv ON dv.id = sti.device_id
-		WHERE st.source_purchase_order_id = ANY($1::uuid[])
+		LEFT JOIN purchasing.goods_receipts gr
+			ON gr.id = COALESCE(st.goods_receipt_id, dv.goods_receipt_id)
+		WHERE COALESCE(st.source_purchase_order_id, gr.purchase_order_id) = ANY($1::uuid[])
 		ORDER BY st.transfer_number`, purchaseOrderIDs)
 	if err != nil {
 		return nil, fmt.Errorf("muat distribusi pasca-GRN: %w", err)

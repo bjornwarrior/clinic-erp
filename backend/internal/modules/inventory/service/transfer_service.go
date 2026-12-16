@@ -2,15 +2,31 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
 	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
 )
+
+func normalizeOptionalUUID(raw *string, label string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	value := strings.TrimSpace(*raw)
+	if value == "" {
+		return nil, nil
+	}
+	if _, err := uuid.Parse(value); err != nil {
+		return nil, fmt.Errorf("format %s tidak valid", label)
+	}
+	return &value, nil
+}
 
 func datePtr(raw *string) *string {
 	if raw == nil {
@@ -58,6 +74,14 @@ func (s *Service) CreateTransfer(ctx context.Context, req domain.TransferCreateR
 	if status != "DRAFT" {
 		status = "REQUESTED"
 	}
+	goodsReceiptID, err := normalizeOptionalUUID(req.GoodsReceiptID, "penerimaan barang")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
+	itemRequestID, err := normalizeOptionalUUID(req.ItemRequestID, "permintaan barang")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
 
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
@@ -65,8 +89,47 @@ func (s *Service) CreateTransfer(ctx context.Context, req domain.TransferCreateR
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if goodsReceiptID != nil {
+		exists, err := s.repo.GoodsReceiptExists(ctx, tx, *goodsReceiptID)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, fmt.Errorf("%w: penerimaan barang tidak ditemukan", ErrInvalidRequest)
+		}
+	}
+	if itemRequestID != nil {
+		exists, err := s.repo.ItemRequestExists(ctx, tx, *itemRequestID)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, fmt.Errorf("%w: permintaan barang tidak ditemukan", ErrInvalidRequest)
+		}
+	}
+	// Transfer perangkat manual tetap tertaut ke GRN asal unit fisiknya agar
+	// distribusi pasca-GRN terbaca pada alur dokumen.
+	if goodsReceiptID == nil {
+		for _, item := range req.Items {
+			if !strings.EqualFold(strings.TrimSpace(item.ItemType), "DEVICE") || item.DeviceID == nil {
+				continue
+			}
+			linkedGRN, err := s.repo.DeviceGoodsReceiptID(ctx, tx, *item.DeviceID)
+			if err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			if linkedGRN != nil {
+				goodsReceiptID = linkedGRN
+				break
+			}
+		}
+	}
+
 	number := movementNumber("TRF")
-	transferID, err := s.repo.InsertTransfer(ctx, tx, number, sourceID, req.TargetOutletID, actorID, status, trimmedPtr(req.Notes))
+	transferID, err := s.repo.InsertTransfer(ctx, tx, number, sourceID, req.TargetOutletID, actorID, status, trimmedPtr(req.Notes), goodsReceiptID, itemRequestID)
 	if err != nil {
 		return nil, err
 	}

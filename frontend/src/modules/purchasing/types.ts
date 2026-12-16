@@ -381,6 +381,7 @@ export interface RegisteredDeviceRow {
   operational_status: string
   current_outlet_id: number
   current_outlet_name: string
+  item_request_id?: string | null
   target_ir_outlet_id: number | null
   target_ir_outlet_name: string | null
 }

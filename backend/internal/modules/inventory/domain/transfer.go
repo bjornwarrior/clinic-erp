@@ -77,6 +77,8 @@ type TransferItemRequest struct {
 type TransferCreateRequest struct {
 	SourceOutletID *int                  `json:"source_outlet_id" validate:"omitempty,gt=0"`
 	TargetOutletID int                   `json:"target_outlet_id" validate:"required,gt=0"`
+	GoodsReceiptID *string               `json:"goods_receipt_id" validate:"omitempty"`
+	ItemRequestID  *string               `json:"item_request_id" validate:"omitempty"`
 	Status         string                `json:"status"`
 	Notes          *string               `json:"notes"`
 	Items          []TransferItemRequest `json:"items" validate:"required,min=1,dive"`

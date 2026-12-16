@@ -511,6 +511,22 @@ func lineageHasNode(lineage *supplychaindomain.LineageResult, documentType strin
 	return false
 }
 
+// lineageHasPostGRNTransfer reports whether the transfer card is placed in the
+// STAGE_7_POST_GRN_DISTRIBUTION lane.
+func lineageHasPostGRNTransfer(lineage *supplychaindomain.LineageResult, transferID string) bool {
+	for _, lane := range lineage.Lanes {
+		if lane.StageKey != "STAGE_7_POST_GRN_DISTRIBUTION" {
+			continue
+		}
+		for _, document := range lane.Documents {
+			if document.DocumentType == "STOCK_TRANSFER" && document.DocumentID == transferID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestDeviceLineageTracesFromItemRequestThroughBill walks the DEVICE chain
 // end-to-end: an approved item request triaged to a purchase request, a PO
 // converted WITHOUT an explicit purchase_request_item_id (proving the service
@@ -704,6 +720,78 @@ func TestDeviceLineageTracesFromItemRequestThroughBill(t *testing.T) {
 	}
 	if !seenSerials[serialA] || !seenSerials[serialB] {
 		t.Fatalf("perangkat terdaftar harus memuat kedua nomor seri, dapat %v", seenSerials)
+	}
+
+	// Distribusi pasca-GRN: transfer perangkat hasil GRN — baik yang membawa
+	// goods_receipt_id eksplisit maupun transfer manual yang hanya menautkan
+	// device_id — harus tersimpan ke stock_transfers.goods_receipt_id dan
+	// tampil di Lajur 7 dari seluruh perspektif dokumen.
+	deviceIDs := []int{receipt.RegisteredDevices[0].ID, receipt.RegisteredDevices[1].ID}
+	transferIDs := make([]string, 0, 2)
+	t.Cleanup(func() {
+		for _, transferID := range transferIDs {
+			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.inventory_audit_logs WHERE entity_id = $1::uuid`, transferID)
+			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id = $1::uuid`, transferID)
+			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_transfers WHERE id = $1::uuid`, transferID)
+		}
+	})
+	explicitTransfer, err := invSvc.CreateTransfer(ctx, inventorydomain.TransferCreateRequest{
+		SourceOutletID: &f.CentralID,
+		TargetOutletID: f.RequesterA,
+		GoodsReceiptID: &receiptID,
+		Status:         "REQUESTED",
+		Items: []inventorydomain.TransferItemRequest{{
+			ItemType: "DEVICE", DeviceID: &deviceIDs[0], Quantity: 1,
+		}},
+	}, h.fix.UserID, nil)
+	if err != nil {
+		t.Fatalf("buat transfer distribusi pasca-GRN: %v", err)
+	}
+	transferIDs = append(transferIDs, explicitTransfer.ID)
+
+	manualTransfer, err := invSvc.CreateTransfer(ctx, inventorydomain.TransferCreateRequest{
+		SourceOutletID: &f.CentralID,
+		TargetOutletID: f.RequesterA,
+		Status:         "REQUESTED",
+		Items: []inventorydomain.TransferItemRequest{{
+			ItemType: "DEVICE", DeviceID: &deviceIDs[1], Quantity: 1,
+		}},
+	}, h.fix.UserID, nil)
+	if err != nil {
+		t.Fatalf("buat transfer manual perangkat: %v", err)
+	}
+	transferIDs = append(transferIDs, manualTransfer.ID)
+
+	for _, transferID := range transferIDs {
+		var storedGRN *string
+		if err := h.pool.QueryRow(ctx, `SELECT goods_receipt_id::text FROM inventory.stock_transfers WHERE id = $1::uuid`, transferID).
+			Scan(&storedGRN); err != nil {
+			t.Fatalf("baca tautan GRN transfer: %v", err)
+		}
+		if storedGRN == nil || *storedGRN != receiptID {
+			t.Fatalf("transfer %s harus tertaut ke GRN %s, dapat %v", transferID, receiptID, storedGRN)
+		}
+		views := []struct {
+			documentType string
+			documentID   string
+		}{
+			{"ITEM_REQUEST", requestID},
+			{"GOODS_RECEIPT", receiptID},
+			{"STOCK_TRANSFER", transferID},
+		}
+		for _, view := range views {
+			result, err := supSvc.Lineage(ctx, supplychaindomain.LineageFilter{
+				DocumentType: view.documentType,
+				DocumentID:   view.documentID,
+			})
+			if err != nil {
+				t.Fatalf("telusuri alur dari %s: %v", view.documentType, err)
+			}
+			if !lineageHasPostGRNTransfer(result, transferID) {
+				t.Fatalf("transfer %s harus tampil di lajur STAGE_7_POST_GRN_DISTRIBUTION saat ditelusuri dari %s",
+					transferID, view.documentType)
+			}
+		}
 	}
 
 	// Buktikan jalur relasi cadangan: tanpa tautan baris langsung, PO tetap

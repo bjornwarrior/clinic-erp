@@ -1564,8 +1564,19 @@ function RegisteredDevicesPanel({ receipt }: { receipt: GoodsReceiptRow }) {
     (device) => device.operational_status === 'AVAILABLE' && device.current_outlet_id === sourceOutletId,
   )
   const alreadyAtTarget = targetOutletId !== null && targetOutletId === sourceOutletId
+  const linkedItemRequestIds = Array.from(
+    new Set(devices.map((device) => device.item_request_id).filter((value): value is string => Boolean(value))),
+  )
+  const linkedItemRequestId = linkedItemRequestIds.length === 1 ? linkedItemRequestIds[0] : null
   const buildTransferHref = (deviceIds: number[]) => {
-    const params = new URLSearchParams({ create: '1', source_outlet_id: String(sourceOutletId) })
+    const params = new URLSearchParams({
+      create: '1',
+      goods_receipt_id: receipt.id,
+    })
+    if (linkedItemRequestId) {
+      params.set('item_request_id', linkedItemRequestId)
+    }
+    params.set('source_outlet_id', String(sourceOutletId))
     if (targetOutletId !== null && targetOutletId !== sourceOutletId) {
       params.set('destination_outlet_id', String(targetOutletId))
     }

@@ -271,12 +271,13 @@ func (r *Repository) GetTransfer(ctx context.Context, exec DBTX, id string, forU
 	return &list[0], nil
 }
 
-func (r *Repository) InsertTransfer(ctx context.Context, exec DBTX, number string, sourceOutletID, targetOutletID int, requestedBy, status string, notes *string) (string, error) {
+func (r *Repository) InsertTransfer(ctx context.Context, exec DBTX, number string, sourceOutletID, targetOutletID int, requestedBy, status string, notes *string, goodsReceiptID, itemRequestID *string) (string, error) {
 	var id string
 	err := exec.QueryRow(ctx, `INSERT INTO inventory.stock_transfers
-		(transfer_number, source_outlet_id, target_outlet_id, requested_by_user_id, status, notes)
-		VALUES ($1, $2, $3, $4::uuid, $5, $6) RETURNING id::text`,
-		number, sourceOutletID, targetOutletID, requestedBy, status, notes).Scan(&id)
+		(transfer_number, source_outlet_id, target_outlet_id, requested_by_user_id, status, notes,
+		 goods_receipt_id, item_request_id)
+		VALUES ($1, $2, $3, $4::uuid, $5, $6, $7::uuid, $8::uuid) RETURNING id::text`,
+		number, sourceOutletID, targetOutletID, requestedBy, status, notes, goodsReceiptID, itemRequestID).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return "", ErrDuplicate
@@ -284,6 +285,42 @@ func (r *Repository) InsertTransfer(ctx context.Context, exec DBTX, number strin
 		return "", fmt.Errorf("buat transfer: %w", err)
 	}
 	return id, nil
+}
+
+// GoodsReceiptExists memeriksa keberadaan dokumen penerimaan barang untuk
+// tautan distribusi pasca-GRN.
+func (r *Repository) GoodsReceiptExists(ctx context.Context, exec DBTX, id string) (bool, error) {
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM purchasing.goods_receipts WHERE id = $1::uuid)`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("periksa penerimaan barang: %w", err)
+	}
+	return exists, nil
+}
+
+// ItemRequestExists memeriksa keberadaan permintaan barang cabang sebagai
+// asal transfer.
+func (r *Repository) ItemRequestExists(ctx context.Context, exec DBTX, id string) (bool, error) {
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM inventory.item_requests WHERE id = $1::uuid)`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("periksa permintaan barang: %w", err)
+	}
+	return exists, nil
+}
+
+// DeviceGoodsReceiptID mengembalikan GRN asal satu unit perangkat agar
+// transfer manual tetap tertaut ke penerimaan barangnya.
+func (r *Repository) DeviceGoodsReceiptID(ctx context.Context, exec DBTX, deviceID int) (*string, error) {
+	var goodsReceiptID *string
+	if err := exec.QueryRow(ctx, `SELECT goods_receipt_id::text FROM master.devices WHERE id = $1`, deviceID).Scan(&goodsReceiptID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("ambil penerimaan barang perangkat: %w", err)
+	}
+	if goodsReceiptID != nil && strings.TrimSpace(*goodsReceiptID) == "" {
+		return nil, nil
+	}
+	return goodsReceiptID, nil
 }
 
 func (r *Repository) InsertTransferItem(ctx context.Context, exec DBTX, transferID, itemType string, productID, ingredientID *int, batchID *string, quantityRequested, quantitySent float64, unitCost *float64) (string, error) {

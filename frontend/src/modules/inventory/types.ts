@@ -528,6 +528,8 @@ export interface TransferItemPayload {
 export interface TransferCreatePayload {
   source_outlet_id: number | null
   target_outlet_id: number
+  goods_receipt_id?: string | null
+  item_request_id?: string | null
   status?: string
   notes: string | null
   items: TransferItemPayload[]

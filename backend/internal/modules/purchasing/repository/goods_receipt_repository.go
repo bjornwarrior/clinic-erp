@@ -188,7 +188,7 @@ func (r *Repository) GetGoodsReceipt(ctx context.Context, exec DBTX, id string) 
 func (r *Repository) registeredDevices(ctx context.Context, exec DBTX, receiptID string) ([]domain.RegisteredDeviceRow, error) {
 	rows, err := exec.Query(ctx, `SELECT d.id, d.device_code, d.device_name, d.device_type, d.serial_number,
 		d.operational_status, d.outlet_id, o.name,
-		ir.requesting_outlet_id, io.name
+		d.item_request_id::text, ir.requesting_outlet_id, io.name
 		FROM master.devices d
 		JOIN master.outlets o ON o.id = d.outlet_id
 		LEFT JOIN inventory.item_requests ir ON ir.id = d.item_request_id
@@ -204,7 +204,7 @@ func (r *Repository) registeredDevices(ctx context.Context, exec DBTX, receiptID
 		var device domain.RegisteredDeviceRow
 		if err := rows.Scan(&device.ID, &device.DeviceCode, &device.DeviceName, &device.DeviceType,
 			&device.SerialNumber, &device.OperationalStatus, &device.CurrentOutletID, &device.CurrentOutletName,
-			&device.TargetIROutletID, &device.TargetIROutletName); err != nil {
+			&device.ItemRequestID, &device.TargetIROutletID, &device.TargetIROutletName); err != nil {
 			return nil, err
 		}
 		out = append(out, device)
