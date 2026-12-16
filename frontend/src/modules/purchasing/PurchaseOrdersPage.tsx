@@ -32,7 +32,8 @@ import {
 } from '../catalog/ui'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
-import { deviceTypeLabel } from '../master/device/labels'
+import { deviceApi } from '../master/device/api'
+import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
@@ -110,6 +111,14 @@ function confirmCopy(action: OrderAction, row: PurchaseOrderRow): OrderConfirmCo
   }
 }
 
+interface OrderDeviceSpec {
+  reference_device_id: number | null
+  device_type: string
+  device_name: string
+  device_brand: string
+  device_model: string
+}
+
 interface OrderLine {
   key: string
   purchaseRequestItemId: string | null
@@ -125,9 +134,14 @@ interface OrderLine {
   unitPrice: string
   discount: string
   taxRate: string
+  device: OrderDeviceSpec
 }
 
 let orderLineSeq = 1
+
+function emptyOrderDeviceSpec(): OrderDeviceSpec {
+  return { reference_device_id: null, device_type: 'MEDICAL', device_name: '', device_brand: '', device_model: '' }
+}
 
 function lineFromItem(item: SearchItem): OrderLine {
   return {
@@ -145,6 +159,7 @@ function lineFromItem(item: SearchItem): OrderLine {
     unitPrice: '',
     discount: '0',
     taxRate: '0',
+    device: emptyOrderDeviceSpec(),
   }
 }
 
@@ -164,6 +179,13 @@ function lineFromRequestItem(item: PurchaseRequestItem): OrderLine {
     unitPrice: '',
     discount: '0',
     taxRate: '0',
+    device: {
+      reference_device_id: item.reference_device_id ?? null,
+      device_type: item.device_type ?? 'MEDICAL',
+      device_name: item.device_name ?? item.item_name ?? '',
+      device_brand: item.device_brand ?? '',
+      device_model: item.device_model ?? '',
+    },
   }
 }
 
@@ -824,6 +846,15 @@ function OrderFormModal({
   })
   const approvedRequests = approvedQuery.data ?? []
 
+  const deviceRefQuery = useQuery({
+    queryKey: ['purchasing-device-references'],
+    queryFn: () => deviceApi.list({ limit: 100 }),
+    staleTime: 60_000,
+  })
+  const pcsUnit = (options?.units ?? []).find((unit) => unit.code.toUpperCase() === 'PCS') ?? (options?.units ?? [])[0]
+  const pcsUnitId = pcsUnit?.id ?? 0
+  const pcsUnitName = pcsUnit?.name ?? 'PCS'
+
   const totals = useMemo(() => {
     let subtotal = 0
     let discount = 0
@@ -881,6 +912,29 @@ function OrderFormModal({
           if (!line.unitId) throw new Error(`Satuan ${line.itemName} wajib dipilih.`)
           const price = Number(line.unitPrice)
           if (!Number.isFinite(price) || price < 0) throw new Error(`Harga satuan ${line.itemName} tidak valid.`)
+          if (line.itemType === 'DEVICE') {
+            const deviceName = line.device.device_name.trim() || line.itemName.trim()
+            if (!deviceName) throw new Error('Nama perangkat wajib diisi.')
+            if (!Number.isInteger(quantity) || quantity < 1) throw new Error('Kuantitas perangkat harus bilangan bulat minimal 1.')
+            const devicePayload: PurchaseOrderItemPayload = {
+              purchase_request_item_id: line.purchaseRequestItemId,
+              item_type: 'DEVICE',
+              product_id: null,
+              ingredient_id: null,
+              device_type: line.device.device_type || 'OTHER',
+              device_name: deviceName,
+              device_brand: line.device.device_brand.trim() || null,
+              device_model: line.device.device_model.trim() || null,
+              reference_device_id: line.device.reference_device_id,
+              unit_id: Number(line.unitId) || pcsUnitId,
+              quantity_ordered: quantity,
+              unit_price: price,
+              discount_amount: Number(line.discount || 0),
+              tax_rate: Number(line.taxRate || 0),
+              buyer_company_id: Number(companyId),
+            }
+            return devicePayload
+          }
           const itemPayload: PurchaseOrderItemPayload = {
             purchase_request_item_id: line.purchaseRequestItemId,
             item_type: line.itemType,
@@ -960,7 +1014,7 @@ function OrderFormModal({
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Pemasok" required>
-            <SelectInput value={vendorId} onChange={(event) => setVendorId(event.target.value)}>
+            <SelectInput aria-label="Pemasok" value={vendorId} onChange={(event) => setVendorId(event.target.value)}>
               <option value="">Pilih pemasok</option>
               {(options?.vendors ?? []).map((vendor) => (
                 <option key={vendor.id} value={vendor.id}>
@@ -1033,28 +1087,55 @@ function OrderFormModal({
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item Pesanan</h3>
             {mode === 'direct' && (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  const item: SearchItem = {
-                    item_type: 'PRODUCT',
-                    product_id: null,
-                    ingredient_id: null,
-                    item_code: '',
-                    item_name: '',
-                    unit_id: 0,
-                    unit_code: '',
-                    unit_name: '',
-                    quantity: 0,
-                    available_quantity: 0,
-                    conversions: [],
-                  }
-                  setLines((current) => [...current, lineFromItem(item)])
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Baris
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const item: SearchItem = {
+                      item_type: 'PRODUCT',
+                      product_id: null,
+                      ingredient_id: null,
+                      item_code: '',
+                      item_name: '',
+                      unit_id: 0,
+                      unit_code: '',
+                      unit_name: '',
+                      quantity: 0,
+                      available_quantity: 0,
+                      conversions: [],
+                    }
+                    setLines((current) => [...current, lineFromItem(item)])
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Barang
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const deviceLine = lineFromItem({
+                      item_type: 'PRODUCT',
+                      product_id: null,
+                      ingredient_id: null,
+                      item_code: 'DEV',
+                      item_name: '',
+                      unit_id: pcsUnitId,
+                      unit_code: 'PCS',
+                      unit_name: pcsUnitName,
+                      quantity: 0,
+                      available_quantity: 0,
+                      conversions: [],
+                    })
+                    setLines((current) => [
+                      ...current,
+                      { ...deviceLine, item: null, itemType: 'DEVICE', itemName: '', itemCode: 'DEV', unitId: String(pcsUnitId), unitName: pcsUnitName },
+                    ])
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Perangkat
+                </Button>
+              </div>
             )}
           </div>
 
@@ -1066,8 +1147,121 @@ function OrderFormModal({
             <div className="space-y-2">
               {lines.map((line, index) => (
                 <div key={line.key} className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12">
+                  {line.itemType === 'DEVICE' && (
+                    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3 md:col-span-12">
+                      <div className="mb-2 flex items-center justify-between">
+                        <Badge tone="info">Perangkat / Alat Klinik</Badge>
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          {mode === 'conversion' ? 'Metadata disalin dari permintaan pembelian' : 'Satuan otomatis PCS'}
+                        </span>
+                      </div>
+                      {mode === 'direct' ? (
+                        <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+                          <div className="lg:col-span-4">
+                            <Field label="Spesifikasi Acuan">
+                              <SelectInput
+                                aria-label={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                                value={line.device.reference_device_id ?? ''}
+                                onChange={(event) => {
+                                  const selectedId = event.target.value === '' ? null : Number(event.target.value)
+                                  if (selectedId === null) {
+                                    updateLine(line.key, { device: { ...line.device, reference_device_id: null } })
+                                    return
+                                  }
+                                  const reference = (deviceRefQuery.data?.data ?? []).find((device) => device.id === selectedId)
+                                  if (!reference) {
+                                    updateLine(line.key, { device: { ...line.device, reference_device_id: selectedId } })
+                                    return
+                                  }
+                                  updateLine(line.key, {
+                                    device: {
+                                      reference_device_id: selectedId,
+                                      device_type: reference.device_type || 'MEDICAL',
+                                      device_name: reference.device_name || '',
+                                      device_brand: reference.brand ?? '',
+                                      device_model: reference.model_name ?? '',
+                                    },
+                                    itemName: reference.device_name || line.itemName,
+                                  })
+                                }}
+                              >
+                                <option value="">Tulis spesifikasi baru</option>
+                                {(deviceRefQuery.data?.data ?? []).map((device) => (
+                                  <option key={device.id} value={device.id}>
+                                    {[device.device_code, device.device_name, device.serial_number].filter(Boolean).join(' · ')}
+                                  </option>
+                                ))}
+                              </SelectInput>
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-2">
+                            <Field label="Jenis Perangkat">
+                              <SelectInput
+                                aria-label={`Jenis perangkat baris ${index + 1}`}
+                                value={line.device.device_type}
+                                onChange={(event) => updateLine(line.key, { device: { ...line.device, device_type: event.target.value } })}
+                              >
+                                {DEVICE_TYPE_OPTIONS.map((option) => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+                              </SelectInput>
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-3">
+                            <Field label="Nama Perangkat" required>
+                              <TextInput
+                                aria-label={`Nama perangkat baris ${index + 1}`}
+                                value={line.device.device_name}
+                                onChange={(event) =>
+                                  updateLine(line.key, {
+                                    device: { ...line.device, device_name: event.target.value },
+                                    itemName: event.target.value,
+                                  })
+                                }
+                                placeholder="Contoh: USG Portable"
+                              />
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-2">
+                            <Field label="Merek">
+                              <TextInput
+                                aria-label={`Merek perangkat baris ${index + 1}`}
+                                value={line.device.device_brand}
+                                onChange={(event) => updateLine(line.key, { device: { ...line.device, device_brand: event.target.value } })}
+                              />
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-1">
+                            <Field label="Model">
+                              <TextInput
+                                aria-label={`Model perangkat baris ${index + 1}`}
+                                value={line.device.device_model}
+                                onChange={(event) => updateLine(line.key, { device: { ...line.device, device_model: event.target.value } })}
+                              />
+                            </Field>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                          <span className="font-semibold text-[var(--text-primary)]">{line.device.device_name || line.itemName}</span>
+                          <Badge tone="neutral">{deviceTypeLabel(line.device.device_type)}</Badge>
+                          {line.device.device_brand && <span>Merek {line.device.device_brand}</span>}
+                          {line.device.device_model && <span>Model {line.device.device_model}</span>}
+                          <span>Satuan {line.unitName || pcsUnitName}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="md:col-span-4">
-                    {mode === 'direct' ? (
+                    {line.itemType === 'DEVICE' ? (
+                      <div className="flex h-full flex-col justify-center">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item {index + 1}</p>
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{line.device.device_name || line.itemName || 'Perangkat baru'}</p>
+                        <p className="font-mono text-[10px] text-[var(--text-secondary)]">{line.itemCode || 'DEV'}</p>
+                      </div>
+                    ) : mode === 'direct' ? (
                       <DebouncedItemSelect
                         outletId={outletId ?? ''}
                         value={line.item && line.item.item_name ? line.item : null}
@@ -1100,6 +1294,7 @@ function OrderFormModal({
                   <div className="md:col-span-2">
                     <Field label="Satuan">
                       <SelectInput
+                        aria-label={line.itemType === 'DEVICE' ? `Satuan perangkat baris ${index + 1}` : `Satuan item ${index + 1}`}
                         value={line.unitId}
                         onChange={(event) => {
                           const selected = (line.item?.conversions ?? []).find((conversion) => String(conversion.unit_id) === event.target.value)
@@ -1129,12 +1324,26 @@ function OrderFormModal({
                   </div>
                   <div className="md:col-span-2">
                     <Field label="Kuantitas">
-                      <TextInput type="number" min="0" step="any" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: event.target.value })} />
+                      <TextInput
+                        type="number"
+                        min="0"
+                        step="any"
+                        aria-label={line.itemType === 'DEVICE' ? `Kuantitas perangkat baris ${index + 1}` : `Kuantitas item ${index + 1}`}
+                        value={line.quantity}
+                        onChange={(event) => updateLine(line.key, { quantity: event.target.value })}
+                      />
                     </Field>
                   </div>
                   <div className="md:col-span-2">
                     <Field label="Harga Satuan">
-                      <TextInput type="number" min="0" step="any" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} />
+                      <TextInput
+                        type="number"
+                        min="0"
+                        step="any"
+                        aria-label={line.itemType === 'DEVICE' ? `Harga perangkat baris ${index + 1}` : `Harga item ${index + 1}`}
+                        value={line.unitPrice}
+                        onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })}
+                      />
                     </Field>
                   </div>
                   <div className="md:col-span-1">

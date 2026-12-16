@@ -1517,3 +1517,176 @@ test.describe.serial('Pengadaan Perangkat DEVICE End-to-End', () => {
     expect(errors).toEqual([])
   })
 })
+
+/**
+ * Form pengadaan perangkat: memastikan tombol "Tambah Perangkat" pada form PR
+ * dan Pesanan Pembelian benar-benar mengirim metadata DEVICE, serta konversi
+ * PR perangkat ke PO tidak lagi gagal dengan "nama perangkat wajib diisi"
+ * ketika pengguna tidak mengetik ulang spesifikasi.
+ */
+test.describe.serial('Form Pengadaan Perangkat — PR dan PO', () => {
+  const stamp = Date.now().toString().slice(-8)
+  const prNotes = `Permintaan E2E form perangkat ${stamp}`
+  const conversionNotes = `PO E2E form perangkat ${stamp}`
+  const directNotes = `PO E2E langsung perangkat ${stamp}`
+  const deviceName = `E2E USG Form ${stamp}`
+  const directDeviceName = `E2E Kasir Form ${stamp}`
+
+  let pcsUnitId = 0
+  let prId = ''
+  let prNumber = ''
+  let orderId = ''
+
+  const purgeFormDeviceE2E = () => {
+    psql(`
+      CREATE TEMP TABLE _fpo AS SELECT id FROM purchasing.purchase_orders
+        WHERE notes IN ('${conversionNotes}', '${directNotes}');
+      CREATE TEMP TABLE _fpr AS SELECT id FROM purchasing.purchase_requests WHERE notes = '${prNotes}';
+      DELETE FROM purchasing.purchasing_audit_logs
+        WHERE entity_id IN (SELECT id FROM _fpo UNION SELECT id FROM _fpr);
+      DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id IN (SELECT id FROM _fpo);
+      DELETE FROM purchasing.purchase_orders WHERE id IN (SELECT id FROM _fpo);
+      DELETE FROM purchasing.purchase_request_items WHERE purchase_request_id IN (SELECT id FROM _fpr);
+      DELETE FROM purchasing.purchase_requests WHERE id IN (SELECT id FROM _fpr);
+    `)
+  }
+
+  test.beforeAll(async ({ request }) => {
+    purgeFormDeviceE2E()
+    const response = await request.post(`${API_BASE_URL}/auth/login`, {
+      data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+    })
+    expect(response.ok()).toBeTruthy()
+    token = (await response.json())?.data?.access_token
+    expect(token).toBeTruthy()
+    pcsUnitId = Number(psql(`SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1;`))
+    expect(pcsUnitId).toBeGreaterThan(0)
+  })
+
+  test.afterAll(() => {
+    purgeFormDeviceE2E()
+  })
+
+  test('PR perangkat dari form UI dikonversi menjadi PO dengan spesifikasi tersalin', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/requests')
+    await expect(page.getByRole('heading', { name: 'Permintaan Pembelian' })).toBeVisible()
+    await page.getByRole('button', { name: 'Buat Permintaan' }).first().click()
+    const prDialog = page.getByRole('dialog').filter({ hasText: 'Buat Permintaan Pembelian' }).last()
+    await expect(prDialog).toBeVisible()
+
+    // Header wajib terisi; departemen & PT pembeli memakai pilihan eksplisit.
+    await prDialog.locator('select').nth(0).selectOption(String(DEPARTMENT_ID))
+    await prDialog.locator('select').nth(1).selectOption(String(COMPANY_ID))
+    await prDialog.getByPlaceholder('Keterangan tambahan (opsional)').fill(prNotes)
+
+    await prDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+    await expect(prDialog.getByText('Perangkat / Alat Klinik')).toBeVisible()
+    // Hapus baris barang kosong agar permintaan hanya berisi unit perangkat.
+    await prDialog.getByRole('button', { name: 'Hapus Baris' }).first().click()
+    await prDialog.getByLabel(/Jenis perangkat baris \d+/).last().selectOption('MEDICAL')
+    await prDialog.getByLabel(/Nama perangkat baris \d+/).last().fill(deviceName)
+    await prDialog.getByLabel(/Merek perangkat baris \d+/).last().fill('Mindray')
+    await prDialog.getByLabel(/Model perangkat baris \d+/).last().fill('DC-40')
+    await prDialog.getByLabel(/Jumlah perangkat baris \d+/).last().fill('1')
+    await expect(prDialog.getByText(/Satuan perangkat otomatis/)).toBeVisible()
+    await expect(prDialog.getByText(/kuantitas dalam unit utuh/)).toBeVisible()
+    await prDialog.getByRole('button', { name: 'Simpan Draf' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Permintaan pembelian berhasil dibuat sebagai draf.' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(prDialog).toHaveCount(0)
+
+    prNumber = psql(
+      `SELECT purchase_request_number FROM purchasing.purchase_requests WHERE notes = '${prNotes}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(prNumber).toMatch(/^PR-/)
+    prId = psql(`SELECT id FROM purchasing.purchase_requests WHERE purchase_request_number = '${prNumber}';`)
+
+    const saved = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${prId}`)
+    expect(saved.items[0].item_type).toBe('DEVICE')
+    expect(saved.items[0].device_name).toBe(deviceName)
+    expect(saved.items[0].device_brand).toBe('Mindray')
+    expect(saved.items[0].device_model).toBe('DC-40')
+    expect(Number(saved.items[0].quantity_requested)).toBe(1)
+
+    // Setujui lewat API agar fokus skenario ada pada konversi UI.
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/submit`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-1`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-2`)
+
+    await page.goto('/purchasing/orders')
+    await page.getByRole('button', { name: 'Buat Pesanan' }).first().click()
+    const orderDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
+    await expect(orderDialog).toBeVisible()
+    await orderDialog.getByLabel('Pemasok').selectOption(String(VENDOR_ID))
+
+    const prLabel = orderDialog.locator('label').filter({ hasText: prNumber }).first()
+    await expect(prLabel).toBeVisible({ timeout: 15_000 })
+    await prLabel.getByRole('checkbox').check()
+
+    // Pratinjau menegaskan metadata disalin dari PR, bukan diketik ulang.
+    await expect(orderDialog.getByText('Metadata disalin dari permintaan pembelian')).toBeVisible({ timeout: 15_000 })
+    await expect(orderDialog.getByText(deviceName, { exact: true }).first()).toBeVisible()
+    await expect(orderDialog.getByText('Merek Mindray')).toBeVisible()
+    await expect(orderDialog.getByText('Model DC-40')).toBeVisible()
+    await orderDialog.getByPlaceholder('Keterangan tambahan (opsional)').fill(conversionNotes)
+    await orderDialog.getByLabel('Harga perangkat baris 1').fill('45000000')
+    await orderDialog.getByRole('button', { name: 'Simpan Draf Pesanan' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Pesanan pembelian berhasil dibuat sebagai draf.' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(orderDialog).toHaveCount(0)
+
+    orderId = psql(
+      `SELECT id FROM purchasing.purchase_orders WHERE notes = '${conversionNotes}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(orderId.length).toBeGreaterThan(0)
+    expect(
+      psql(`SELECT item_type || '|' || COALESCE(device_type, '') || '|' || COALESCE(device_name, '') || '|' ||
+                   COALESCE(device_brand, '') || '|' || COALESCE(device_model, '') || '|' || unit_id::text
+              FROM purchasing.purchase_order_items WHERE purchase_order_id = '${orderId}' LIMIT 1;`),
+    ).toBe(`DEVICE|MEDICAL|${deviceName}|Mindray|DC-40|${pcsUnitId}`)
+    expect(errors).toEqual([])
+  })
+
+  test('PO langsung dengan perangkat menyimpan spesifikasi dari form', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/orders')
+    await page.getByRole('button', { name: 'Buat Pesanan' }).first().click()
+    const orderDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
+    await expect(orderDialog).toBeVisible()
+    await orderDialog.getByRole('button', { name: 'Pesanan Langsung' }).click()
+    await orderDialog.getByLabel('Pemasok').selectOption(String(VENDOR_ID))
+    await orderDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+
+    await orderDialog.getByLabel('Jenis perangkat baris 1').selectOption('POS')
+    await orderDialog.getByLabel('Nama perangkat baris 1').fill(directDeviceName)
+    await orderDialog.getByLabel('Merek perangkat baris 1').fill('Epson')
+    await orderDialog.getByLabel('Model perangkat baris 1').fill('TM-T82')
+    await orderDialog.getByLabel('Kuantitas perangkat baris 1').fill('2')
+    await orderDialog.getByLabel('Harga perangkat baris 1').fill('4500000')
+    await orderDialog.getByPlaceholder('Keterangan tambahan (opsional)').fill(directNotes)
+    await orderDialog.getByRole('button', { name: 'Simpan Draf Pesanan' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Pesanan pembelian berhasil dibuat sebagai draf.' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(orderDialog).toHaveCount(0)
+
+    orderId = psql(
+      `SELECT id FROM purchasing.purchase_orders WHERE notes = '${directNotes}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(
+      psql(`SELECT item_type || '|' || COALESCE(device_type, '') || '|' || COALESCE(device_name, '') || '|' ||
+                   COALESCE(device_brand, '') || '|' || COALESCE(device_model, '') || '|' || quantity_ordered::text
+              FROM purchasing.purchase_order_items WHERE purchase_order_id = '${orderId}' LIMIT 1;`),
+    ).toBe(`DEVICE|POS|${directDeviceName}|Epson|TM-T82|2.0000`)
+    expect(errors).toEqual([])
+  })
+})

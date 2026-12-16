@@ -19,6 +19,7 @@ interface DraftShipmentItem extends ShipmentItemInput {
   item_code: string
   item_name: string
   unit_code: string
+  device_serial_number: string | null
   batch_number: string | null
   expiry_date: string | null
   quantity_reference: number
@@ -90,6 +91,7 @@ export function TransferShipmentModal({
           item_type: item.item_type,
           product_id: item.product_id,
           ingredient_id: item.ingredient_id,
+          device_id: item.device_id ?? null,
           unit_id: item.unit_id,
           batch_id: item.batch_id,
           quantity_shipped: remaining > 0 ? remaining : toNumber(item.quantity_reference),
@@ -99,6 +101,7 @@ export function TransferShipmentModal({
           item_code: item.item_code,
           item_name: item.item_name,
           unit_code: item.unit_code,
+          device_serial_number: item.device_serial_number ?? null,
           batch_number: item.batch_number,
           expiry_date: item.expiry_date,
           quantity_reference: toNumber(item.quantity_reference),
@@ -152,6 +155,7 @@ export function TransferShipmentModal({
           item_type: item.item_type,
           product_id: item.product_id,
           ingredient_id: item.ingredient_id,
+          device_id: item.device_id ?? null,
           unit_id: item.unit_id,
           batch_id: item.batch_id,
           quantity_shipped: item.quantity_shipped,
@@ -407,12 +411,18 @@ export function TransferShipmentModal({
                         <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                         <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
                         <Badge tone={item.item_type === 'PRODUCT' ? 'info' : 'neutral'}>
-                          {item.item_type === 'PRODUCT' ? 'Produk' : 'Bahan Baku'}
+                          {item.item_type === 'PRODUCT' ? 'Produk' : item.item_type === 'DEVICE' ? 'Perangkat' : 'Bahan Baku'}
                         </Badge>
                       </td>
                       <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                        <span className="block font-mono">{item.batch_number || '-'}</span>
-                        <span>{item.expiry_date ? formatDateID(item.expiry_date) : 'Tanpa kedaluwarsa'}</span>
+                        {item.item_type === 'DEVICE' ? (
+                          <span className="font-mono">{item.device_serial_number || 'Tanpa nomor seri'}</span>
+                        ) : (
+                          <>
+                            <span className="block font-mono">{item.batch_number || '-'}</span>
+                            <span>{item.expiry_date ? formatDateID(item.expiry_date) : 'Tanpa kedaluwarsa'}</span>
+                          </>
+                        )}
                       </td>
                       <td className="px-3 py-2">{item.unit_code || '-'}</td>
                       <td className="px-3 py-2 text-right">{formatQty(item.quantity_reference)}</td>

@@ -313,6 +313,15 @@ func (s *Service) ShipTransfer(ctx context.Context, id string, req domain.Transf
 			if err := s.repo.UpdateTransferItemShipped(ctx, tx, line.ID, qty, 0, nil); err != nil {
 				return nil, err
 			}
+			if line.DeviceID != nil {
+				device, err := s.repo.GetMovementDevice(ctx, tx, *line.DeviceID)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.repo.InsertDeviceMovementDetail(ctx, tx, movementID, *line.DeviceID, device.AcquisitionCost); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 
@@ -526,6 +535,15 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 			}
 			if recvReq.QuantityReceived > 0 || recvReq.QuantityDamaged > 0 {
 				if err := s.repo.MoveDeviceOutlet(ctx, tx, *line.DeviceID, transfer.TargetOutletID, status); err != nil {
+					return nil, err
+				}
+			}
+			if recvReq.QuantityReceived > 0 {
+				device, err := s.repo.GetMovementDevice(ctx, tx, *line.DeviceID)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.repo.InsertDeviceMovementDetail(ctx, tx, movementIn, *line.DeviceID, device.AcquisitionCost); err != nil {
 					return nil, err
 				}
 			}

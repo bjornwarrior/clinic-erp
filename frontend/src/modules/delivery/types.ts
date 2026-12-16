@@ -62,6 +62,9 @@ export interface DeliveryReferenceItem {
   item_type: string
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_name?: string | null
+  device_serial_number?: string | null
   item_code: string
   item_name: string
   unit_id: number
@@ -258,6 +261,7 @@ export interface ShipmentItemInput {
   item_type: string
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
   unit_id: number
   batch_id: string | null
   quantity_shipped: number

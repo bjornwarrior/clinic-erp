@@ -633,6 +633,17 @@ func (r *Repository) InsertStockMovementDetail(ctx context.Context, exec DBTX, m
 	return nil
 }
 
+// InsertStockMovementDeviceDetail records one non-stock DEVICE receipt line so
+// the stock-card ledger can trace every registered unit back to its GRN.
+func (r *Repository) InsertStockMovementDeviceDetail(ctx context.Context, exec DBTX, movementID string, deviceID int, unitCost decimal.Decimal) error {
+	if _, err := exec.Exec(ctx, `INSERT INTO inventory.stock_movement_details
+		(stock_movement_id, item_type, device_id, quantity, unit_cost)
+		VALUES ($1::uuid, 'DEVICE', $2, 1, $3)`, movementID, deviceID, unitCost); err != nil {
+		return fmt.Errorf("catat rincian mutasi perangkat: %w", err)
+	}
+	return nil
+}
+
 func (r *Repository) InsertValuationLayer(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int,
 	outletID int, batchID string, quantity, unitCost decimal.Decimal) error {
 	if _, err := exec.Exec(ctx, `INSERT INTO inventory.valuation_layers

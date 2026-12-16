@@ -177,7 +177,7 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		return nil
 	}
 	rows, err := exec.Query(ctx, `SELECT ti.id::text, ti.stock_transfer_id::text, ti.item_type, ti.product_id, ti.ingredient_id,
-		ti.device_id, dv.device_name, dv.serial_number,
+		ti.device_id, dv.device_code, dv.device_name, dv.device_type, dv.serial_number,
 		COALESCE(p.unit_id, i.unit_id, (SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1)),
 		COALESCE(p.sku, i.code, CASE WHEN ti.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
 		COALESCE(p.name, i.name, dv.device_name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
@@ -201,12 +201,13 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		var parent string
 		var it domain.TransferItem
 		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID,
-			&it.DeviceID, &it.DeviceName, &it.DeviceSerialNumber,
+			&it.DeviceID, &it.DeviceCode, &it.DeviceName, &it.DeviceType, &it.DeviceSerialNumber,
 			&it.UnitID, &it.ItemCode, &it.ItemName,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate, &it.QuantityRequested, &it.QuantitySent,
 			&it.QuantityReceived, &it.QuantityDamaged, &it.UnitCost, &it.UnitCode); err != nil {
 			return err
 		}
+		it.SerialNumber = it.DeviceSerialNumber
 		byTransfer[parent] = append(byTransfer[parent], it)
 	}
 	if err := rows.Err(); err != nil {

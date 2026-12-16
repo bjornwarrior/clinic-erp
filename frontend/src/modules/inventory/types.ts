@@ -191,9 +191,15 @@ export interface BatchRow {
 
 export interface MovementDetail {
   id: string
-  item_type: InventoryItemType
+  item_type: InventoryItemType | 'DEVICE'
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_code?: string | null
+  device_name?: string | null
+  device_type?: string | null
+  serial_number?: string | null
+  room_name?: string | null
   item_code: string
   item_name: string
   quantity: number
@@ -296,6 +302,7 @@ export interface BatchFilter {
 export interface MovementFilter {
   search?: string
   outlet_id?: number | ''
+  item_type?: InventoryItemType | 'DEVICE' | ''
   movement_type?: string
   start_date?: string
   end_date?: string
@@ -332,9 +339,11 @@ export interface OpeningBalancePayload {
 }
 
 export interface ManualMovementItemPayload {
-  item_type: InventoryItemType
+  item_type: InventoryItemType | 'DEVICE'
   product_id?: number | null
   ingredient_id?: number | null
+  device_id?: number | null
+  room_id?: number | null
   quantity: number
   unit_cost?: number | null
   batch_id?: string | null
@@ -437,8 +446,11 @@ export interface TransferItem {
   product_id: number | null
   ingredient_id: number | null
   device_id?: number | null
+  device_code?: string | null
   device_name?: string | null
+  device_type?: string | null
   device_serial_number?: string | null
+  serial_number?: string | null
   unit_id: number
   item_code: string
   item_name: string

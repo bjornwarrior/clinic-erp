@@ -83,6 +83,23 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 		if err := validateItemReference(item.ItemType, item.ProductID, item.IngredientID); err != nil {
 			return zero, zero, zero, zero, err
 		}
+		// Resolve the linked PR line before normalizing device metadata so a
+		// conversion is allowed to inherit the specification captured in the PR.
+		var ref *domain.PurchaseRequestItemRow
+		if item.PurchaseRequestItemID != nil && strings.TrimSpace(*item.PurchaseRequestItemID) != "" {
+			refID := strings.TrimSpace(*item.PurchaseRequestItemID)
+			found, ok := prRows[refID]
+			if !ok {
+				return zero, zero, zero, zero, fmt.Errorf("%w: item PR tidak termasuk PR yang dipilih", ErrInvalidInput)
+			}
+			if !sameItemRef(item.ItemType, item.ProductID, item.IngredientID, found.ItemType, found.ProductID, found.IngredientID) {
+				return zero, zero, zero, zero, fmt.Errorf("%w: item PO tidak sesuai dengan item PR", ErrInvalidInput)
+			}
+			ref = found
+		}
+		if item.ItemType == "DEVICE" && ref != nil {
+			inheritDeviceMetadataFromRequest(item, ref)
+		}
 		if err := normalizeDeviceMetadata(item.ItemType, &item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel); err != nil {
 			return zero, zero, zero, zero, err
 		}
@@ -142,18 +159,11 @@ func (s *Service) validateAndPricePurchaseOrder(ctx context.Context, exec reposi
 		item.SubtotalAmount = lineNet
 		item.TaxAmount = lineTax
 
-		if item.PurchaseRequestItemID != nil && strings.TrimSpace(*item.PurchaseRequestItemID) != "" {
-			refID := strings.TrimSpace(*item.PurchaseRequestItemID)
-			ref, ok := prRows[refID]
-			if !ok {
-				return zero, zero, zero, zero, fmt.Errorf("%w: item PR tidak termasuk PR yang dipilih", ErrInvalidInput)
-			}
-			if !sameItemRef(item.ItemType, item.ProductID, item.IngredientID, ref.ItemType, ref.ProductID, ref.IngredientID) {
-				return zero, zero, zero, zero, fmt.Errorf("%w: item PO tidak sesuai dengan item PR", ErrInvalidInput)
-			}
+		if ref != nil {
 			if item.ItemType == "DEVICE" && !deviceNameMatches(item.DeviceName, ref.DeviceName) {
 				return zero, zero, zero, zero, fmt.Errorf("%w: nama perangkat PO tidak sesuai dengan item PR", ErrInvalidInput)
 			}
+			refID := strings.TrimSpace(*item.PurchaseRequestItemID)
 			used := reserved[refID]
 			if used.Add(item.QuantityOrdered).GreaterThan(ref.RemainingQuantity) {
 				return zero, zero, zero, zero, fmt.Errorf("%w: kuantitas melebihi sisa PR %s", ErrInvalidInput, ref.ItemName)

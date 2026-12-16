@@ -303,14 +303,21 @@ func TestDeviceProcurementGrantsRegisteredUnits(t *testing.T) {
 	if createdCount != 2 {
 		t.Fatalf("GRN harus menautkan 2 perangkat, dapat %d", createdCount)
 	}
+	// Buku mutasi mencatat satu baris perangkat per unit yang diterima, tanpa
+	// memotong/menambah batch maupun saldo produk.
 	var stockMovementCount int
 	if err := h.pool.QueryRow(ctx, `SELECT COUNT(*) FROM inventory.stock_movement_details d
 		JOIN inventory.stock_movements m ON m.id = d.stock_movement_id
-		WHERE m.source_document_id = $1::uuid`, receiptID).Scan(&stockMovementCount); err != nil {
+		WHERE m.source_document_id = $1::uuid
+		  AND m.movement_type = 'PURCHASE_RECEIPT'
+		  AND d.item_type = 'DEVICE'
+		  AND d.device_id IS NOT NULL
+		  AND d.product_id IS NULL AND d.ingredient_id IS NULL AND d.batch_id IS NULL
+		  AND d.quantity = 1`, receiptID).Scan(&stockMovementCount); err != nil {
 		t.Fatalf("hitung rincian mutasi stok GRN perangkat: %v", err)
 	}
-	if stockMovementCount != 0 {
-		t.Fatalf("penerimaan perangkat tidak boleh membuat rincian mutasi/batch stok, dapat %d baris", stockMovementCount)
+	if stockMovementCount != 2 {
+		t.Fatalf("penerimaan perangkat harus mencatat 2 baris mutasi perangkat, dapat %d baris", stockMovementCount)
 	}
 
 	billID, err = h.svc.CreateVendorBill(ctx, domain.VendorBillInput{

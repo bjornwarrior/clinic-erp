@@ -23,6 +23,8 @@ import { inventoryApi } from './api'
 import { formatAuditValue, itemTypeLabel, movementTypeLabel } from './format'
 import { DebouncedItemSelect } from './ItemPicker'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
+import { deviceApi } from '../master/device/api'
+import { deviceTypeLabel } from '../master/device/labels'
 import type {
   FEFORequestPayload,
   FEFOResult,
@@ -31,6 +33,7 @@ import type {
   ManualMovementPayload,
   MovementFilter,
   MovementRow,
+  RequestItemType,
   SearchItem,
 } from './types'
 
@@ -49,6 +52,8 @@ const MOVEMENT_TYPES = [
   'OPNAME',
 ]
 
+const DEVICE_MOVEMENT_TYPES = ['ROOM_RELOCATION', 'MAINTENANCE_OUT', 'MAINTENANCE_IN', 'ADJUSTMENT_IN']
+
 const SUGGESTED_DIRECTION: Record<string, 'IN' | 'OUT'> = {
   PURCHASE_RECEIPT: 'IN',
   RETURN_IN: 'IN',
@@ -60,6 +65,10 @@ const SUGGESTED_DIRECTION: Record<string, 'IN' | 'OUT'> = {
   BOM_DEDUCT: 'OUT',
   ADJUSTMENT: 'IN',
   OPNAME: 'OUT',
+  ROOM_RELOCATION: 'OUT',
+  MAINTENANCE_OUT: 'OUT',
+  MAINTENANCE_IN: 'IN',
+  ADJUSTMENT_IN: 'IN',
 }
 
 function directionTone(direction: string): 'success' | 'danger' {
@@ -71,6 +80,7 @@ export function InventoryMovementsPage() {
   const [searchParams] = useSearchParams()
   const quickItem = searchParams.get('item')
   const [outletId, setOutletId] = useState<number | ''>(activeOutletId ?? '')
+  const [itemType, setItemType] = useState<InventoryItemType | 'DEVICE' | ''>('')
   const [movementType, setMovementType] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
@@ -82,6 +92,7 @@ export function InventoryMovementsPage() {
   const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
   const filter: MovementFilter = {
     outlet_id: outletId,
+    item_type: itemType,
     movement_type: movementType,
     start_date: startDate,
     end_date: endDate,
@@ -108,6 +119,16 @@ export function InventoryMovementsPage() {
     })
   }
 
+  const resetFilter = () => {
+    setOutletId(activeOutletId ?? '')
+    setItemType('')
+    setMovementType('')
+    setStartDate('')
+    setEndDate('')
+    setSearch('')
+    setPage(1)
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -131,7 +152,7 @@ export function InventoryMovementsPage() {
         description="Telusuri riwayat mutasi masuk dan keluar persediaan berdasarkan cabang, item, jenis transaksi, serta rentang tanggal."
       >
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <Field label="Cabang">
               <SelectInput
                 aria-label="Filter cabang"
@@ -150,7 +171,24 @@ export function InventoryMovementsPage() {
               </SelectInput>
             </Field>
           </div>
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
+            <Field label="Jenis Item">
+              <SelectInput
+                aria-label="Filter jenis item"
+                value={itemType}
+                onChange={(event) => {
+                  setItemType(event.target.value as InventoryItemType | 'DEVICE' | '')
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua jenis item</option>
+                <option value="PRODUCT">Produk</option>
+                <option value="INGREDIENT">Bahan Baku</option>
+                <option value="DEVICE">Perangkat</option>
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
             <Field label="Jenis Mutasi">
               <SelectInput
                 aria-label="Filter jenis mutasi"
@@ -161,7 +199,7 @@ export function InventoryMovementsPage() {
                 }}
               >
                 <option value="">Semua jenis mutasi</option>
-                {MOVEMENT_TYPES.map((type) => (
+                {[...MOVEMENT_TYPES, ...DEVICE_MOVEMENT_TYPES].map((type) => (
                   <option key={type} value={type}>
                     {movementTypeLabel(type)}
                   </option>
@@ -211,6 +249,11 @@ export function InventoryMovementsPage() {
                 />
               </div>
             </Field>
+          </div>
+          <div className="flex items-end justify-end lg:col-span-12">
+            <Button variant="ghost" onClick={resetFilter}>
+              Reset Filter
+            </Button>
           </div>
         </div>
 
@@ -339,6 +382,7 @@ function MovementTableRow({ row, isOpen, onToggle }: { row: MovementRow; isOpen:
                   <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/50 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                     <th className="px-3 py-2">Item</th>
                     <th className="px-3 py-2">Jenis</th>
+                    <th className="px-3 py-2">Perangkat / Ruangan</th>
                     <th className="px-3 py-2 text-right">Kuantitas</th>
                     <th className="px-3 py-2 text-right">Harga Satuan</th>
                     <th className="px-3 py-2">Batch</th>
@@ -353,6 +397,18 @@ function MovementTableRow({ row, isOpen, onToggle }: { row: MovementRow; isOpen:
                         <span className="ml-2 font-mono text-[10px] text-[var(--text-secondary)]">{detail.item_code}</span>
                       </td>
                       <td className="px-3 py-2 text-[var(--text-secondary)]">{itemTypeLabel(detail.item_type)}</td>
+                      <td className="px-3 py-2 text-[var(--text-secondary)]">
+                        {detail.item_type === 'DEVICE' ? (
+                          <div className="space-y-0.5">
+                            <span className="block font-mono text-[10px] font-semibold text-[var(--text-primary)]">{detail.device_code || detail.item_code}</span>
+                            <span className="block">{deviceTypeLabel(detail.device_type ?? 'OTHER')}</span>
+                            {detail.serial_number && <span className="block">S/N {detail.serial_number}</span>}
+                            {detail.room_name && <span className="block">Ruang {detail.room_name}</span>}
+                          </div>
+                        ) : (
+                          <span>—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
                         {formatNumber(detail.quantity)}
                       </td>
@@ -568,8 +624,10 @@ function FEFOPreviewCard({
 
 interface MovementRowForm {
   key: string
-  itemType: InventoryItemType
+  itemType: RequestItemType
   item: SearchItem | null
+  deviceId: number | ''
+  roomId: number | ''
   unitId: number | ''
   quantity: string
   unitCost: string
@@ -582,6 +640,8 @@ function emptyMovementRow(index: number): MovementRowForm {
     key: `row-${Date.now()}-${index}`,
     itemType: 'PRODUCT',
     item: null,
+    deviceId: '',
+    roomId: '',
     unitId: '',
     quantity: '',
     unitCost: '',
@@ -609,18 +669,55 @@ function MovementDialog({
   const [rows, setRows] = useState<MovementRowForm[]>([emptyMovementRow(0)])
   const [error, setError] = useState<string | null>(null)
 
+  const hasDevice = rows.some((row) => row.itemType === 'DEVICE')
+  const movementTypeOptions = hasDevice ? DEVICE_MOVEMENT_TYPES : MOVEMENT_TYPES
+
+  const deviceStatusFilter = movementType === 'MAINTENANCE_IN' ? 'MAINTENANCE' : 'AVAILABLE'
+  const deviceQuery = useQuery({
+    queryKey: ['inventory-movement-devices', outletId, deviceStatusFilter],
+    queryFn: () =>
+      deviceApi.list({
+        outlet_id: outletId === '' ? '' : Number(outletId),
+        operational_status: deviceStatusFilter,
+        limit: 100,
+      }),
+    enabled: outletId !== '',
+    staleTime: 15_000,
+  })
+  const availableDevices = deviceQuery.data?.data ?? []
+
+  const roomQuery = useQuery({
+    queryKey: ['inventory-movement-rooms', outletId],
+    queryFn: () => deviceApi.options(outletId === '' ? '' : Number(outletId)),
+    enabled: outletId !== '' && movementType === 'ROOM_RELOCATION',
+    staleTime: 60_000,
+  })
+  const roomOptions = roomQuery.data?.rooms ?? []
+
   const mutation = useMutation({
     mutationFn: () => {
-      const items: ManualMovementItemPayload[] = rows.map((row) => ({
-        item_type: row.item?.item_type ?? row.itemType,
-        product_id: row.item?.product_id ?? null,
-        ingredient_id: row.item?.ingredient_id ?? null,
-        quantity: Number(row.quantity),
-        unit_cost: row.unitCost.trim() ? Number(row.unitCost) : null,
-        input_unit_id: row.unitId === '' ? null : Number(row.unitId),
-        batch_number: direction === 'IN' && row.batchNumber.trim() ? row.batchNumber.trim() : null,
-        expiry_date: direction === 'IN' && row.expiryDate ? row.expiryDate : null,
-      }))
+      const items: ManualMovementItemPayload[] = rows.map((row) => {
+        if (row.itemType === 'DEVICE') {
+          return {
+            item_type: 'DEVICE',
+            product_id: null,
+            ingredient_id: null,
+            device_id: row.deviceId === '' ? null : Number(row.deviceId),
+            room_id: row.roomId === '' ? null : Number(row.roomId),
+            quantity: 1,
+          }
+        }
+        return {
+          item_type: row.item?.item_type ?? row.itemType,
+          product_id: row.item?.product_id ?? null,
+          ingredient_id: row.item?.ingredient_id ?? null,
+          quantity: Number(row.quantity),
+          unit_cost: row.unitCost.trim() ? Number(row.unitCost) : null,
+          input_unit_id: row.unitId === '' ? null : Number(row.unitId),
+          batch_number: direction === 'IN' && row.batchNumber.trim() ? row.batchNumber.trim() : null,
+          expiry_date: direction === 'IN' && row.expiryDate ? row.expiryDate : null,
+        }
+      })
       const payload: ManualMovementPayload = {
         outlet_id: outletId === '' ? null : Number(outletId),
         movement_type: movementType,
@@ -648,7 +745,21 @@ function MovementDialog({
   const validate = (): string | null => {
     if (outletId === '') return 'Cabang wajib dipilih.'
     if (rows.length === 0) return 'Minimal satu item mutasi.'
+    const deviceRows = rows.filter((row) => row.itemType === 'DEVICE')
+    if (deviceRows.length > 0 && deviceRows.length !== rows.length) {
+      return 'Mutasi perangkat tidak dapat dicampur dengan produk atau bahan baku dalam satu dokumen.'
+    }
+    if (deviceRows.length > 0 && !DEVICE_MOVEMENT_TYPES.includes(movementType)) {
+      return 'Pilih jenis aksi perangkat yang sesuai.'
+    }
     for (let i = 0; i < rows.length; i += 1) {
+      if (rows[i].itemType === 'DEVICE') {
+        if (rows[i].deviceId === '') return `Perangkat pada baris ${i + 1} belum dipilih.`
+        if (movementType === 'ROOM_RELOCATION' && rows[i].roomId === '') {
+          return `Ruangan tujuan pada baris ${i + 1} wajib dipilih.`
+        }
+        continue
+      }
       if (!rows[i].item) return `Item pada baris ${i + 1} belum dipilih.`
       if (Number(rows[i].quantity) <= 0) return `Kuantitas pada baris ${i + 1} harus lebih besar dari 0.`
     }
@@ -705,7 +816,7 @@ function MovementDialog({
                   setDirection(SUGGESTED_DIRECTION[next] ?? 'IN')
                 }}
               >
-                {MOVEMENT_TYPES.map((type) => (
+                {movementTypeOptions.map((type) => (
                   <option key={type} value={type}>
                     {movementTypeLabel(type)}
                   </option>
@@ -743,60 +854,123 @@ function MovementDialog({
                     <Field label={`Jenis #${index + 1}`}>
                       <SelectInput
                         value={row.itemType}
-                        onChange={(event) =>
-                          updateRow(row.key, {
-                            itemType: event.target.value as InventoryItemType,
-                            item: null,
-                            unitId: '',
-                          })
-                        }
+                        onChange={(event) => {
+                          const nextType = event.target.value as RequestItemType
+                          const nextRows = rows.map((candidate) =>
+                            candidate.key === row.key
+                              ? { ...candidate, itemType: nextType, item: null, deviceId: '' as const, roomId: '' as const, unitId: '' as const, quantity: nextType === 'DEVICE' ? '1' : '' }
+                              : candidate,
+                          )
+                          setRows(nextRows)
+                          const anyDevice = nextRows.some((candidate) => candidate.itemType === 'DEVICE')
+                          const allDevice = nextRows.every((candidate) => candidate.itemType === 'DEVICE')
+                          if (nextType === 'DEVICE') {
+                            if (!DEVICE_MOVEMENT_TYPES.includes(movementType)) {
+                              setMovementType('ROOM_RELOCATION')
+                              setDirection('OUT')
+                            }
+                          } else if (!anyDevice) {
+                            setMovementType('ADJUSTMENT')
+                            setDirection('IN')
+                          } else if (!allDevice && DEVICE_MOVEMENT_TYPES.includes(movementType)) {
+                            setMovementType('ADJUSTMENT')
+                            setDirection('IN')
+                          }
+                        }}
                       >
                         <option value="PRODUCT">Produk</option>
                         <option value="INGREDIENT">Bahan Baku</option>
+                        <option value="DEVICE">Perangkat</option>
                       </SelectInput>
                     </Field>
                   </div>
                   <div className="lg:col-span-5">
-                    <Field label="Item" required>
-                      <DebouncedItemSelect
-                        outletId={outletId}
-                        itemType={row.itemType}
-                        value={row.item}
-                        onChange={(next) =>
-                          updateRow(row.key, {
-                            item: next,
-                            unitId: next ? defaultUnitForItem(next) : '',
-                          })
-                        }
-                        ariaLabel={`Cari item baris ${index + 1}`}
-                      />
-                    </Field>
+                    {row.itemType === 'DEVICE' ? (
+                      <Field label="Perangkat" required>
+                        <SelectInput
+                          aria-label={`Pilih perangkat baris ${index + 1}`}
+                          value={row.deviceId}
+                          onChange={(event) => updateRow(row.key, { deviceId: event.target.value === '' ? '' : Number(event.target.value) })}
+                          disabled={outletId === ''}
+                        >
+                          <option value="">{outletId === '' ? 'Pilih cabang dahulu' : 'Pilih unit perangkat...'}</option>
+                          {availableDevices
+                            .filter((device) => rows.every((other) => other.key === row.key || other.deviceId !== device.id))
+                            .map((device) => (
+                              <option key={device.id} value={device.id}>
+                                {[device.device_code, device.device_name, device.serial_number, deviceTypeLabel(device.device_type)]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </option>
+                            ))}
+                        </SelectInput>
+                      </Field>
+                    ) : (
+                      <Field label="Item" required>
+                        <DebouncedItemSelect
+                          outletId={outletId}
+                          itemType={row.itemType}
+                          value={row.item}
+                          onChange={(next) =>
+                            updateRow(row.key, {
+                              item: next,
+                              unitId: next ? defaultUnitForItem(next) : '',
+                            })
+                          }
+                          ariaLabel={`Cari item baris ${index + 1}`}
+                        />
+                      </Field>
+                    )}
                   </div>
+                  {row.itemType === 'DEVICE' && movementType === 'ROOM_RELOCATION' && (
+                    <div className="lg:col-span-3">
+                      <Field label="Ruangan Tujuan" required>
+                        <SelectInput
+                          aria-label={`Ruangan tujuan baris ${index + 1}`}
+                          value={row.roomId}
+                          onChange={(event) => updateRow(row.key, { roomId: event.target.value === '' ? '' : Number(event.target.value) })}
+                          disabled={outletId === ''}
+                        >
+                          <option value="">Pilih ruangan...</option>
+                          {roomOptions.map((room) => (
+                            <option key={room.id} value={room.id}>
+                              {room.name}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </Field>
+                    </div>
+                  )}
                   <div className="lg:col-span-2">
                     <Field label="Kuantitas" required>
                       <TextInput
                         type="number"
-                        min="0"
-                        step="0.0001"
-                        value={row.quantity}
+                        min={row.itemType === 'DEVICE' ? 1 : 0}
+                        step={row.itemType === 'DEVICE' ? 1 : 0.0001}
+                        value={row.itemType === 'DEVICE' ? '1' : row.quantity}
+                        disabled={row.itemType === 'DEVICE'}
                         onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
                       />
                     </Field>
                   </div>
                   <div className="lg:col-span-2">
                     <Field label="Satuan Input">
-                      <SelectInput
-                        value={row.unitId}
-                        onChange={(event) => updateRow(row.key, { unitId: event.target.value === '' ? '' : Number(event.target.value) })}
-                        disabled={!row.item}
-                      >
-                        <option value="">Satuan...</option>
-                        {(row.item?.conversions ?? []).map((conversion) => (
-                          <option key={conversion.unit_id} value={conversion.unit_id}>
-                            {conversion.unit_code}
-                          </option>
-                        ))}
-                      </SelectInput>
+                      {row.itemType === 'DEVICE' ? (
+                        <TextInput value="PCS" disabled />
+                      ) : (
+                        <SelectInput
+                          value={row.unitId}
+                          onChange={(event) => updateRow(row.key, { unitId: event.target.value === '' ? '' : Number(event.target.value) })}
+                          disabled={!row.item}
+                        >
+                          <option value="">Satuan...</option>
+                          {(row.item?.conversions ?? []).map((conversion) => (
+                            <option key={conversion.unit_id} value={conversion.unit_id}>
+                              {conversion.unit_code}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      )}
                     </Field>
                   </div>
                   <div className="flex justify-end lg:col-span-1">
@@ -810,42 +984,57 @@ function MovementDialog({
                     </Button>
                   </div>
 
-                  <div className="lg:col-span-2">
-                    <Field label="Harga Satuan">
-                      <TextInput
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={row.unitCost}
-                        onChange={(event) => updateRow(row.key, { unitCost: event.target.value })}
-                      />
-                    </Field>
-                  </div>
-                  {direction === 'IN' ? (
+                  {row.itemType !== 'DEVICE' && (
                     <>
-                      <div className="lg:col-span-3">
-                        <Field label="Nomor Batch">
+                      <div className="lg:col-span-2">
+                        <Field label="Harga Satuan">
                           <TextInput
-                            value={row.batchNumber}
-                            onChange={(event) => updateRow(row.key, { batchNumber: event.target.value })}
-                            placeholder="Otomatis bila kosong"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={row.unitCost}
+                            onChange={(event) => updateRow(row.key, { unitCost: event.target.value })}
                           />
                         </Field>
                       </div>
-                      <div className="lg:col-span-3">
-                        <Field label="Kedaluwarsa">
-                          <TextInput
-                            type="date"
-                            value={row.expiryDate}
-                            onChange={(event) => updateRow(row.key, { expiryDate: event.target.value })}
-                          />
-                        </Field>
-                      </div>
+                      {direction === 'IN' ? (
+                        <>
+                          <div className="lg:col-span-3">
+                            <Field label="Nomor Batch">
+                              <TextInput
+                                value={row.batchNumber}
+                                onChange={(event) => updateRow(row.key, { batchNumber: event.target.value })}
+                                placeholder="Otomatis bila kosong"
+                              />
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-3">
+                            <Field label="Kedaluwarsa">
+                              <TextInput
+                                type="date"
+                                value={row.expiryDate}
+                                onChange={(event) => updateRow(row.key, { expiryDate: event.target.value })}
+                              />
+                            </Field>
+                          </div>
+                        </>
+                      ) : null}
                     </>
-                  ) : null}
-                  <div className={direction === 'IN' ? 'lg:col-span-4' : 'lg:col-span-10'}>
+                  )}
+                  <div className={row.itemType === 'DEVICE' ? 'lg:col-span-12' : direction === 'IN' ? 'lg:col-span-4' : 'lg:col-span-10'}>
                     <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                      {row.item ? (
+                      {row.itemType === 'DEVICE' ? (
+                        <p>
+                          {movementType === 'ROOM_RELOCATION'
+                            ? 'Perangkat dipindahkan ke ruangan tujuan tanpa mengubah saldo stok.'
+                            : movementType === 'MAINTENANCE_OUT'
+                              ? 'Status perangkat diubah menjadi Dalam Perawatan.'
+                              : movementType === 'MAINTENANCE_IN'
+                                ? 'Perawatan selesai dan perangkat kembali Tersedia.'
+                                : 'Perangkat dicatat sebagai penyesuaian masuk dan kembali Tersedia.'}{' '}
+                          Kuantitas tetap 1 unit dan tidak memotong batch atau saldo.
+                        </p>
+                      ) : row.item ? (
                         <p>
                           Konversi: <span className="font-semibold text-[var(--text-primary)]">{formatNumber(Number(row.quantity) || 0)} {unitCode}</span>{' '}
                           → <span className="font-semibold text-[var(--text-primary)]">{formatNumber(baseQty)} {row.item.unit_code}</span>{' '}
@@ -860,10 +1049,28 @@ function MovementDialog({
               </div>
             )
           })}
-          <Button variant="secondary" onClick={() => setRows((prev) => [...prev, emptyMovementRow(prev.length)])}>
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Baris
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => setRows((prev) => [...prev, emptyMovementRow(prev.length)])}>
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Barang
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setRows((prev) => [
+                  ...prev,
+                  { ...emptyMovementRow(prev.length), itemType: 'DEVICE', quantity: '1' },
+                ])
+                if (!DEVICE_MOVEMENT_TYPES.includes(movementType)) {
+                  setMovementType('ROOM_RELOCATION')
+                  setDirection('OUT')
+                }
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Perangkat
+            </Button>
+          </div>
         </div>
 
         <div className="mt-4 grid gap-4 lg:grid-cols-2">

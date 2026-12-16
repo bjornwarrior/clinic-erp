@@ -111,7 +111,7 @@ export interface PurchaseRequestFilter {
   limit?: number
 }
 
-export interface PurchaseRequestItemPayload {
+export interface PurchaseRequestItemPayload extends DeviceLineMeta {
   item_type: ItemType
   product_id: number | null
   ingredient_id: number | null
@@ -259,7 +259,7 @@ export interface PurchaseOrderFilter {
   limit?: number
 }
 
-export interface PurchaseOrderItemPayload {
+export interface PurchaseOrderItemPayload extends DeviceLineMeta {
   purchase_request_item_id: string | null
   item_type: ItemType
   product_id: number | null

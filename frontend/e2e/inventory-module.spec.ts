@@ -1722,3 +1722,217 @@ test('device item request copies an existing specification and saves a DEVICE li
     DELETE FROM inventory.item_requests WHERE id = '${irId}'::uuid;
   `)
 })
+
+/**
+ * Gelombang 2 lanjutan — perangkat pada transfer manual dan buku mutasi.
+ * Device dibuat langsung di cabang aktif (bukan batch), sehingga transfer dan
+ * mutasi manual wajib menautkan unit fisik, bukan saldo produk.
+ */
+const DEVICE_TRANSFER_NOTE = `E2E-DEV-TRF-${STAMP}`
+const DEVICE_TRANSFER_CODE = `E2E-DEV-Code-${STAMP}`
+const DEVICE_TRANSFER_SERIAL = `E2E-DEV-SN-TRF-${STAMP}`
+const DEVICE_MOVEMENT_REF = `E2E-DEV-MV-${STAMP}`
+const DEVICE_MOVEMENT_CODE = `E2E-DEV-Mv-${STAMP}`
+const DEVICE_MOVEMENT_SERIAL = `E2E-DEV-SN-MV-${STAMP}`
+const DEVICE_ROOM_CODE = `E2E-RM-${STAMP}`
+const DEVICE_ROOM_NAME = `Ruang E2E Perangkat ${STAMP}`
+
+function cleanupDeviceTransferE2E() {
+  psql(`
+    CREATE TEMP TABLE _dtrf AS SELECT id, transfer_number, shipment_id FROM inventory.stock_transfers
+      WHERE notes = '${DEVICE_TRANSFER_NOTE}';
+    UPDATE inventory.stock_transfers SET shipment_id = NULL WHERE id IN (SELECT id FROM _dtrf);
+    CREATE TEMP TABLE _dship AS SELECT shipment_id AS id FROM _dtrf WHERE shipment_id IS NOT NULL;
+    DELETE FROM delivery.cost_allocations WHERE shipment_id IN (SELECT id FROM _dship);
+    DELETE FROM delivery.proof_of_deliveries WHERE shipment_id IN (SELECT id FROM _dship);
+    DELETE FROM delivery.freight_costs WHERE shipment_id IN (SELECT id FROM _dship);
+    DELETE FROM delivery.shipment_items WHERE shipment_id IN (SELECT id FROM _dship);
+    DELETE FROM delivery.delivery_audit_logs WHERE entity_id IN (SELECT id FROM _dship);
+    DELETE FROM delivery.shipments WHERE id IN (SELECT id FROM _dship);
+    DELETE FROM inventory.stock_movement_details WHERE stock_movement_id IN
+      (SELECT id FROM inventory.stock_movements WHERE reference_number IN (SELECT transfer_number FROM _dtrf));
+    DELETE FROM inventory.stock_movements WHERE reference_number IN (SELECT transfer_number FROM _dtrf);
+    DELETE FROM inventory.inventory_audit_logs WHERE entity_id IN (SELECT id FROM _dtrf);
+    DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id IN (SELECT id FROM _dtrf);
+    DELETE FROM inventory.stock_transfers WHERE id IN (SELECT id FROM _dtrf);
+    DELETE FROM master.devices WHERE device_code = '${DEVICE_TRANSFER_CODE}';
+  `)
+}
+
+function cleanupDeviceMovementE2E() {
+  psql(`
+    CREATE TEMP TABLE _dmv AS SELECT id FROM inventory.stock_movements
+      WHERE reference_number = '${DEVICE_MOVEMENT_REF}';
+    DELETE FROM inventory.inventory_audit_logs WHERE entity_id IN (SELECT id FROM _dmv);
+    DELETE FROM inventory.stock_movements WHERE id IN (SELECT id FROM _dmv);
+    UPDATE master.devices SET room_id = NULL WHERE device_code = '${DEVICE_MOVEMENT_CODE}';
+    DELETE FROM master.devices WHERE device_code = '${DEVICE_MOVEMENT_CODE}';
+    DELETE FROM master.rooms WHERE code = '${DEVICE_ROOM_CODE}';
+  `)
+}
+
+test('manual DEVICE transfer locks the unit, ships, and receives it as available', async ({ page }) => {
+  cleanupDeviceTransferE2E()
+  const deviceId = Number.parseInt(
+    psql(`INSERT INTO master.devices
+      (outlet_id, device_code, device_name, device_type, serial_number, operational_status, is_active, acquisition_cost)
+      VALUES (${OUTLET_ID}, '${DEVICE_TRANSFER_CODE}', 'Perangkat E2E Transfer ${STAMP}', 'MEDICAL',
+              '${DEVICE_TRANSFER_SERIAL}', 'AVAILABLE', true, 8500000)
+      RETURNING id;`),
+    10,
+  )
+  const transferId = `(SELECT id FROM inventory.stock_transfers WHERE notes = '${DEVICE_TRANSFER_NOTE}')`
+
+  await page.goto('/inventory/transfers')
+  await page.getByRole('button', { name: 'Buat Pengajuan Transfer' }).first().click()
+  const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Buat Pengajuan Transfer' })
+  await expect(createDialog).toBeVisible()
+  await createDialog.locator('select').nth(1).selectOption(String(TARGET_OUTLET_ID))
+  await createDialog.getByPlaceholder('Contoh: kebutuhan stok mingguan').fill(DEVICE_TRANSFER_NOTE)
+
+  await createDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+  // Hapus baris produk kosong agar hanya unit perangkat yang dikirim.
+  await createDialog.getByRole('button', { name: 'Hapus baris' }).first().click()
+  const deviceSelect = createDialog.getByLabel('Pilih perangkat baris 1')
+  await expect(deviceSelect.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
+  await deviceSelect.selectOption(String(deviceId))
+  await expect(deviceSelect).toHaveValue(String(deviceId))
+  const deviceSummary = createDialog.locator('p').filter({ hasText: DEVICE_TRANSFER_CODE }).first()
+  await expect(deviceSummary).toBeVisible()
+  await expect(deviceSummary).toContainText(`S/N ${DEVICE_TRANSFER_SERIAL}`)
+  await expect(deviceSummary).toContainText('1 unit')
+  await createDialog.getByRole('button', { name: 'Simpan Pengajuan' }).click()
+  await expect(createDialog).toHaveCount(0)
+
+  const transferNumber = psql(
+    `SELECT transfer_number FROM inventory.stock_transfers WHERE notes = '${DEVICE_TRANSFER_NOTE}' LIMIT 1;`,
+  )
+  expect(transferNumber.length).toBeGreaterThan(0)
+  expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = ${transferId};`)).toBe('REQUESTED')
+  expect(
+    psql(`SELECT device_id::text || '|' || quantity_requested::text FROM inventory.stock_transfer_items
+           WHERE stock_transfer_id = ${transferId} LIMIT 1;`),
+  ).toBe(`${deviceId}|1.0000`)
+  expect(psql(`SELECT operational_status FROM master.devices WHERE id = ${deviceId};`)).toBe('IN_TRANSIT')
+
+  await page.getByLabel('Cari transfer').fill(transferNumber)
+  const listRow = page.getByRole('row').filter({ hasText: transferNumber }).first()
+  await expect(listRow).toBeVisible()
+  await listRow.getByRole('button', { name: 'Detail' }).click()
+  const detail = page.locator('div.fixed.inset-0').filter({ hasText: transferNumber })
+  await expect(detail).toBeVisible()
+
+  await detail.getByRole('button', { name: 'Setujui Transfer' }).click()
+  await expect(detail.getByText('Disetujui', { exact: true })).toBeVisible()
+
+  await detail.getByRole('button', { name: 'Proses Pengiriman (Surat Jalan)' }).click()
+  const shipDialog = page
+    .getByRole('dialog')
+    .filter({ has: page.getByRole('heading', { name: 'Proses Pengiriman (Surat Jalan)' }) })
+    .last()
+  await expect(shipDialog).toBeVisible()
+  const deviceShipRow = shipDialog.locator('table tbody tr').filter({ hasText: DEVICE_TRANSFER_SERIAL }).first()
+  await expect(deviceShipRow).toBeVisible({ timeout: 15_000 })
+  await expect(deviceShipRow.getByText('Perangkat', { exact: true })).toBeVisible()
+  await shipDialog.locator('select').nth(0).selectOption('IN_TRANSIT')
+  const courierSelect = shipDialog.locator('select').nth(1)
+  const internalCourierValue = await courierSelect
+    .locator('option')
+    .filter({ hasText: 'Armada Internal' })
+    .first()
+    .getAttribute('value')
+  await courierSelect.selectOption(internalCourierValue as string)
+  await shipDialog.getByRole('button', { name: 'Simpan & Berangkatkan' }).click()
+  const shipSuccess = page.getByRole('dialog').filter({ hasText: 'Surat Jalan Berhasil Dibuat' }).last()
+  await expect(shipSuccess).toBeVisible({ timeout: 15_000 })
+  await shipSuccess.getByRole('button', { name: 'Tutup', exact: true }).click()
+
+  expect(
+    psql(`SELECT COUNT(*)::text FROM inventory.stock_movements m
+            JOIN inventory.stock_movement_details d ON d.stock_movement_id = m.id
+           WHERE m.reference_number = '${transferNumber}' AND m.movement_type = 'TRANSFER_OUT'
+             AND d.item_type = 'DEVICE' AND d.device_id = ${deviceId};`),
+  ).toBe('1')
+
+  await detail.getByRole('button', { name: 'Verifikasi Penerimaan' }).click()
+  const condition = detail.getByLabel(`Kondisi perangkat Perangkat E2E Transfer ${STAMP}`)
+  await expect(condition.locator('option')).toHaveCount(2)
+  await expect(condition.locator('option').nth(1)).toHaveText(/Rusak/)
+  await condition.selectOption('GOOD')
+  await detail.getByRole('button', { name: 'Simpan Penerimaan' }).click()
+  await expect(detail.getByText('Selesai', { exact: true })).toBeVisible()
+
+  expect(psql(`SELECT status FROM inventory.stock_transfers WHERE id = ${transferId};`)).toBe('COMPLETED')
+  expect(
+    psql(`SELECT outlet_id::text || '|' || operational_status FROM master.devices WHERE id = ${deviceId};`),
+  ).toBe(`${TARGET_OUTLET_ID}|AVAILABLE`)
+  expect(
+    psql(`SELECT COUNT(*)::text FROM inventory.stock_movements m
+            JOIN inventory.stock_movement_details d ON d.stock_movement_id = m.id
+           WHERE m.reference_number = '${transferNumber}' AND m.movement_type = 'TRANSFER_IN'
+             AND d.item_type = 'DEVICE' AND d.device_id = ${deviceId};`),
+  ).toBe('1')
+
+  await detail.getByRole('button', { name: 'Tutup', exact: true }).click()
+  cleanupDeviceTransferE2E()
+})
+
+test('manual DEVICE movement records a room relocation and is filterable by item type', async ({ page }) => {
+  cleanupDeviceMovementE2E()
+  const roomId = Number.parseInt(
+    psql(`INSERT INTO master.rooms (outlet_id, code, name, room_type)
+      VALUES (${OUTLET_ID}, '${DEVICE_ROOM_CODE}', '${DEVICE_ROOM_NAME}', 'TREATMENT') RETURNING id;`),
+    10,
+  )
+  const deviceId = Number.parseInt(
+    psql(`INSERT INTO master.devices
+      (outlet_id, device_code, device_name, device_type, serial_number, operational_status, is_active, acquisition_cost)
+      VALUES (${OUTLET_ID}, '${DEVICE_MOVEMENT_CODE}', 'Perangkat E2E Mutasi ${STAMP}', 'MEDICAL',
+              '${DEVICE_MOVEMENT_SERIAL}', 'AVAILABLE', true, 6200000)
+      RETURNING id;`),
+  )
+
+  await page.goto('/inventory/movements')
+  await page.getByRole('button', { name: 'Catat Mutasi' }).click()
+  const dialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Catat Mutasi Stok' })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+  await dialog.getByRole('button', { name: 'Hapus baris' }).first().click()
+
+  const deviceSelect = dialog.getByLabel('Pilih perangkat baris 1')
+  await expect(deviceSelect.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
+  await deviceSelect.selectOption(String(deviceId))
+  const roomSelect = dialog.getByLabel('Ruangan tujuan baris 1')
+  await expect(roomSelect.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
+  await roomSelect.selectOption(String(roomId))
+  await dialog.getByPlaceholder('Contoh: PO-2026-001').fill(DEVICE_MOVEMENT_REF)
+  await dialog.locator('textarea').nth(0).fill(`Catatan ${DEVICE_MOVEMENT_REF}`)
+  await dialog.locator('textarea').nth(1).fill('Pemindahan ruangan perangkat untuk pengujian.')
+  await expect(dialog.getByText(/Kuantitas tetap 1 unit/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Simpan Mutasi' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  expect(
+    psql(`SELECT room_id::text FROM master.devices WHERE device_code = '${DEVICE_MOVEMENT_CODE}';`),
+  ).toBe(String(roomId))
+  expect(
+    psql(`SELECT m.movement_type || '|' || d.item_type || '|' || d.device_id::text
+            FROM inventory.stock_movements m
+            JOIN inventory.stock_movement_details d ON d.stock_movement_id = m.id
+           WHERE m.reference_number = '${DEVICE_MOVEMENT_REF}' LIMIT 1;`),
+  ).toBe(`ROOM_RELOCATION|DEVICE|${deviceId}`)
+
+  // Filter jenis item DEVICE + pencarian kode perangkat menampilkan mutasi.
+  await page.getByLabel('Filter jenis item').selectOption('DEVICE')
+  await page.getByLabel('Cari mutasi').fill(DEVICE_MOVEMENT_CODE)
+  const movementRow = page.locator('table tbody tr').filter({ hasText: DEVICE_MOVEMENT_REF }).first()
+  await expect(movementRow).toBeVisible({ timeout: 15_000 })
+  await expect(movementRow).toContainText('Pindah Ruangan')
+  await movementRow.getByRole('button', { name: 'Buka rincian mutasi' }).click()
+  await expect(page.getByText(DEVICE_MOVEMENT_CODE, { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Alat Medis', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(`S/N ${DEVICE_MOVEMENT_SERIAL}`, { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(`Ruang ${DEVICE_ROOM_NAME}`, { exact: true }).first()).toBeVisible()
+
+  cleanupDeviceMovementE2E()
+})

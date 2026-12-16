@@ -687,6 +687,9 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 				if err != nil {
 					return err
 				}
+				if err := s.repo.InsertStockMovementDeviceDetail(ctx, tx, movementID, deviceID, acquisitionCost); err != nil {
+					return err
+				}
 				createdIDs = append(createdIDs, deviceID)
 			}
 			if err := s.repo.SetGoodsReceiptItemDevices(ctx, tx, line.item.ID, createdIDs); err != nil {

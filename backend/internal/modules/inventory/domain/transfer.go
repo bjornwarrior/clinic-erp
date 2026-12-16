@@ -8,8 +8,11 @@ type TransferItem struct {
 	ProductID            *int     `json:"product_id"`
 	IngredientID         *int     `json:"ingredient_id"`
 	DeviceID             *int     `json:"device_id,omitempty"`
+	DeviceCode           *string  `json:"device_code,omitempty"`
 	DeviceName           *string  `json:"device_name,omitempty"`
+	DeviceType           *string  `json:"device_type,omitempty"`
 	DeviceSerialNumber   *string  `json:"device_serial_number,omitempty"`
+	SerialNumber         *string  `json:"serial_number,omitempty"`
 	UnitID               int      `json:"unit_id"`
 	ItemCode             string   `json:"item_code"`
 	ItemName             string   `json:"item_name"`

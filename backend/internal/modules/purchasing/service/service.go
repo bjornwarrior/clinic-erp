@@ -121,6 +121,35 @@ func normalizeDeviceMetadata(itemType string, deviceType, deviceName, deviceBran
 	return nil
 }
 
+// inheritDeviceMetadataFromRequest fills empty PO device fields with the
+// specification recorded on the source purchase request line, so PR-to-PO
+// conversion never loses the device description.
+func inheritDeviceMetadataFromRequest(item *domain.PurchaseOrderItemInput, ref *domain.PurchaseRequestItemRow) {
+	if ref == nil {
+		return
+	}
+	if trimOptional(item.DeviceType) == nil {
+		item.DeviceType = cloneString(ref.DeviceType)
+	}
+	if trimOptional(item.DeviceName) == nil {
+		item.DeviceName = cloneString(ref.DeviceName)
+	}
+	if trimOptional(item.DeviceBrand) == nil {
+		item.DeviceBrand = cloneString(ref.DeviceBrand)
+	}
+	if trimOptional(item.DeviceModel) == nil {
+		item.DeviceModel = cloneString(ref.DeviceModel)
+	}
+}
+
+func cloneString(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
 func deviceNameMatches(a, b *string) bool {
 	if a == nil || b == nil {
 		return true

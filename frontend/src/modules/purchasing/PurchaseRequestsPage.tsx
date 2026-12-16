@@ -20,7 +20,8 @@ import { formatDateTime } from '../catalog/format'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
-import { deviceTypeLabel } from '../master/device/labels'
+import { deviceApi } from '../master/device/api'
+import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem, TriageLineRow } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
@@ -111,18 +112,32 @@ function confirmCopy(action: RequestAction, row: PurchaseRequestRow): ConfirmCop
   }
 }
 
+interface DraftDeviceSpec {
+  reference_device_id: number | null
+  device_type: string
+  device_name: string
+  device_brand: string
+  device_model: string
+}
+
 interface DraftLine {
   key: number
+  kind: 'item' | 'device'
   item: SearchItem | null
   unitId: string
   unitName: string
   quantity: string
   notes: string
+  device: DraftDeviceSpec
 }
 
 let lineSeq = 1
-function emptyLine(): DraftLine {
-  return { key: lineSeq++, item: null, unitId: '', unitName: '', quantity: '', notes: '' }
+function emptyDeviceSpec(): DraftDeviceSpec {
+  return { reference_device_id: null, device_type: 'MEDICAL', device_name: '', device_brand: '', device_model: '' }
+}
+
+function emptyLine(kind: 'item' | 'device' = 'item'): DraftLine {
+  return { key: lineSeq++, kind, item: null, unitId: '', unitName: '', quantity: '', notes: '', device: emptyDeviceSpec() }
 }
 
 const emptyHeader = {
@@ -732,23 +747,34 @@ function RequestFormModal({
     editing?.items?.length
       ? editing.items.map((item) => ({
           key: lineSeq++,
-          item: {
-            item_type: item.item_type as SearchItem['item_type'],
-            product_id: item.product_id,
-            ingredient_id: item.ingredient_id,
-            item_code: item.item_code,
-            item_name: item.item_name,
-            unit_id: item.unit_id,
-            unit_code: item.unit_code,
-            unit_name: item.unit_name,
-            quantity: 0,
-            available_quantity: 0,
-            conversions: [],
-          },
+          kind: item.item_type === 'DEVICE' ? ('device' as const) : ('item' as const),
+          item:
+            item.item_type === 'DEVICE'
+              ? null
+              : {
+                  item_type: item.item_type as SearchItem['item_type'],
+                  product_id: item.product_id,
+                  ingredient_id: item.ingredient_id,
+                  item_code: item.item_code,
+                  item_name: item.item_name,
+                  unit_id: item.unit_id,
+                  unit_code: item.unit_code,
+                  unit_name: item.unit_name,
+                  quantity: 0,
+                  available_quantity: 0,
+                  conversions: [],
+                },
           unitId: String(item.unit_id),
           unitName: item.unit_name,
           quantity: String(toNumber(item.quantity_requested)),
           notes: item.notes ?? '',
+          device: {
+            reference_device_id: item.reference_device_id ?? null,
+            device_type: item.device_type ?? 'MEDICAL',
+            device_name: item.device_name ?? item.item_name ?? '',
+            device_brand: item.device_brand ?? '',
+            device_model: item.device_model ?? '',
+          },
         }))
       : [emptyLine()],
   )
@@ -761,6 +787,15 @@ function RequestFormModal({
     queryFn: () => inventoryApi.listConvertibleItemRequestLines({ outlet_id: outletId ?? '' }),
     enabled: mode === 'CONVERT' && !editing,
   })
+
+  const deviceRefQuery = useQuery({
+    queryKey: ['purchasing-device-references'],
+    queryFn: () => deviceApi.list({ limit: 100 }),
+    staleTime: 60_000,
+  })
+  const pcsUnit = (options?.units ?? []).find((unit) => unit.code.toUpperCase() === 'PCS') ?? (options?.units ?? [])[0]
+  const pcsUnitId = pcsUnit?.id ?? 0
+  const pcsUnitName = pcsUnit?.name ?? 'PCS'
 
   const convertMutation = useMutation({
     mutationFn: () => {
@@ -842,10 +877,32 @@ function RequestFormModal({
         expected_delivery_date: header.expectedDate || null,
         notes: header.notes.trim() || null,
         items: lines.map((line) => {
-          if (!line.item) throw new Error('Setiap baris wajib memilih item.')
-          if (!line.unitId) throw new Error('Satuan item wajib dipilih.')
           const quantity = Number(line.quantity)
           if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Kuantitas permintaan harus lebih dari 0.')
+          if (line.kind === 'device') {
+            const deviceName = line.device.device_name.trim()
+            if (!deviceName) throw new Error('Nama perangkat wajib diisi pada setiap baris perangkat.')
+            if (!Number.isInteger(quantity) || quantity < 1) throw new Error('Kuantitas perangkat harus bilangan bulat minimal 1.')
+            const unitId = Number(line.unitId) || pcsUnitId
+            if (!unitId) throw new Error('Satuan perangkat belum tersedia pada master satuan.')
+            const devicePayload: PurchaseRequestItemPayload = {
+              item_type: 'DEVICE',
+              product_id: null,
+              ingredient_id: null,
+              device_type: line.device.device_type || 'OTHER',
+              device_name: deviceName,
+              device_brand: line.device.device_brand.trim() || null,
+              device_model: line.device.device_model.trim() || null,
+              reference_device_id: line.device.reference_device_id,
+              unit_id: unitId,
+              quantity_requested: quantity,
+              buyer_company_id: Number(header.companyId),
+              notes: line.notes.trim() || null,
+            }
+            return devicePayload
+          }
+          if (!line.item) throw new Error('Setiap baris wajib memilih item.')
+          if (!line.unitId) throw new Error('Satuan item wajib dipilih.')
           const itemPayload: PurchaseRequestItemPayload = {
             item_type: line.item.item_type,
             product_id: line.item.product_id,
@@ -1055,16 +1112,146 @@ function RequestFormModal({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item Permintaan</h3>
-            <Button variant="secondary" onClick={() => setLines((current) => [...current, emptyLine()])}>
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Item
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => setLines((current) => [...current, emptyLine('item')])}>
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Barang
+              </Button>
+              <Button variant="secondary" onClick={() => setLines((current) => [...current, emptyLine('device')])}>
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Perangkat
+              </Button>
+            </div>
           </div>
-          {lines.map((line, index) => (
-            <div
-              key={line.key}
-              className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12"
-            >
+          {lines.map((line, index) => {
+            if (line.kind === 'device') {
+              const updateDevice = (patch: Partial<DraftDeviceSpec>) =>
+                updateLine(line.key, { device: { ...line.device, ...patch } })
+              return (
+                <div key={line.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <Badge tone="info">Perangkat / Alat Klinik</Badge>
+                    <Button
+                      variant="ghost"
+                      disabled={lines.length === 1}
+                      onClick={() => setLines((current) => current.filter((row) => row.key !== line.key))}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+                    <div className="lg:col-span-4">
+                      <Field label="Spesifikasi Acuan">
+                        <SelectInput
+                          aria-label={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                          value={line.device.reference_device_id ?? ''}
+                          onChange={(event) => {
+                            const selectedId = event.target.value === '' ? null : Number(event.target.value)
+                            if (selectedId === null) {
+                              updateDevice({ reference_device_id: null })
+                              return
+                            }
+                            const reference = (deviceRefQuery.data?.data ?? []).find((device) => device.id === selectedId)
+                            if (!reference) {
+                              updateDevice({ reference_device_id: selectedId })
+                              return
+                            }
+                            updateDevice({
+                              reference_device_id: selectedId,
+                              device_type: reference.device_type || 'MEDICAL',
+                              device_name: reference.device_name || '',
+                              device_brand: reference.brand ?? '',
+                              device_model: reference.model_name ?? '',
+                            })
+                          }}
+                        >
+                          <option value="">Tulis spesifikasi baru</option>
+                          {(deviceRefQuery.data?.data ?? []).map((device) => (
+                            <option key={device.id} value={device.id}>
+                              {[device.device_code, device.device_name, device.serial_number].filter(Boolean).join(' · ')}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-2">
+                      <Field label="Jenis Perangkat">
+                        <SelectInput
+                          aria-label={`Jenis perangkat baris ${index + 1}`}
+                          value={line.device.device_type}
+                          onChange={(event) => updateDevice({ device_type: event.target.value })}
+                        >
+                          {DEVICE_TYPE_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-3">
+                      <Field label="Nama Perangkat" required>
+                        <TextInput
+                          aria-label={`Nama perangkat baris ${index + 1}`}
+                          value={line.device.device_name}
+                          onChange={(event) => updateDevice({ device_name: event.target.value })}
+                          placeholder="Contoh: USG Portable"
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Field label="Jumlah" required>
+                        <TextInput
+                          aria-label={`Jumlah perangkat baris ${index + 1}`}
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={line.quantity}
+                          onChange={(event) => updateLine(line.key, { quantity: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Field label="Merek">
+                        <TextInput
+                          aria-label={`Merek perangkat baris ${index + 1}`}
+                          value={line.device.device_brand}
+                          onChange={(event) => updateDevice({ device_brand: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Field label="Model">
+                        <TextInput
+                          aria-label={`Model perangkat baris ${index + 1}`}
+                          value={line.device.device_model}
+                          onChange={(event) => updateDevice({ device_model: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-12">
+                      <Field label="Catatan Baris">
+                        <TextInput
+                          value={line.notes}
+                          onChange={(event) => updateLine(line.key, { notes: event.target.value })}
+                          placeholder="Opsional, misalnya kebutuhan ruangan atau kelengkapan"
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-12">
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        Satuan perangkat otomatis <span className="font-semibold text-[var(--text-primary)]">{pcsUnitName}</span> · kuantitas dalam unit utuh.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )
+            }
+            return (
+              <div
+                key={line.key}
+                className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12"
+              >
               <div className="md:col-span-5">
                 <Field label={`Item ${index + 1}`} required>
                   <DebouncedItemSelect
@@ -1123,8 +1310,9 @@ function RequestFormModal({
                   Hapus Baris
                 </Button>
               </div>
-            </div>
-          ))}
+              </div>
+            )
+          })}
         </div>
         )}
       </div>
