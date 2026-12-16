@@ -8,6 +8,7 @@ import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../compon
 import { useAuth } from '../../contexts/auth-context'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import type { SearchItem } from '../inventory/types'
+import { deviceApi } from '../master/device/api'
 import {
   Alert,
   Badge,
@@ -60,6 +61,22 @@ const PAGE_SIZE = 20
 
 const STATUS_OPTIONS = ['DRAFT', 'MANIFESTED', 'IN_TRANSIT', 'DELIVERED', 'RETURNED', 'CANCELLED']
 const REFERENCE_OPTIONS = ['PURCHASE_ORDER', 'GOODS_RECEIPT', 'STOCK_TRANSFER']
+
+const ITEM_TYPE_LABELS: Record<string, string> = {
+  PRODUCT: 'Produk',
+  INGREDIENT: 'Bahan Baku',
+  DEVICE: 'Perangkat',
+}
+
+function shipmentItemTypeLabel(itemType: string): string {
+  return labelOf(ITEM_TYPE_LABELS, itemType)
+}
+
+function shipmentItemTypeTone(itemType: string): 'info' | 'success' | 'neutral' {
+  if (itemType === 'PRODUCT') return 'info'
+  if (itemType === 'DEVICE') return 'success'
+  return 'neutral'
+}
 
 export function DeliveryShipmentsPage() {
   return (
@@ -618,6 +635,12 @@ function ShipmentDetailModal({
                     <td className="px-3 py-2">
                       <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                       <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
+                      {item.item_type === 'DEVICE' && item.serial_number && (
+                        <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">SN: {item.serial_number}</span>
+                      )}
+                      <span className="mt-1 block">
+                        <Badge tone={shipmentItemTypeTone(item.item_type)}>{shipmentItemTypeLabel(item.item_type)}</Badge>
+                      </span>
                     </td>
                     <td className="px-3 py-2 font-mono text-[10px] text-[var(--text-secondary)]">{item.batch_number || '-'}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_shipped)} {item.unit_code}</td>
@@ -1170,7 +1193,9 @@ function CreateShipmentModal({
   const [selectedReferenceOption, setSelectedReferenceOption] =
     useState<DocumentSelectOption<DeliveryReferenceOption> | null>(null)
   const [manualMode, setManualMode] = useState(false)
+  const [manualKind, setManualKind] = useState<'ITEM' | 'DEVICE'>('ITEM')
   const [manualItem, setManualItem] = useState<SearchItem | null>(null)
+  const [manualDeviceId, setManualDeviceId] = useState<number | ''>('')
   const [manualQuantity, setManualQuantity] = useState('1')
   const [courierId, setCourierId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>(options.companies[0]?.id ?? '')
@@ -1218,6 +1243,20 @@ function CreateShipmentModal({
     enabled: Boolean(selectedReference),
   })
 
+  const manualDevicesQuery = useQuery({
+    queryKey: ['delivery-manual-devices'],
+    queryFn: () => deviceApi.list({ limit: 100, is_active: true }),
+    enabled: manualMode && manualKind === 'DEVICE',
+    staleTime: 60_000,
+  })
+  const manualDevices = useMemo(
+    () =>
+      (manualDevicesQuery.data?.data ?? []).filter(
+        (device) => device.is_active && device.operational_status !== 'RETIRED',
+      ),
+    [manualDevicesQuery.data],
+  )
+
   const outletAddress = (id: number | null | undefined): string => {
     if (!id) return ''
     const outlet = options.outlets.find((item) => item.id === id)
@@ -1227,28 +1266,43 @@ function CreateShipmentModal({
   useEffect(() => {
     const detail = referenceDetailQuery.data
     if (!detail) return
+    if (detail.company_id) setCompanyId(detail.company_id)
     setItems(
-      detail.items.map<DraftShipmentItem>((item) => {
-        const remaining = toNumber(item.remaining_quantity)
-        return {
-          item_type: item.item_type,
-          product_id: item.product_id,
-          ingredient_id: item.ingredient_id,
-          unit_id: item.unit_id,
-          batch_id: item.batch_id,
-          quantity_shipped: remaining > 0 ? remaining : toNumber(item.quantity_reference),
-          unit_value_amount: toNumber(item.unit_value_amount),
-          weight_gram: toNumber(item.weight_gram),
-          volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
-          item_code: item.item_code,
-          item_name: item.item_name,
-          unit_code: item.unit_code,
-          batch_number: item.batch_number,
-          expiry_date: item.expiry_date,
-          quantity_reference: toNumber(item.quantity_reference),
-          remaining_quantity: remaining,
-        }
-      }),
+      detail.items
+        .filter((item) => {
+          if (item.item_type !== 'DEVICE') return true
+          // Unit perangkat yang sudah tercakup surat jalan aktif tidak boleh
+          // ditawarkan ulang pada surat jalan baru.
+          return toNumber(item.remaining_quantity) > 0
+        })
+        .map<DraftShipmentItem>((item) => {
+          const remaining = toNumber(item.remaining_quantity)
+          const isDevice = item.item_type === 'DEVICE'
+          const lockedDevice = isDevice && item.device_id != null
+          const itemName = item.item_name || item.device_name || (isDevice ? 'Perangkat' : '')
+          return {
+            item_type: item.item_type,
+            product_id: item.product_id,
+            ingredient_id: item.ingredient_id,
+            device_id: item.device_id ?? null,
+            device_type: item.device_type ?? null,
+            device_name: item.device_name ?? (isDevice ? itemName : null),
+            serial_number: item.serial_number ?? item.device_serial_number ?? null,
+            unit_id: item.unit_id,
+            batch_id: item.batch_id,
+            quantity_shipped: lockedDevice ? 1 : remaining > 0 ? remaining : toNumber(item.quantity_reference),
+            unit_value_amount: toNumber(item.unit_value_amount),
+            weight_gram: toNumber(item.weight_gram),
+            volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
+            item_code: item.item_code || (isDevice ? 'DEV' : ''),
+            item_name: itemName,
+            unit_code: item.unit_code || (isDevice ? 'PCS' : ''),
+            batch_number: item.batch_number,
+            expiry_date: item.expiry_date,
+            quantity_reference: toNumber(item.quantity_reference),
+            remaining_quantity: remaining,
+          }
+        }),
     )
     if (scope === 'INTERNAL_TRANSFER') {
       setSourceOutletId(detail.source_outlet_id ?? '')
@@ -1309,6 +1363,41 @@ function CreateShipmentModal({
     Number(sourceOutletId) || Number(targetOutletId) || options.central_warehouse?.id || options.outlets[0]?.id || ''
 
   const addManualItem = () => {
+    if (manualKind === 'DEVICE') {
+      const device = manualDevices.find((row) => row.id === Number(manualDeviceId))
+      if (!device) {
+        onError('Pilih unit perangkat terlebih dahulu.')
+        return
+      }
+      const deviceName = device.device_name || 'Perangkat'
+      setItems((current) => [
+        ...current,
+        {
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_id: device.id,
+          device_type: device.device_type,
+          device_name: deviceName,
+          serial_number: device.serial_number,
+          unit_id: 0,
+          batch_id: null,
+          quantity_shipped: 1,
+          unit_value_amount: 0,
+          weight_gram: 0,
+          volume_cubic_centimeter: 0,
+          item_code: device.device_code || 'DEV',
+          item_name: deviceName,
+          unit_code: 'PCS',
+          batch_number: null,
+          expiry_date: null,
+          quantity_reference: 1,
+          remaining_quantity: 1,
+        },
+      ])
+      setManualDeviceId('')
+      return
+    }
     if (!manualItem) return
     const quantity = Number(manualQuantity)
     if (!Number.isFinite(quantity) || quantity <= 0) {
@@ -1361,7 +1450,13 @@ function CreateShipmentModal({
   }
 
   const updateItemQuantity = (index: number, value: number) => {
-    setItems((current) => current.map((row, i) => (i === index ? { ...row, quantity_shipped: value } : row)))
+    setItems((current) =>
+      current.map((row, i) => {
+        if (i !== index) return row
+        if (row.device_id != null) return { ...row, quantity_shipped: 1 }
+        return { ...row, quantity_shipped: value }
+      }),
+    )
   }
 
   const mutation = useMutation({
@@ -1446,6 +1541,10 @@ function CreateShipmentModal({
         item_type: item.item_type,
         product_id: item.product_id,
         ingredient_id: item.ingredient_id,
+        device_id: item.device_id ?? null,
+        device_type: item.device_type ?? null,
+        device_name: item.device_name ?? null,
+        serial_number: item.serial_number ?? null,
         unit_id: item.unit_id,
         batch_id: item.batch_id,
         quantity_shipped: item.quantity_shipped,
@@ -1524,7 +1623,7 @@ function CreateShipmentModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="PT Pengirim" required>
+          <Field label={scope === 'EXTERNAL_INBOUND' ? 'PT Pembeli / Penerima' : 'PT Pengirim'} required>
             <SelectInput value={companyId} onChange={(event) => setCompanyId(event.target.value === '' ? '' : Number(event.target.value))}>
               <option value="">Pilih PT</option>
               {options.companies.map((company) => (
@@ -1696,26 +1795,65 @@ function CreateShipmentModal({
           </div>
           {manualMode && !selectedReference && (
             <div className="mb-3 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-muted)]/30 p-3">
-              <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_140px_auto]">
-                <Field label="Tambah Barang Manual">
-                  <DebouncedItemSelect
-                    outletId={manualOutletId}
-                    value={manualItem}
-                    onChange={setManualItem}
-                    ariaLabel="Cari barang untuk surat jalan manual"
-                    placeholder="Cari nama atau kode barang..."
-                  />
+              <div className="grid items-end gap-3 md:grid-cols-2 lg:grid-cols-[180px_minmax(0,1fr)_140px_auto]">
+                <Field label="Jenis Item Manual">
+                  <SelectInput
+                    value={manualKind}
+                    onChange={(event) => {
+                      setManualKind(event.target.value as 'ITEM' | 'DEVICE')
+                      setManualItem(null)
+                      setManualDeviceId('')
+                      setManualQuantity('1')
+                    }}
+                  >
+                    <option value="ITEM">Produk / Bahan Baku</option>
+                    <option value="DEVICE">Unit Perangkat</option>
+                  </SelectInput>
                 </Field>
+                {manualKind === 'DEVICE' ? (
+                  <Field label="Unit Perangkat">
+                    <SelectInput
+                      value={manualDeviceId}
+                      onChange={(event) => setManualDeviceId(event.target.value === '' ? '' : Number(event.target.value))}
+                      aria-label="Pilih unit perangkat untuk surat jalan manual"
+                    >
+                      <option value="">Pilih perangkat (kode / nama / SN)</option>
+                      {manualDevices.map((device) => (
+                        <option key={device.id} value={device.id}>
+                          {[device.device_code, device.device_name, device.serial_number ? `SN ${device.serial_number}` : null, device.outlet_name]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </option>
+                      ))}
+                    </SelectInput>
+                  </Field>
+                ) : (
+                  <Field label="Tambah Barang Manual">
+                    <DebouncedItemSelect
+                      outletId={manualOutletId}
+                      value={manualItem}
+                      onChange={setManualItem}
+                      ariaLabel="Cari barang untuk surat jalan manual"
+                      placeholder="Cari nama atau kode barang..."
+                    />
+                  </Field>
+                )}
                 <Field label="Kuantitas">
                   <TextInput
                     type="number"
                     min={0}
                     step="any"
-                    value={manualQuantity}
+                    value={manualKind === 'DEVICE' ? '1' : manualQuantity}
+                    disabled={manualKind === 'DEVICE'}
                     onChange={(event) => setManualQuantity(event.target.value)}
                   />
                 </Field>
-                <Button type="button" variant="secondary" disabled={!manualItem} onClick={addManualItem}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={manualKind === 'DEVICE' ? manualDeviceId === '' : !manualItem}
+                  onClick={addManualItem}
+                >
                   <Plus className="h-3.5 w-3.5" />
                   Tambah Barang
                 </Button>
@@ -1756,7 +1894,12 @@ function CreateShipmentModal({
                       <td className="px-3 py-2">
                         <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                         <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
-                        <Badge tone={item.item_type === 'PRODUCT' ? 'info' : 'neutral'}>{item.item_type === 'PRODUCT' ? 'Produk' : 'Bahan Baku'}</Badge>
+                        {item.item_type === 'DEVICE' && item.serial_number && (
+                          <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">SN: {item.serial_number}</span>
+                        )}
+                        <span className="mt-1 block">
+                          <Badge tone={shipmentItemTypeTone(item.item_type)}>{shipmentItemTypeLabel(item.item_type)}</Badge>
+                        </span>
                       </td>
                       <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
                         <span className="block font-mono">{item.batch_number || '-'}</span>
@@ -1770,8 +1913,9 @@ function CreateShipmentModal({
                         <TextInput
                           type="number"
                           min={0}
-                          max={item.remaining_quantity || undefined}
+                          max={item.device_id != null ? 1 : item.remaining_quantity || undefined}
                           value={item.quantity_shipped}
+                          disabled={item.device_id != null}
                           onChange={(event) => updateItemQuantity(index, Number(event.target.value) || 0)}
                           className="min-w-[90px] text-right"
                         />

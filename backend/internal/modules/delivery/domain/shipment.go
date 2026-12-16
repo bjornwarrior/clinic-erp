@@ -78,7 +78,9 @@ type ShipmentItemRow struct {
 	IngredientID          *int            `json:"ingredient_id"`
 	DeviceID              *int            `json:"device_id,omitempty"`
 	DeviceName            *string         `json:"device_name,omitempty"`
+	DeviceType            *string         `json:"device_type,omitempty"`
 	DeviceSerialNumber    *string         `json:"device_serial_number,omitempty"`
+	SerialNumber          *string         `json:"serial_number,omitempty"`
 	ItemCode              string          `json:"item_code"`
 	ItemName              string          `json:"item_name"`
 	UnitID                int             `json:"unit_id"`
@@ -170,6 +172,9 @@ type ShipmentItemInput struct {
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
 	DeviceID              *int            `json:"device_id"`
+	DeviceName            *string         `json:"device_name"`
+	DeviceType            *string         `json:"device_type"`
+	SerialNumber          *string         `json:"serial_number"`
 	UnitID                int             `json:"unit_id"`
 	BatchID               *string         `json:"batch_id"`
 	QuantityShipped       decimal.Decimal `json:"quantity_shipped"`
@@ -317,7 +322,9 @@ type ReferenceItem struct {
 	IngredientID          *int    `json:"ingredient_id"`
 	DeviceID              *int    `json:"device_id,omitempty"`
 	DeviceName            *string `json:"device_name,omitempty"`
+	DeviceType            *string `json:"device_type,omitempty"`
 	DeviceSerialNumber    *string `json:"device_serial_number,omitempty"`
+	SerialNumber          *string `json:"serial_number,omitempty"`
 	ItemCode              string  `json:"item_code"`
 	ItemName              string  `json:"item_name"`
 	UnitID                int     `json:"unit_id"`
@@ -350,7 +357,19 @@ type ReferenceDetail struct {
 	PartnerName      *string         `json:"partner_name"`
 	PartnerAddress   *string         `json:"partner_address"`
 	PartnerPhone     *string         `json:"partner_phone"`
+	CompanyID        *int            `json:"company_id"`
 	Items            []ReferenceItem `json:"items"`
+}
+
+// DeviceSnapshot is the canonical metadata used to validate and enrich a
+// physical device line on a shipment.
+type DeviceSnapshot struct {
+	ID           int
+	Code         string
+	Name         string
+	DeviceType   string
+	SerialNumber *string
+	UnitID       int
 }
 
 type OptionItem struct {

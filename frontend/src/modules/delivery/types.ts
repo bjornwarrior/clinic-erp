@@ -63,7 +63,9 @@ export interface DeliveryReferenceItem {
   product_id: number | null
   ingredient_id: number | null
   device_id?: number | null
+  device_type?: string | null
   device_name?: string | null
+  serial_number?: string | null
   device_serial_number?: string | null
   item_code: string
   item_name: string
@@ -95,6 +97,7 @@ export interface DeliveryReferenceDetail {
   partner_name: string | null
   partner_address: string | null
   partner_phone: string | null
+  company_id: number | null
   items: DeliveryReferenceItem[]
 }
 
@@ -113,6 +116,10 @@ export interface ShipmentItemRow {
   item_type: string
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_type?: string | null
+  device_name?: string | null
+  serial_number?: string | null
   item_code: string
   item_name: string
   unit_id: number
@@ -262,6 +269,9 @@ export interface ShipmentItemInput {
   product_id: number | null
   ingredient_id: number | null
   device_id?: number | null
+  device_type?: string | null
+  device_name?: string | null
+  serial_number?: string | null
   unit_id: number
   batch_id: string | null
   quantity_shipped: number

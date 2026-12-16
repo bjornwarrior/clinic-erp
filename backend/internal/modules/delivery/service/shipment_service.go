@@ -163,11 +163,13 @@ func (s *Service) prepareShipment(ctx context.Context, input *domain.ShipmentInp
 	if input.ReferenceType == "MANUAL" && strings.TrimSpace(input.ReferenceID) == "" {
 		input.ReferenceID = uuid.NewString()
 	}
+	var refDetail *domain.ReferenceDetail
 	if strings.TrimSpace(input.ReferenceID) != "" && scopeReferenceTypes[input.ReferenceType] {
 		detail, err := s.repo.GetReferenceDetail(ctx, input.ReferenceType, input.ReferenceID)
 		if err != nil {
 			return err
 		}
+		refDetail = detail
 		switch input.ShipmentScope {
 		case "INTERNAL_TRANSFER":
 			if input.SourceOutletID == nil {
@@ -207,6 +209,64 @@ func (s *Service) prepareShipment(ctx context.Context, input *domain.ShipmentInp
 			}
 			if blankPtr(input.ExternalPartyPhone) {
 				input.ExternalPartyPhone = detail.PartnerPhone
+			}
+		}
+	}
+	if refDetail != nil {
+		if input.CompanyID <= 0 && refDetail.CompanyID != nil {
+			input.CompanyID = *refDetail.CompanyID
+		}
+		// Lengkapi metadata perangkat dari baris referensi agar surat jalan
+		// tetap menampilkan nama/tipe perangkat meski belum ada unit fisik
+		// terdaftar (mis. PO sebelum GRN).
+		deviceDetails := make([]domain.ReferenceItem, 0)
+		byDeviceID := make(map[int]domain.ReferenceItem)
+		for _, line := range refDetail.Items {
+			if !strings.EqualFold(strings.TrimSpace(line.ItemType), "DEVICE") {
+				continue
+			}
+			deviceDetails = append(deviceDetails, line)
+			if line.DeviceID != nil {
+				byDeviceID[*line.DeviceID] = line
+			}
+		}
+		used := make(map[string]bool)
+		for i := range input.Items {
+			item := &input.Items[i]
+			item.ItemType = strings.ToUpper(strings.TrimSpace(item.ItemType))
+			if item.ItemType != "DEVICE" {
+				continue
+			}
+			var matched *domain.ReferenceItem
+			if item.DeviceID != nil {
+				if line, ok := byDeviceID[*item.DeviceID]; ok {
+					matched = &line
+					used[line.ID] = true
+				}
+			} else {
+				for j := range deviceDetails {
+					if used[deviceDetails[j].ID] {
+						continue
+					}
+					matched = &deviceDetails[j]
+					used[matched.ID] = true
+					break
+				}
+			}
+			if matched == nil {
+				continue
+			}
+			if blankPtr(item.DeviceName) {
+				item.DeviceName = matched.DeviceName
+			}
+			if blankPtr(item.DeviceType) {
+				item.DeviceType = matched.DeviceType
+			}
+			if blankPtr(item.SerialNumber) {
+				item.SerialNumber = matched.SerialNumber
+			}
+			if item.UnitID <= 0 {
+				item.UnitID = matched.UnitID
 			}
 		}
 	}
@@ -301,7 +361,7 @@ func validateItemReference(itemType string, productID, ingredientID *int) error 
 	return nil
 }
 
-func (s *Service) validateInput(input *domain.ShipmentInput) (decimal.Decimal, decimal.Decimal, error) {
+func (s *Service) validateInput(ctx context.Context, input *domain.ShipmentInput) (decimal.Decimal, decimal.Decimal, error) {
 	input.ReferenceType = strings.ToUpper(strings.TrimSpace(input.ReferenceType))
 	if !validReferenceTypes[input.ReferenceType] {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("%w: jenis referensi pengiriman tidak dikenal", ErrInvalidInput)
@@ -337,6 +397,43 @@ func (s *Service) validateInput(input *domain.ShipmentInput) (decimal.Decimal, d
 		item.ItemType = strings.ToUpper(strings.TrimSpace(item.ItemType))
 		if err := validateItemReference(item.ItemType, item.ProductID, item.IngredientID); err != nil {
 			return decimal.Zero, decimal.Zero, err
+		}
+		if item.ItemType == "DEVICE" {
+			if item.DeviceID != nil {
+				if *item.DeviceID <= 0 {
+					return decimal.Zero, decimal.Zero, fmt.Errorf("%w: unit perangkat tidak valid", ErrInvalidInput)
+				}
+				device, err := s.repo.FindDevice(ctx, s.repo.DB(), *item.DeviceID)
+				if err != nil {
+					return decimal.Zero, decimal.Zero, err
+				}
+				if item.UnitID <= 0 {
+					item.UnitID = device.UnitID
+				}
+				if blankPtr(item.DeviceName) {
+					name := device.Name
+					item.DeviceName = &name
+				}
+				if blankPtr(item.DeviceType) && strings.TrimSpace(device.DeviceType) != "" {
+					deviceType := device.DeviceType
+					item.DeviceType = &deviceType
+				}
+				if blankPtr(item.SerialNumber) {
+					item.SerialNumber = device.SerialNumber
+				}
+				if input.ShipmentScope == "INTERNAL_TRANSFER" &&
+					!item.QuantityShipped.Equal(decimal.NewFromInt(1)) {
+					return decimal.Zero, decimal.Zero, fmt.Errorf("%w: kuantitas kirim perangkat harus 1 unit", ErrInvalidInput)
+				}
+			} else {
+				if input.ShipmentScope == "INTERNAL_TRANSFER" {
+					return decimal.Zero, decimal.Zero, fmt.Errorf("%w: perangkat wajib memilih unit terdaftar", ErrInvalidInput)
+				}
+				if blankPtr(item.DeviceName) {
+					fallbackName := "Perangkat"
+					item.DeviceName = &fallbackName
+				}
+			}
 		}
 		if item.UnitID <= 0 || !item.QuantityShipped.GreaterThan(decimal.Zero) {
 			return decimal.Zero, decimal.Zero, fmt.Errorf("%w: satuan dan kuantitas kirim wajib valid", ErrInvalidInput)
@@ -375,7 +472,7 @@ func (s *Service) CreateShipment(ctx context.Context, input domain.ShipmentInput
 	if err := s.prepareShipment(ctx, &input, outletScope); err != nil {
 		return "", err
 	}
-	totalWeight, totalVolume, err := s.validateInput(&input)
+	totalWeight, totalVolume, err := s.validateInput(ctx, &input)
 	if err != nil {
 		return "", err
 	}
