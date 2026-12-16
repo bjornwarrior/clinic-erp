@@ -71,9 +71,9 @@ type UpdateDeviceRequest struct {
 }
 
 type RetireDeviceRequest struct {
-	WasteTypeID *int    `json:"waste_type_id"`
+	WasteTypeID *int            `json:"waste_type_id"`
 	WeightKg    decimal.Decimal `json:"weight_kg"`
-	Notes       *string `json:"notes"`
+	Notes       *string         `json:"notes"`
 }
 
 type ListDeviceFilter struct {
@@ -87,6 +87,7 @@ type ListDeviceFilter struct {
 	DeviceType          string `query:"device_type"`
 	OperationalStatus   string `query:"operational_status"`
 	RoomID              *int   `query:"room_id"`
+	UnassignedRoom      *bool  `query:"unassigned_room"`
 	Brand               string `query:"brand"`
 	WarrantyExpiresFrom string `query:"warranty_expires_from"`
 	WarrantyExpiresTo   string `query:"warranty_expires_to"`
@@ -113,8 +114,8 @@ type WasteTypeOption struct {
 }
 
 type DeviceOptions struct {
-	Rooms      []RoomOption      `json:"rooms"`
-	WasteTypes []WasteTypeOption `json:"waste_types"`
-	DeviceTypes []string         `json:"device_types"`
-	Statuses    []string         `json:"operational_statuses"`
+	Rooms       []RoomOption      `json:"rooms"`
+	WasteTypes  []WasteTypeOption `json:"waste_types"`
+	DeviceTypes []string          `json:"device_types"`
+	Statuses    []string          `json:"operational_statuses"`
 }

@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
+import { DebouncedCourierSelect, DebouncedOutletSelect, DebouncedVendorSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatRupiah } from '../catalog/format'
 import {
@@ -122,6 +123,8 @@ function GoodsReceiptsContent() {
   const initialShipmentId = searchParams.get('shipment_id') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
+  const [courierFilterId, setCourierFilterId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [method, setMethod] = useState('')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
@@ -142,13 +145,15 @@ function GoodsReceiptsContent() {
     }
   }, [initialOrderId])
 
-  const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
-  const options = optionsQuery.data
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
 
   const filter: GoodsReceiptFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     vendor_id: vendorId,
+    courier_id: courierFilterId,
     cost_allocation_method: method,
     status,
     date_from: dateFrom,
@@ -196,6 +201,8 @@ function GoodsReceiptsContent() {
 
   const resetFilter = () => {
     setVendorId('')
+    setCourierFilterId('')
+    setOutletFilter(activeOutletId ?? '')
     setMethod('')
     setStatus('')
     setDateFrom('')
@@ -240,21 +247,44 @@ function GoodsReceiptsContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Pemasok">
-              <SelectInput
-                aria-label="Filter pemasok penerimaan"
-                value={vendorId}
-                onChange={(event) => {
-                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedVendorSelect
+                valueId={vendorId}
+                onChange={(vendor) => {
+                  setVendorId(vendor?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua pemasok</option>
-                {(options?.vendors ?? []).map((vendor) => (
-                  <option key={vendor.id} value={vendor.id}>
-                    {vendor.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Pemasok"
+                ariaLabel="Filter pemasok penerimaan"
+                testId="grn-filter-vendor"
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang Penerima">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang penerimaan"
+                testId="grn-filter-outlet"
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Kurir">
+              <DebouncedCourierSelect
+                valueId={courierFilterId}
+                onChange={(courier) => {
+                  setCourierFilterId(courier?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Kurir"
+                ariaLabel="Filter kurir penerimaan"
+                testId="grn-filter-courier"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -442,7 +472,6 @@ function GoodsReceiptsContent() {
       {formOpen && (
         <ReceiptFormModal
           outletId={activeOutletId}
-          options={options}
           initialOrderId={initialOrderId}
           initialShipmentId={initialShipmentId}
           onClose={() => {
@@ -900,20 +929,19 @@ interface ReceiptLine {
 
 function ReceiptFormModal({
   outletId,
-  options,
   initialOrderId = '',
   initialShipmentId = '',
   onClose,
   onSaved,
 }: {
   outletId: number | null
-  options: import('./types').PurchasingOptions | undefined
   initialOrderId?: string
   initialShipmentId?: string
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const [orderId, setOrderId] = useState(initialOrderId)
+  const [destinationOutletId, setDestinationOutletId] = useState<number | ''>(outletId ?? '')
   const [selectedOption, setSelectedOption] = useState<DocumentSelectOption<PurchaseOrderRow> | null>(null)
   const [shippingCost, setShippingCost] = useState('0')
   const [paidBy, setPaidBy] = useState('BUYER')
@@ -926,12 +954,12 @@ function ReceiptFormModal({
   const loadedOrderRef = useRef('')
 
   const deviceOptionsQuery = useQuery({
-    queryKey: ['master-device-options', outletId],
-    queryFn: () => deviceApi.options(outletId ?? ''),
-    enabled: Boolean(outletId),
+    queryKey: ['master-device-options', destinationOutletId],
+    queryFn: () => deviceApi.options(destinationOutletId === '' ? '' : destinationOutletId),
+    enabled: destinationOutletId !== '',
   })
   const roomOptions = (deviceOptionsQuery.data?.rooms ?? []).filter(
-    (room) => !outletId || room.outlet_id === outletId,
+    (room) => destinationOutletId === '' || room.outlet_id === Number(destinationOutletId),
   )
 
   const syncDeviceUnits = (units: ReceiptDeviceUnit[], count: number): ReceiptDeviceUnit[] => {
@@ -1037,7 +1065,7 @@ function ReceiptFormModal({
   }, [hasDeliveryFreight])
 
   const fetchOrders = async (query: string) => {
-    const rows = await purchasingApi.availableOrders(outletId, query, 15)
+    const rows = await purchasingApi.availableOrders(destinationOutletId === '' ? null : destinationOutletId, query, 15)
     return rows.map(purchaseOrderToOption)
   }
 
@@ -1052,7 +1080,7 @@ function ReceiptFormModal({
 
   const buildPayload = (): GoodsReceiptPayload => {
     if (!order) throw new Error('Pilih pesanan pembelian terlebih dahulu.')
-    if (!outletId) throw new Error('Cabang penerima belum dipilih pada sesi aktif.')
+    if (!destinationOutletId) throw new Error('Cabang penerima wajib dipilih.')
     if (lines.length === 0) throw new Error('Tidak ada item yang dapat diterima dari pesanan ini.')
     const items: GoodsReceiptItemPayload[] = lines.map((line) => {
       const received = Number(line.quantityReceived || 0)
@@ -1121,7 +1149,7 @@ function ReceiptFormModal({
     return {
       purchase_order_id: order.id,
       receiver_company_id: order.buyer_company_id,
-      destination_outlet_id: outletId,
+      destination_outlet_id: Number(destinationOutletId),
       courier_id: courierId ? Number(courierId) : null,
       shipping_carrier_name: null,
       tracking_number: tracking.trim() || null,
@@ -1198,7 +1226,7 @@ function ReceiptFormModal({
               value={selectedOption}
               onChange={handleSelectOrder}
               fetcher={fetchOrders}
-              queryKeyPrefix={['purchasing-available-orders', outletId]}
+              queryKeyPrefix={['purchasing-available-orders', destinationOutletId]}
               placeholder="Cari nomor PO, pemasok, atau cabang..."
               ariaLabel="Cari pesanan pembelian"
               emptyTitle="Pesanan pembelian tidak ditemukan"
@@ -1206,14 +1234,23 @@ function ReceiptFormModal({
             />
           </Field>
           <Field label="Kurir">
-            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value)}>
-              <option value="">Tanpa kurir</option>
-              {(options?.couriers ?? []).map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              valueId={courierId ? Number(courierId) : null}
+              onChange={(courier) => setCourierId(courier ? String(courier.id) : '')}
+              placeholder="Pilih kurir (opsional)"
+              ariaLabel="Kurir penerimaan barang"
+              testId="grn-form-courier"
+            />
+          </Field>
+          <Field label="Cabang Tujuan" required>
+            <DebouncedOutletSelect
+              valueId={destinationOutletId}
+              onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang penerima"
+              ariaLabel="Cabang tujuan penerimaan"
+              required
+              testId="grn-form-outlet"
+            />
           </Field>
           <Field label="Nomor Resi">
             <TextInput value={tracking} onChange={(event) => setTracking(event.target.value)} placeholder="Opsional" />

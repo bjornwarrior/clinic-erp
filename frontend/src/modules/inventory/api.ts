@@ -302,10 +302,11 @@ export const inventoryApi = {
     })
     return res.data
   },
-  listTriageDeviceUnits: async (params: { line_id?: string; source_outlet_id?: number | '' } = {}) => {
+  listTriageDeviceUnits: async (params: { line_id?: string; source_outlet_id?: number | ''; search?: string } = {}) => {
     const query: Record<string, string | number> = {}
     if (params.line_id) query.line_id = params.line_id
     if (params.source_outlet_id !== undefined && params.source_outlet_id !== '') query.source_outlet_id = params.source_outlet_id
+    if (params.search) query.search = params.search
     const res = await apiClient.get<ApiEnvelope<TriageDeviceUnit[]>>('/inventory/item-requests/triage/device-units', { params: query })
     return res.data.data
   },

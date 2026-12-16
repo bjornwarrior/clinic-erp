@@ -6,24 +6,25 @@ import (
 )
 
 type Outlet struct {
-	ID             int       `json:"id"`
-	CompanyID      int       `json:"company_id"`
-	Code           string    `json:"code"`
-	Name           string    `json:"name"`
-	OutletType     string    `json:"outlet_type"`
-	RegionID       *int      `json:"region_id"`
-	Address        *string   `json:"address"`
-	Phone          *string   `json:"phone"`
-	Email          *string   `json:"email"`
-	Timezone       string    `json:"timezone"`
-	IsHeadquarters bool      `json:"is_headquarters"`
-	IsActive       bool      `json:"is_active"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	RegionCode     *string   `json:"region_code,omitempty"`
-	RegionName     *string   `json:"region_name,omitempty"`
-	CompanyCode    *string   `json:"company_code,omitempty"`
-	CompanyName    *string   `json:"company_name,omitempty"`
+	ID                 int       `json:"id"`
+	CompanyID          int       `json:"company_id"`
+	Code               string    `json:"code"`
+	Name               string    `json:"name"`
+	OutletType         string    `json:"outlet_type"`
+	RegionID           *int      `json:"region_id"`
+	Address            *string   `json:"address"`
+	Phone              *string   `json:"phone"`
+	Email              *string   `json:"email"`
+	Timezone           string    `json:"timezone"`
+	IsHeadquarters     bool      `json:"is_headquarters"`
+	IsCentralWarehouse bool      `json:"is_central_warehouse"`
+	IsActive           bool      `json:"is_active"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	RegionCode         *string   `json:"region_code,omitempty"`
+	RegionName         *string   `json:"region_name,omitempty"`
+	CompanyCode        *string   `json:"company_code,omitempty"`
+	CompanyName        *string   `json:"company_name,omitempty"`
 }
 
 type CreateOutletRequest struct {

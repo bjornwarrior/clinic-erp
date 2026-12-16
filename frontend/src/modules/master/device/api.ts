@@ -24,6 +24,7 @@ function cleanParams(params: ListDeviceFilter): Record<string, string | number |
   if (params.device_type?.trim()) clean.device_type = params.device_type.trim()
   if (params.operational_status?.trim()) clean.operational_status = params.operational_status.trim()
   if (params.room_id !== undefined && params.room_id !== '') clean.room_id = params.room_id
+  if (params.unassigned_room === true || params.unassigned_room === false) clean.unassigned_room = params.unassigned_room
   if (params.brand?.trim()) clean.brand = params.brand.trim()
   if (params.warranty_expires_from) clean.warranty_expires_from = params.warranty_expires_from
   if (params.warranty_expires_to) clean.warranty_expires_to = params.warranty_expires_to

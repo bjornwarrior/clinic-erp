@@ -182,6 +182,13 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 		args = append(args, *filter.RoomID)
 		argIdx++
 	}
+	if filter.UnassignedRoom != nil {
+		if *filter.UnassignedRoom {
+			conditions = append(conditions, `t.room_id IS NULL`)
+		} else {
+			conditions = append(conditions, `t.room_id IS NOT NULL`)
+		}
+	}
 	if v := strings.TrimSpace(filter.Brand); v != "" {
 		conditions = append(conditions, `t.brand ILIKE '%' || $`+strconv.Itoa(argIdx)+` || '%'`)
 		args = append(args, v)
@@ -207,25 +214,25 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 	}
 
 	allowedSort := map[string]string{
-		"id":                 `t."id"`,
-		"outlet_id":          `t."outlet_id"`,
-		"device_code":        `t."device_code"`,
-		"device_name":        `t."device_name"`,
-		"device_type":        `t."device_type"`,
-		"serial_number":      `t."serial_number"`,
-		"brand":              `t."brand"`,
-		"model_name":         `t."model_name"`,
-		"room_name":          `fk_room_id."name"`,
-		"operational_status": `t."operational_status"`,
-		"purchase_date":      `t."purchase_date"`,
+		"id":                  `t."id"`,
+		"outlet_id":           `t."outlet_id"`,
+		"device_code":         `t."device_code"`,
+		"device_name":         `t."device_name"`,
+		"device_type":         `t."device_type"`,
+		"serial_number":       `t."serial_number"`,
+		"brand":               `t."brand"`,
+		"model_name":          `t."model_name"`,
+		"room_name":           `fk_room_id."name"`,
+		"operational_status":  `t."operational_status"`,
+		"purchase_date":       `t."purchase_date"`,
 		"warranty_expires_at": `t."warranty_expires_at"`,
-		"acquisition_cost":   `t."acquisition_cost"`,
-		"is_active":          `t."is_active"`,
-		"last_seen_at":       `t."last_seen_at"`,
-		"created_at":         `t."created_at"`,
-		"updated_at":         `t."updated_at"`,
-		"outlet_code":        `fk_outlet_id."code"`,
-		"outlet_name":        `fk_outlet_id."name"`,
+		"acquisition_cost":    `t."acquisition_cost"`,
+		"is_active":           `t."is_active"`,
+		"last_seen_at":        `t."last_seen_at"`,
+		"created_at":          `t."created_at"`,
+		"updated_at":          `t."updated_at"`,
+		"outlet_code":         `fk_outlet_id."code"`,
+		"outlet_name":         `fk_outlet_id."name"`,
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
 

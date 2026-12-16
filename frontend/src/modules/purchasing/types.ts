@@ -390,6 +390,7 @@ export interface GoodsReceiptFilter {
   search?: string
   outlet_id?: number | ''
   vendor_id?: number | ''
+  courier_id?: number | ''
   cost_allocation_method?: string
   status?: string
   date_from?: string

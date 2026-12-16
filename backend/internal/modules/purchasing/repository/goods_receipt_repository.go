@@ -50,6 +50,9 @@ func goodsReceiptConditions(f domain.GoodsReceiptFilter, outletScope *int) (stri
 	if f.VendorID != nil {
 		add("po.vendor_id = %s", *f.VendorID)
 	}
+	if f.CourierID != nil {
+		add("gr.courier_id = %s", *f.CourierID)
+	}
 	if v := strings.TrimSpace(f.CostAllocationMethod); v != "" {
 		add("gr.cost_allocation_method = %s", v)
 	}

@@ -67,6 +67,38 @@ async function confirmAction(page: Page, confirmLabel: string, reason?: string) 
   await dialog.getByRole('button', { name: confirmLabel, exact: true }).click()
 }
 
+
+async function pickMasterOption(
+  page: Page,
+  testId: string,
+  searchText?: string,
+  optionText?: string,
+  expectedRequestUrlPart?: string,
+): Promise<void> {
+  const combo = page.getByTestId(testId).getByRole('combobox').first()
+  await combo.click()
+  if (searchText) {
+    const input = page.getByTestId(testId).locator('input[role="combobox"]')
+    const searchRequest = expectedRequestUrlPart
+      ? page.waitForRequest((req) => {
+          if (!req.url().includes(expectedRequestUrlPart)) return false
+          try {
+            return new URL(req.url()).searchParams.get('search') === searchText
+          } catch {
+            return false
+          }
+        })
+      : null
+    await input.fill(searchText)
+    if (searchRequest) await searchRequest
+  }
+  const option = optionText
+    ? page.getByTestId(testId).getByRole('option').filter({ hasText: optionText }).first()
+    : page.getByTestId(testId).getByRole('option').first()
+  await expect(option).toBeVisible({ timeout: 15_000 })
+  await option.click()
+}
+
 function today(offsetDays = 0): string {
   const date = new Date()
   date.setDate(date.getDate() + offsetDays)
@@ -775,8 +807,8 @@ test.describe.serial('Aturan Diskon Vendor Pengadaan — Empat Kategori', () => 
 
     await dialog.getByPlaceholder('Contoh: DISC-VND1-01').fill(ruleCode)
     await dialog.getByPlaceholder('Deskripsi singkat aturan').fill(ruleName)
-    await dialog.locator('select').nth(0).selectOption({ index: 1 })
-    await dialog.locator('select').nth(1).selectOption('EARLY_PAYMENT_TERM')
+    await pickMasterOption(page, 'discount-form-vendor')
+    await dialog.locator('select').nth(0).selectOption('EARLY_PAYMENT_TERM')
     await expect(dialog.getByText('Ketentuan Termin', { exact: true })).toBeVisible()
     await expect(dialog.getByText(/Termin Normal \(hari\)/).first()).toBeVisible()
     await expect(dialog.getByText(/Termin Diskon \(hari\)/).first()).toBeVisible()
@@ -1462,6 +1494,7 @@ test.describe.serial('Pengadaan Perangkat DEVICE End-to-End', () => {
     await expect(receiptDialog).toBeVisible({ timeout: 15_000 })
     await expect(receiptDialog.getByText(deviceName, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     await expect(receiptDialog.getByText('Unit Perangkat Baik (1)', { exact: true })).toBeVisible()
+    await pickMasterOption(page, 'grn-form-courier', 'Armada', 'Armada Internal', '/master/couriers')
 
     await receiptDialog.getByLabel(`Nomor seri unit 1 ${deviceName}`).fill(serialNumber)
     await receiptDialog.getByLabel(`Garansi unit 1 ${deviceName}`).fill(today(730))
@@ -1622,7 +1655,7 @@ test.describe.serial('Form Pengadaan Perangkat — PR dan PO', () => {
     await page.getByRole('button', { name: 'Buat Pesanan' }).first().click()
     const orderDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
     await expect(orderDialog).toBeVisible()
-    await orderDialog.getByLabel('Pemasok').selectOption(String(VENDOR_ID))
+    await pickMasterOption(page, 'po-form-vendor', 'Medika', 'PT Medika Distribusi Nusantara', '/master/vendors')
 
     const prLabel = orderDialog.locator('label').filter({ hasText: prNumber }).first()
     await expect(prLabel).toBeVisible({ timeout: 15_000 })
@@ -1663,8 +1696,11 @@ test.describe.serial('Form Pengadaan Perangkat — PR dan PO', () => {
     const orderDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
     await expect(orderDialog).toBeVisible()
     await orderDialog.getByRole('button', { name: 'Pesanan Langsung' }).click()
-    await orderDialog.getByLabel('Pemasok').selectOption(String(VENDOR_ID))
+    await pickMasterOption(page, 'po-form-vendor', 'Medika', 'PT Medika Distribusi Nusantara', '/master/vendors')
     await orderDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+    await pickMasterOption(page, 'po-device-ref-1', 'POS-BKS01-01', 'POS-BKS01-01', '/master/devices')
+    await expect(orderDialog.getByLabel('Nama perangkat baris 1')).toHaveValue('Mesin Kasir Bekasi Summarecon')
+    await orderDialog.getByTestId('po-device-ref-1').getByRole('button', { name: 'Hapus pilihan' }).click()
 
     await orderDialog.getByLabel('Jenis perangkat baris 1').selectOption('POS')
     await orderDialog.getByLabel('Nama perangkat baris 1').fill(directDeviceName)

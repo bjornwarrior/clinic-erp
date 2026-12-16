@@ -107,6 +107,43 @@ function psql(sql: string): string {
   ).trim()
 }
 
+
+async function pickMasterOption(
+  page: Page,
+  testId: string,
+  searchText?: string,
+  optionText?: string,
+  expectedRequestUrlPart?: string,
+): Promise<void> {
+  const combo = page.getByTestId(testId).getByRole('combobox').first()
+  await combo.click()
+  if (searchText) {
+    const input = page.getByTestId(testId).locator('input[role="combobox"]')
+    const searchRequest = expectedRequestUrlPart
+      ? page.waitForRequest((req) => {
+          if (!req.url().includes(expectedRequestUrlPart)) return false
+          try {
+            return new URL(req.url()).searchParams.get('search') === searchText
+          } catch {
+            return false
+          }
+        })
+      : null
+    await input.fill(searchText)
+    if (searchRequest) await searchRequest
+  }
+  const option = optionText
+    ? page.getByTestId(testId).getByRole('option').filter({ hasText: optionText }).first()
+    : page.getByTestId(testId).getByRole('option').first()
+  await expect(option).toBeVisible({ timeout: 15_000 })
+  await option.click()
+}
+
+async function pickOutletById(page: Page, testId: string, outletId: number): Promise<void> {
+  const name = psql(`SELECT name FROM master.outlets WHERE id = ${outletId};`)
+  await pickMasterOption(page, testId, name, name, '/master/outlets')
+}
+
 function isoDate(offsetDays: number): string {
   const date = new Date()
   date.setDate(date.getDate() + offsetDays)
@@ -896,8 +933,8 @@ test('FEFO preview and outbound movement consume the nearest-expiry batch', asyn
   await page.goto('/inventory/movements')
 
   const fefo = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Simulasi Alokasi FEFO', exact: true }) })
-  await fefo.locator('select').nth(0).selectOption(String(OUTLET_ID))
-  await fefo.locator('select').nth(1).selectOption('PRODUCT')
+  await pickOutletById(page, 'fefo-outlet-select', OUTLET_ID)
+  await fefo.locator('select').nth(0).selectOption('PRODUCT')
   await fefo.getByLabel('Cari item simulasi FEFO').fill(TEST_SKU)
   const fefoOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
   await expect(fefoOption).toBeVisible()
@@ -913,8 +950,9 @@ test('FEFO preview and outbound movement consume the nearest-expiry batch', asyn
   await page.getByRole('button', { name: 'Catat Mutasi' }).click()
   const dialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Catat Mutasi Stok' })
   await expect(dialog).toBeVisible()
-  await dialog.locator('select').nth(0).selectOption(String(OUTLET_ID))
-  await dialog.locator('select').nth(1).selectOption('SALE')
+  // Pilihan cabang di modal memakai data hasil pencarian yang sama (masih segar dalam staleTime).
+  await pickMasterOption(page, 'movement-form-outlet', OUTLET_NAME, OUTLET_NAME)
+  await dialog.locator('select').nth(0).selectOption('SALE')
   await dialog.getByPlaceholder('Contoh: PO-2026-001').fill(MOVEMENT_REF)
   await dialog.getByLabel('Cari item baris 1').fill(TEST_SKU)
   const movementOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
@@ -1070,7 +1108,7 @@ test('inter-branch transfer is created, approved, shipped and received with dama
 
   const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Buat Pengajuan Transfer' })
   await expect(createDialog).toBeVisible()
-  await createDialog.locator('select').nth(1).selectOption(String(TARGET_OUTLET_ID))
+  await pickOutletById(page, 'transfer-form-target-outlet', TARGET_OUTLET_ID)
   await createDialog.getByPlaceholder('Contoh: kebutuhan stok mingguan').fill(TRANSFER_NOTE)
   await createDialog.getByLabel('Cari item transfer baris 1').fill(TEST_SKU)
   const itemOption = page.getByRole('option').filter({ hasText: TEST_SKU }).first()
@@ -1115,14 +1153,7 @@ test('inter-branch transfer is created, approved, shipped and received with dama
 
   // Status awal langsung berangkat agar transfer, stok, dan ongkir tersinkron.
   await shipDialog.locator('select').nth(0).selectOption('IN_TRANSIT')
-  const courierSelect = shipDialog.locator('select').nth(1)
-  const internalCourierValue = await courierSelect
-    .locator('option')
-    .filter({ hasText: 'Armada Internal' })
-    .first()
-    .getAttribute('value')
-  expect(internalCourierValue).toBeTruthy()
-  await courierSelect.selectOption(internalCourierValue as string)
+  await pickMasterOption(page, 'transfer-shipment-courier-select', 'Armada', 'Armada Internal', '/master/couriers')
   await expect(shipDialog.getByPlaceholder('Terisi dari armada internal')).toHaveValue(/.+/)
   await shipDialog.locator('input[type="number"]').nth(1).fill(String(TRANSFER_SHIPPING_COST))
   await shipDialog.getByRole('button', { name: 'Simpan & Berangkatkan' }).click()
@@ -1681,9 +1712,7 @@ test('device item request copies an existing specification and saves a DEVICE li
   await expect(dialog.getByText('Perangkat / Alat Klinik')).toBeVisible()
 
   // Salin spesifikasi perangkat eksisting: nama, merek dan model terisi otomatis.
-  const spec = dialog.getByLabel(/Spesifikasi acuan perangkat baris \d+/).last()
-  await expect(spec.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
-  await spec.selectOption({ index: 1 })
+  await pickMasterOption(page, 'item-request-device-ref-2')
   const nameInput = dialog.getByLabel(/Nama perangkat baris \d+/).last()
   await expect(nameInput).not.toHaveValue('')
   await nameInput.fill(deviceName)
@@ -1787,20 +1816,16 @@ test('manual DEVICE transfer locks the unit, ships, and receives it as available
   await page.getByRole('button', { name: 'Buat Pengajuan Transfer' }).first().click()
   const createDialog = page.locator('div.fixed.inset-0').filter({ hasText: 'Buat Pengajuan Transfer' })
   await expect(createDialog).toBeVisible()
-  await createDialog.locator('select').nth(1).selectOption(String(TARGET_OUTLET_ID))
+  await pickOutletById(page, 'transfer-form-target-outlet', TARGET_OUTLET_ID)
   await createDialog.getByPlaceholder('Contoh: kebutuhan stok mingguan').fill(DEVICE_TRANSFER_NOTE)
 
   await createDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
   // Hapus baris produk kosong agar hanya unit perangkat yang dikirim.
   await createDialog.getByRole('button', { name: 'Hapus baris' }).first().click()
-  const deviceSelect = createDialog.getByLabel('Pilih perangkat baris 1')
-  await expect(deviceSelect.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
-  await deviceSelect.selectOption(String(deviceId))
-  await expect(deviceSelect).toHaveValue(String(deviceId))
-  const deviceSummary = createDialog.locator('p').filter({ hasText: DEVICE_TRANSFER_CODE }).first()
-  await expect(deviceSummary).toBeVisible()
-  await expect(deviceSummary).toContainText(`S/N ${DEVICE_TRANSFER_SERIAL}`)
-  await expect(deviceSummary).toContainText('1 unit')
+  await pickMasterOption(page, 'transfer-device-select-1', DEVICE_TRANSFER_CODE, DEVICE_TRANSFER_CODE, '/master/devices')
+  const deviceSummary = createDialog.getByTestId('transfer-device-select-1')
+  await expect(deviceSummary).toContainText(DEVICE_TRANSFER_CODE)
+  await expect(deviceSummary).toContainText(`SN: ${DEVICE_TRANSFER_SERIAL}`)
   await createDialog.getByRole('button', { name: 'Simpan Pengajuan' }).click()
   await expect(createDialog).toHaveCount(0)
 
@@ -1835,13 +1860,7 @@ test('manual DEVICE transfer locks the unit, ships, and receives it as available
   await expect(deviceShipRow).toBeVisible({ timeout: 15_000 })
   await expect(deviceShipRow.getByText('Perangkat', { exact: true })).toBeVisible()
   await shipDialog.locator('select').nth(0).selectOption('IN_TRANSIT')
-  const courierSelect = shipDialog.locator('select').nth(1)
-  const internalCourierValue = await courierSelect
-    .locator('option')
-    .filter({ hasText: 'Armada Internal' })
-    .first()
-    .getAttribute('value')
-  await courierSelect.selectOption(internalCourierValue as string)
+  await pickMasterOption(page, 'transfer-shipment-courier-select', 'Armada', 'Armada Internal', '/master/couriers')
   await shipDialog.getByRole('button', { name: 'Simpan & Berangkatkan' }).click()
   const shipSuccess = page.getByRole('dialog').filter({ hasText: 'Surat Jalan Berhasil Dibuat' }).last()
   await expect(shipSuccess).toBeVisible({ timeout: 15_000 })
@@ -1899,9 +1918,7 @@ test('manual DEVICE movement records a room relocation and is filterable by item
   await dialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
   await dialog.getByRole('button', { name: 'Hapus baris' }).first().click()
 
-  const deviceSelect = dialog.getByLabel('Pilih perangkat baris 1')
-  await expect(deviceSelect.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
-  await deviceSelect.selectOption(String(deviceId))
+  await pickMasterOption(page, 'movement-device-select-1', DEVICE_MOVEMENT_CODE, DEVICE_MOVEMENT_CODE, '/master/devices')
   const roomSelect = dialog.getByLabel('Ruangan tujuan baris 1')
   await expect(roomSelect.locator('option').nth(1)).toBeAttached({ timeout: 15_000 })
   await roomSelect.selectOption(String(roomId))
@@ -2053,7 +2070,7 @@ test('triage DEVICE counts strict Real ATP and offers only matching physical uni
   await signIn(page)
   await page.goto('/inventory/item-requests/triage')
   await expect(page.getByRole('heading', { name: 'Triage Permintaan Barang' })).toBeVisible()
-  await page.getByLabel('Filter cabang peminta triage').selectOption(String(TARGET_OUTLET_ID))
+  await pickOutletById(page, 'triage-filter-outlet', TARGET_OUTLET_ID)
   await page.getByPlaceholder('Nomor permintaan / item...').fill(TRIAGE_DEVICE_NAME)
 
   const row = page.locator('table tbody tr').filter({ hasText: TRIAGE_DEVICE_NAME }).first()
@@ -2073,6 +2090,18 @@ test('triage DEVICE counts strict Real ATP and offers only matching physical uni
   await expect(modal.getByLabel(`Pilih unit ${TRIAGE_IN_ROOM}`)).toHaveCount(0)
   await expect(modal.getByLabel(`Pilih unit ${TRIAGE_IN_USE}`)).toHaveCount(0)
   await expect(modal.getByText(/0 dari 2 unit dipilih/)).toBeVisible()
+
+  // Pencarian unit perangkat memakai AJAX 300 ms ke endpoint device-units.
+  const deviceSearch = modal.getByLabel(`Cari unit perangkat ${TRIAGE_DEVICE_NAME}`)
+  const searchRequest = page.waitForRequest(
+    (req) => req.url().includes('/inventory/item-requests/triage/device-units') && req.url().includes(`search=${TRIAGE_MATCH_A}`),
+  )
+  await deviceSearch.fill(TRIAGE_MATCH_A)
+  await searchRequest
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_A}`)).toBeVisible({ timeout: 15_000 })
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_B}`)).toHaveCount(0)
+  await deviceSearch.fill('')
+  await expect(modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_B}`)).toBeVisible({ timeout: 15_000 })
 
   await modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_A}`).check()
   await modal.getByLabel(`Pilih unit ${TRIAGE_MATCH_B}`).check()

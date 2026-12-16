@@ -20,7 +20,7 @@ import { formatDateTime } from '../catalog/format'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
-import { deviceApi } from '../master/device/api'
+import { DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem, TriageLineRow } from '../inventory/types'
 import { purchasingApi } from './api'
@@ -164,6 +164,7 @@ function PurchaseRequestsContent() {
   const toast = usePurchasingToast()
 
   const [departmentId, setDepartmentId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [urgency, setUrgency] = useState('')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
@@ -181,9 +182,13 @@ function PurchaseRequestsContent() {
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
 
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
+
   const filter: PurchaseRequestFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     department_id: departmentId,
     urgency,
     status,
@@ -268,6 +273,7 @@ function PurchaseRequestsContent() {
 
   const resetFilter = () => {
     setDepartmentId('')
+    setOutletFilter(activeOutletId ?? '')
     setUrgency('')
     setStatus('')
     setDateFrom('')
@@ -328,6 +334,20 @@ function PurchaseRequestsContent() {
                   </option>
                 ))}
               </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang Tujuan">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang permintaan pembelian"
+                testId="pr-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -730,7 +750,10 @@ function RequestFormModal({
         }
       : emptyHeader,
   )
-  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === outletId)?.company_id ?? null
+  const [destinationOutletId, setDestinationOutletId] = useState<number | ''>(
+    editing?.destination_outlet_id ?? outletId ?? '',
+  )
+  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === Number(destinationOutletId))?.company_id ?? null
   const defaultDepartmentId = options?.default_department_id ?? null
   const defaultCompanyId = outletCompanyId ?? options?.default_company_id ?? null
 
@@ -783,15 +806,12 @@ function RequestFormModal({
   const [selectedRequestLines, setSelectedRequestLines] = useState<Record<string, string>>({})
 
   const convertibleQuery = useQuery({
-    queryKey: ['convertible-item-request-lines', outletId],
-    queryFn: () => inventoryApi.listConvertibleItemRequestLines({ outlet_id: outletId ?? '' }),
-    enabled: mode === 'CONVERT' && !editing,
-  })
-
-  const deviceRefQuery = useQuery({
-    queryKey: ['purchasing-device-references'],
-    queryFn: () => deviceApi.list({ limit: 100 }),
-    staleTime: 60_000,
+    queryKey: ['convertible-item-request-lines', destinationOutletId],
+    queryFn: () =>
+      inventoryApi.listConvertibleItemRequestLines({
+        outlet_id: destinationOutletId === '' ? '' : destinationOutletId,
+      }),
+    enabled: mode === 'CONVERT' && !editing && destinationOutletId !== '',
   })
   const pcsUnit = (options?.units ?? []).find((unit) => unit.code.toUpperCase() === 'PCS') ?? (options?.units ?? [])[0]
   const pcsUnitId = pcsUnit?.id ?? 0
@@ -800,7 +820,7 @@ function RequestFormModal({
   const convertMutation = useMutation({
     mutationFn: () => {
       const selected = (convertibleQuery.data ?? []).filter((line) => selectedRequestLines[line.id] !== undefined)
-      const destination = (options?.outlets ?? []).find((outlet) => outlet.id === outletId) ?? null
+      const destination = (options?.outlets ?? []).find((outlet) => outlet.id === Number(destinationOutletId)) ?? null
       const urgencyRank: Record<string, number> = { NORMAL: 0, URGENT: 1, EMERGENCY: 2 }
       const urgency = selected.reduce(
         (best, line) => ((urgencyRank[line.urgency] ?? 0) > (urgencyRank[best] ?? 0) ? line.urgency : best),
@@ -814,7 +834,7 @@ function RequestFormModal({
       const expectedDate = neededDates.length > 0 && neededDates[0] >= today ? neededDates[0] : today
       return inventoryApi.bulkTriagePurchaseRequest({
         line_ids: Object.keys(selectedRequestLines),
-        destination_outlet_id: outletId,
+        destination_outlet_id: destinationOutletId === '' ? null : destinationOutletId,
         buyer_company_id: destination?.company_id ?? null,
         requesting_department_id: selected[0]?.requesting_department_id ?? null,
         urgency,
@@ -863,13 +883,13 @@ function RequestFormModal({
     mutationFn: async () => {
       if (!header.departmentId) throw new Error('Departemen wajib dipilih.')
       if (!header.companyId) throw new Error('PT pembeli wajib dipilih.')
-      if (!outletId) throw new Error('Cabang tujuan belum dipilih pada sesi aktif.')
+      if (!destinationOutletId) throw new Error('Cabang tujuan wajib dipilih.')
       if (header.expectedDate && header.expectedDate < todayISO()) {
         throw new Error('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
       }
       const payload: PurchaseRequestPayload = {
         requesting_department_id: Number(header.departmentId),
-        destination_outlet_id: outletId,
+        destination_outlet_id: Number(destinationOutletId),
         buyer_company_id: Number(header.companyId),
         purpose: header.purpose,
         urgency: header.urgency,
@@ -1000,8 +1020,15 @@ function RequestFormModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="Cabang Tujuan" hint="Mengikuti cabang aktif pada sesi Anda.">
-            <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+          <Field label="Cabang Tujuan" required>
+            <DebouncedOutletSelect
+              valueId={destinationOutletId}
+              onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang tujuan"
+              ariaLabel="Cabang Tujuan"
+              required
+              testId="pr-form-outlet"
+            />
           </Field>
           <Field label="Tujuan Permintaan" required>
             <SelectInput value={header.purpose} onChange={(event) => setHeader({ ...header, purpose: event.target.value })}>
@@ -1055,7 +1082,13 @@ function RequestFormModal({
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               <Field label="Cabang Tujuan Permintaan Pembelian">
-                <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+                <DebouncedOutletSelect
+                  valueId={destinationOutletId}
+                  onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+                  placeholder="Pilih cabang tujuan"
+                  ariaLabel="Cabang tujuan konversi permintaan"
+                  testId="pr-convert-outlet"
+                />
               </Field>
               <Field label="Catatan">
                 <TextInput value={header.notes} onChange={(event) => setHeader({ ...header, notes: event.target.value })} placeholder="Keterangan tambahan (opsional)" />
@@ -1142,36 +1175,26 @@ function RequestFormModal({
                   <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
                     <div className="lg:col-span-4">
                       <Field label="Spesifikasi Acuan">
-                        <SelectInput
-                          aria-label={`Spesifikasi acuan perangkat baris ${index + 1}`}
-                          value={line.device.reference_device_id ?? ''}
-                          onChange={(event) => {
-                            const selectedId = event.target.value === '' ? null : Number(event.target.value)
-                            if (selectedId === null) {
+                        <DebouncedDeviceSelect
+                          mode="spec"
+                          valueId={line.device.reference_device_id}
+                          onChange={(reference) => {
+                            if (!reference) {
                               updateDevice({ reference_device_id: null })
                               return
                             }
-                            const reference = (deviceRefQuery.data?.data ?? []).find((device) => device.id === selectedId)
-                            if (!reference) {
-                              updateDevice({ reference_device_id: selectedId })
-                              return
-                            }
                             updateDevice({
-                              reference_device_id: selectedId,
+                              reference_device_id: reference.id,
                               device_type: reference.device_type || 'MEDICAL',
                               device_name: reference.device_name || '',
                               device_brand: reference.brand ?? '',
                               device_model: reference.model_name ?? '',
                             })
                           }}
-                        >
-                          <option value="">Tulis spesifikasi baru</option>
-                          {(deviceRefQuery.data?.data ?? []).map((device) => (
-                            <option key={device.id} value={device.id}>
-                              {[device.device_code, device.device_name, device.serial_number].filter(Boolean).join(' · ')}
-                            </option>
-                          ))}
-                        </SelectInput>
+                          placeholder="Tulis spesifikasi baru atau cari perangkat..."
+                          ariaLabel={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                          testId={`pr-device-ref-${index + 1}`}
+                        />
                       </Field>
                     </div>
                     <div className="lg:col-span-2">
@@ -1255,7 +1278,7 @@ function RequestFormModal({
               <div className="md:col-span-5">
                 <Field label={`Item ${index + 1}`} required>
                   <DebouncedItemSelect
-                    outletId={outletId ?? ''}
+                    outletId={destinationOutletId}
                     value={line.item}
                     onChange={(item) =>
                       updateLine(line.key, {

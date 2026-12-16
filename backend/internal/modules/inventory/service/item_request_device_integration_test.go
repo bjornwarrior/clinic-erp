@@ -168,7 +168,7 @@ func TestDeviceRealATPStrictSpecificationAndPurchaseRequestNormalization(t *test
 		t.Fatalf("Real ATP perangkat baru tanpa unit cocok harus 0, dapat %s", triage.Items[0].RealATP.String())
 	}
 
-	units, err := svc.ListTriageDeviceUnits(ctx, lineID, f.CentralID)
+	units, err := svc.ListTriageDeviceUnits(ctx, lineID, f.CentralID, "")
 	if err != nil {
 		t.Fatalf("daftar unit perangkat: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestDeviceRealATPSpecificationPickerAndBulkTransferAllocation(t *testing.T)
 		t.Fatalf("Real ATP ketat harus 2, dapat %s", triage.Items[0].RealATP.String())
 	}
 
-	units, err := svc.ListTriageDeviceUnits(ctx, lineID, f.CentralID)
+	units, err := svc.ListTriageDeviceUnits(ctx, lineID, f.CentralID, "")
 	if err != nil {
 		t.Fatalf("daftar unit perangkat: %v", err)
 	}

@@ -6,7 +6,9 @@ import { FileText, Truck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
+import { DebouncedCourierSelect } from '../../components/ui/DebouncedMasterSelect'
 import { Badge, Button, Field, LoadingBlock, SelectInput, TextInput } from '../catalog/ui'
+import type { Courier } from '../master/courier/types'
 import { deliveryApi } from '../delivery/api'
 import { formatDateID, formatQty, formatRupiah, toNumber } from '../delivery/format'
 import type { ShipmentInput, ShipmentItemInput } from '../delivery/types'
@@ -44,7 +46,8 @@ export function TransferShipmentModal({
   })
   const reference = referenceQuery.data
 
-  const [courierId, setCourierId] = useState<number | ''>('')
+  const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
+  const courierId = selectedCourier?.id ?? ''
   const [companyId, setCompanyId] = useState<number | ''>('')
   const [driverName, setDriverName] = useState('')
   const [driverPhone, setDriverPhone] = useState('')
@@ -110,8 +113,6 @@ export function TransferShipmentModal({
       }),
     )
   }, [reference])
-
-  const selectedCourier = options?.couriers.find((courier) => courier.id === courierId)
 
   useEffect(() => {
     if (!selectedCourier || selectedCourier.courier_type !== 'INTERNAL') return
@@ -293,20 +294,14 @@ export function TransferShipmentModal({
             <TextInput value={transfer.target_outlet_name} readOnly disabled />
           </Field>
           <Field label="Kurir" required>
-            <SelectInput
-              value={courierId}
-              onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}
-            >
-              <option value="">Pilih kurir</option>
-              {(options?.couriers ?? []).map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}
-                  {courier.courier_type === 'INTERNAL'
-                    ? ` · Armada Internal${courier.vehicle_plate_number ? ` (${courier.vehicle_plate_number})` : ''}`
-                    : ' · Ekspedisi Eksternal'}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              value={selectedCourier}
+              onChange={setSelectedCourier}
+              placeholder="Cari nama kurir, pengemudi, atau nomor polisi..."
+              ariaLabel="Pilih kurir surat jalan transfer"
+              required
+              testId="transfer-shipment-courier-select"
+            />
           </Field>
           <Field label="PT Pengirim" required>
             <SelectInput

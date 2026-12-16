@@ -32,7 +32,7 @@ import {
 } from '../catalog/ui'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
-import { deviceApi } from '../master/device/api'
+import { DebouncedDeviceSelect, DebouncedOutletSelect, DebouncedVendorSelect } from '../../components/ui/DebouncedMasterSelect'
 import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem } from '../inventory/types'
 import { purchasingApi } from './api'
@@ -205,6 +205,7 @@ function PurchaseOrdersContent() {
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -219,9 +220,13 @@ function PurchaseOrdersContent() {
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
 
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
+
   const filter: PurchaseOrderFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     vendor_id: vendorId,
     buyer_company_id: companyId,
     status,
@@ -282,6 +287,7 @@ function PurchaseOrdersContent() {
   const resetFilter = () => {
     setVendorId('')
     setCompanyId('')
+    setOutletFilter(activeOutletId ?? '')
     setStatus('')
     setDateFrom('')
     setDateTo('')
@@ -325,21 +331,16 @@ function PurchaseOrdersContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Pemasok">
-              <SelectInput
-                aria-label="Filter pemasok"
-                value={vendorId}
-                onChange={(event) => {
-                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedVendorSelect
+                valueId={vendorId}
+                onChange={(vendor) => {
+                  setVendorId(vendor?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua pemasok</option>
-                {(options?.vendors ?? []).map((vendor) => (
-                  <option key={vendor.id} value={vendor.id}>
-                    {vendor.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Pemasok"
+                ariaLabel="Filter pemasok"
+                testId="po-filter-vendor"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -359,6 +360,20 @@ function PurchaseOrdersContent() {
                   </option>
                 ))}
               </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang Tujuan">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang pesanan"
+                testId="po-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -824,6 +839,7 @@ function OrderFormModal({
 }) {
   const [mode, setMode] = useState<'conversion' | 'direct'>('conversion')
   const [vendorId, setVendorId] = useState('')
+  const [destinationOutletId, setDestinationOutletId] = useState<number | ''>(outletId ?? '')
   const [companyId, setCompanyId] = useState('')
   const [expectedDate, setExpectedDate] = useState('')
   const [paymentTerms, setPaymentTerms] = useState('')
@@ -832,7 +848,7 @@ function OrderFormModal({
   const [lines, setLines] = useState<OrderLine[]>([])
   const [error, setError] = useState<string | null>(null)
 
-  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === outletId)?.company_id ?? null
+  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === Number(destinationOutletId))?.company_id ?? null
   const defaultCompanyId = outletCompanyId ?? options?.default_company_id ?? null
 
   useEffect(() => {
@@ -840,17 +856,12 @@ function OrderFormModal({
   }, [defaultCompanyId])
 
   const approvedQuery = useQuery({
-    queryKey: ['purchasing-approved-requests', outletId],
-    queryFn: () => purchasingApi.approvedRequests(outletId),
-    enabled: mode === 'conversion',
+    queryKey: ['purchasing-approved-requests', destinationOutletId],
+    queryFn: () => purchasingApi.approvedRequests(destinationOutletId === '' ? null : destinationOutletId),
+    enabled: mode === 'conversion' && destinationOutletId !== '',
   })
   const approvedRequests = approvedQuery.data ?? []
 
-  const deviceRefQuery = useQuery({
-    queryKey: ['purchasing-device-references'],
-    queryFn: () => deviceApi.list({ limit: 100 }),
-    staleTime: 60_000,
-  })
   const pcsUnit = (options?.units ?? []).find((unit) => unit.code.toUpperCase() === 'PCS') ?? (options?.units ?? [])[0]
   const pcsUnitId = pcsUnit?.id ?? 0
   const pcsUnitName = pcsUnit?.name ?? 'PCS'
@@ -891,7 +902,7 @@ function OrderFormModal({
     mutationFn: async () => {
       if (!vendorId) throw new Error('Pemasok wajib dipilih.')
       if (!companyId) throw new Error('PT pembeli wajib dipilih.')
-      if (!outletId) throw new Error('Cabang tujuan belum dipilih pada sesi aktif.')
+      if (!destinationOutletId) throw new Error('Cabang tujuan wajib dipilih.')
       if (lines.length === 0) throw new Error('Pesanan minimal memiliki satu item.')
       if (expectedDate && expectedDate < todayISO()) {
         throw new Error('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
@@ -899,7 +910,7 @@ function OrderFormModal({
       const payload: PurchaseOrderPayload = {
         vendor_id: Number(vendorId),
         buyer_company_id: Number(companyId),
-        destination_outlet_id: outletId,
+        destination_outlet_id: Number(destinationOutletId),
         purchase_request_ids: mode === 'conversion' ? selectedRequestIds : [],
         currency_code: 'IDR',
         exchange_rate: 1,
@@ -1014,14 +1025,14 @@ function OrderFormModal({
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Pemasok" required>
-            <SelectInput aria-label="Pemasok" value={vendorId} onChange={(event) => setVendorId(event.target.value)}>
-              <option value="">Pilih pemasok</option>
-              {(options?.vendors ?? []).map((vendor) => (
-                <option key={vendor.id} value={vendor.id}>
-                  {vendor.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedVendorSelect
+              valueId={vendorId ? Number(vendorId) : null}
+              onChange={(vendor) => setVendorId(vendor ? String(vendor.id) : '')}
+              placeholder="Pilih pemasok"
+              ariaLabel="Pemasok"
+              required
+              testId="po-form-vendor"
+            />
           </Field>
           <Field label="PT Pembeli" required>
             <SelectInput value={companyId} onChange={(event) => setCompanyId(event.target.value)}>
@@ -1033,8 +1044,15 @@ function OrderFormModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="Cabang Tujuan" hint="Mengikuti cabang aktif pada sesi Anda.">
-            <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+          <Field label="Cabang Tujuan" required>
+            <DebouncedOutletSelect
+              valueId={destinationOutletId}
+              onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang tujuan"
+              ariaLabel="Cabang Tujuan"
+              required
+              testId="po-form-outlet"
+            />
           </Field>
           <Field label="Perlu Tiba" hint="Tidak boleh lebih awal dari hari ini.">
             <TextInput
@@ -1159,23 +1177,17 @@ function OrderFormModal({
                         <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
                           <div className="lg:col-span-4">
                             <Field label="Spesifikasi Acuan">
-                              <SelectInput
-                                aria-label={`Spesifikasi acuan perangkat baris ${index + 1}`}
-                                value={line.device.reference_device_id ?? ''}
-                                onChange={(event) => {
-                                  const selectedId = event.target.value === '' ? null : Number(event.target.value)
-                                  if (selectedId === null) {
-                                    updateLine(line.key, { device: { ...line.device, reference_device_id: null } })
-                                    return
-                                  }
-                                  const reference = (deviceRefQuery.data?.data ?? []).find((device) => device.id === selectedId)
+                              <DebouncedDeviceSelect
+                                mode="spec"
+                                valueId={line.device.reference_device_id}
+                                onChange={(reference) => {
                                   if (!reference) {
-                                    updateLine(line.key, { device: { ...line.device, reference_device_id: selectedId } })
+                                    updateLine(line.key, { device: { ...line.device, reference_device_id: null } })
                                     return
                                   }
                                   updateLine(line.key, {
                                     device: {
-                                      reference_device_id: selectedId,
+                                      reference_device_id: reference.id,
                                       device_type: reference.device_type || 'MEDICAL',
                                       device_name: reference.device_name || '',
                                       device_brand: reference.brand ?? '',
@@ -1184,14 +1196,10 @@ function OrderFormModal({
                                     itemName: reference.device_name || line.itemName,
                                   })
                                 }}
-                              >
-                                <option value="">Tulis spesifikasi baru</option>
-                                {(deviceRefQuery.data?.data ?? []).map((device) => (
-                                  <option key={device.id} value={device.id}>
-                                    {[device.device_code, device.device_name, device.serial_number].filter(Boolean).join(' · ')}
-                                  </option>
-                                ))}
-                              </SelectInput>
+                                placeholder="Tulis spesifikasi baru atau cari perangkat..."
+                                ariaLabel={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                                testId={`po-device-ref-${index + 1}`}
+                              />
                             </Field>
                           </div>
                           <div className="lg:col-span-2">
@@ -1263,7 +1271,7 @@ function OrderFormModal({
                       </div>
                     ) : mode === 'direct' ? (
                       <DebouncedItemSelect
-                        outletId={outletId ?? ''}
+                        outletId={destinationOutletId}
                         value={line.item && line.item.item_name ? line.item : null}
                         onChange={(item) => {
                           if (!item) {

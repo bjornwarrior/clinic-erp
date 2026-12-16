@@ -3,6 +3,7 @@ import { ArrowRightLeft, Boxes, Search, ShoppingCart, Sparkles } from 'lucide-re
 import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import {
   Alert,
@@ -214,16 +215,13 @@ function ItemRequestTriageContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Cabang Peminta">
-              <SelectInput
-                value={outletId}
-                aria-label="Filter cabang peminta triage"
-                onChange={(event) => { setOutletId(event.target.value === '' ? '' : Number(event.target.value)); setPage(1) }}
-              >
-                <option value="">Cabang aktif</option>
-                {(options?.outlets ?? []).map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                ))}
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={outletId}
+                onChange={(outlet) => { setOutletId(outlet?.id ?? ''); setPage(1) }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang peminta triage"
+                testId="triage-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -461,8 +459,6 @@ function BulkTriageModal({
   const [notes, setNotes] = useState('')
   const [devicePicks, setDevicePicks] = useState<Record<string, number[]>>({})
 
-  const centralOutlets = options.outlets.filter((outlet) => outlet.is_central_warehouse)
-  const otherOutlets = options.outlets.filter((outlet) => !outlet.is_central_warehouse)
   const deviceRows = mode === 'TRANSFER' ? selectedRows.filter((row) => row.item_type === 'DEVICE') : []
   const incompleteDeviceLines = deviceRows.filter(
     (row) => (devicePicks[row.id]?.length ?? 0) !== Math.floor(row.quantity_remaining),
@@ -506,39 +502,24 @@ function BulkTriageModal({
       <div className="space-y-4">
         {mode === 'PURCHASE_REQUEST' ? (
           <Field label="Cabang Tujuan Permintaan Pembelian" required>
-            <SelectInput value={destinationId} onChange={(event) => setDestinationId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih cabang tujuan</option>
-              {centralOutlets.length > 0 && (
-                <optgroup label="Gudang Pusat">
-                  {centralOutlets.map((outlet) => (
-                    <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="Cabang Lain">
-                {otherOutlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                ))}
-              </optgroup>
-            </SelectInput>
+            <DebouncedOutletSelect
+              valueId={destinationId}
+              onChange={(outlet) => setDestinationId(outlet?.id ?? '')}
+              placeholder="Pilih cabang tujuan"
+              ariaLabel="Cabang tujuan permintaan pembelian"
+              required
+              testId="triage-bulk-destination-outlet"
+            />
           </Field>
         ) : (
           <Field label="Cabang Sumber Acuan">
-            <SelectInput value={sourceId} onChange={(event) => setSourceId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Otomatis per cabang peminta</option>
-              {centralOutlets.length > 0 && (
-                <optgroup label="Gudang Pusat">
-                  {centralOutlets.map((outlet) => (
-                    <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="Cabang Lain">
-                {otherOutlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                ))}
-              </optgroup>
-            </SelectInput>
+            <DebouncedOutletSelect
+              valueId={sourceId}
+              onChange={(outlet) => setSourceId(outlet?.id ?? '')}
+              placeholder="Otomatis per cabang peminta"
+              ariaLabel="Cabang sumber acuan transfer massal"
+              testId="triage-bulk-source-outlet"
+            />
           </Field>
         )}
         {deviceRows.length > 0 && (
@@ -589,9 +570,15 @@ function BulkDeviceUnitPicker({
   selected: number[]
   onToggle: (deviceId: number) => void
 }) {
+  const [searchInput, setSearchInput] = useState('')
+  const [search, setSearch] = useState('')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(searchInput.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [searchInput])
   const unitsQuery = useQuery({
-    queryKey: ['triage-device-units', line.id, sourceOutletId],
-    queryFn: () => inventoryApi.listTriageDeviceUnits({ line_id: line.id, source_outlet_id: sourceOutletId }),
+    queryKey: ['triage-device-units', line.id, sourceOutletId, search],
+    queryFn: () => inventoryApi.listTriageDeviceUnits({ line_id: line.id, source_outlet_id: sourceOutletId, search }),
   })
   const units = unitsQuery.data ?? []
   const needed = Math.floor(line.quantity_remaining)
@@ -610,6 +597,17 @@ function BulkDeviceUnitPicker({
       <p className="mb-1.5 text-[10px] text-[var(--text-secondary)]">
         {[deviceTypeLabel(line.device_type), line.device_brand, line.device_model].filter(Boolean).join(' · ') || 'Perangkat'}
       </p>
+      <div className="relative mb-2">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+        <TextInput
+          value={searchInput}
+          onChange={(event) => setSearchInput(event.target.value)}
+          placeholder="Cari kode, nama, atau nomor seri perangkat..."
+          className="pl-8 text-xs"
+          aria-label={`Cari unit perangkat ${line.item_name}`}
+          data-testid={`triage-device-search-${line.id}`}
+        />
+      </div>
       {unitsQuery.isLoading ? (
         <p className="text-[11px] text-[var(--text-secondary)]">Memuat unit perangkat...</p>
       ) : units.length === 0 ? (
@@ -679,8 +677,6 @@ function FulfillModal({
   busy: boolean
 }) {
   const central = options.central_warehouse ?? options.outlets.find((outlet) => outlet.is_central_warehouse) ?? null
-  const centralOutlets = options.outlets.filter((outlet) => outlet.is_central_warehouse)
-  const otherOutlets = options.outlets.filter((outlet) => !outlet.is_central_warehouse)
   const [draft, setDraft] = useState<FulfillDraft>({
     channel: 'STOCK_TRANSFER',
     quantity: String(Math.min(line.quantity_remaining, Math.max(0, line.real_atp)) || line.quantity_remaining),
@@ -691,6 +687,13 @@ function FulfillModal({
     deviceIds: [],
   })
 
+  const [deviceSearchInput, setDeviceSearchInput] = useState('')
+  const [deviceSearch, setDeviceSearch] = useState('')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDeviceSearch(deviceSearchInput.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [deviceSearchInput])
+
   const sourceOutletId = draft.channel === 'STOCK_TRANSFER' ? draft.sourceOutletId : central?.id ?? ''
   const isDevice = line.item_type === 'DEVICE'
   const substituted = useMemo(() => {
@@ -700,11 +703,12 @@ function FulfillModal({
   }, [draft.fulfilledItem, line, isDevice])
 
   const deviceAvailability = useQuery({
-    queryKey: ['triage-device-units', line.id, sourceOutletId],
+    queryKey: ['triage-device-units', line.id, sourceOutletId, deviceSearch],
     queryFn: () =>
       inventoryApi.listTriageDeviceUnits({
         line_id: line.id,
         source_outlet_id: sourceOutletId,
+        search: deviceSearch,
       }),
     enabled: isDevice && draft.channel === 'STOCK_TRANSFER',
   })
@@ -771,24 +775,13 @@ function FulfillModal({
           </Field>
           {draft.channel === 'STOCK_TRANSFER' && (
             <Field label="Sumber Stok">
-              <SelectInput
-                value={draft.sourceOutletId}
-                onChange={(event) => setDraft((current) => ({ ...current, sourceOutletId: event.target.value === '' ? '' : Number(event.target.value) }))}
-              >
-                <option value="">Pilih gudang sumber</option>
-                {centralOutlets.length > 0 && (
-                  <optgroup label="Gudang Pusat">
-                    {centralOutlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name} (Gudang Pusat)</option>
-                    ))}
-                  </optgroup>
-                )}
-                <optgroup label="Cabang Lain">
-                  {otherOutlets.map((outlet) => (
-                    <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                  ))}
-                </optgroup>
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={draft.sourceOutletId}
+                onChange={(outlet) => setDraft((current) => ({ ...current, sourceOutletId: outlet?.id ?? '' }))}
+                placeholder="Pilih gudang sumber"
+                ariaLabel="Sumber stok pemenuhan"
+                testId="triage-fulfill-source-outlet"
+              />
             </Field>
           )}
           {isDevice ? (
@@ -825,6 +818,17 @@ function FulfillModal({
               <Badge tone={availableDevices.length > 0 ? 'success' : 'danger'}>
                 {draft.deviceIds.length} dari {formatNumber(Number(draft.quantity) || 0)} unit dipilih
               </Badge>
+            </div>
+            <div className="relative mb-2">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+              <TextInput
+                value={deviceSearchInput}
+                onChange={(event) => setDeviceSearchInput(event.target.value)}
+                placeholder="Cari kode, nama, atau nomor seri perangkat..."
+                className="pl-8 text-xs"
+                aria-label={`Cari unit perangkat ${line.item_name}`}
+                data-testid={`triage-device-search-${line.id}`}
+              />
             </div>
             {deviceAvailability.isLoading ? (
               <p className="text-xs text-[var(--text-secondary)]">Memuat unit perangkat...</p>

@@ -160,6 +160,7 @@ type GoodsReceiptFilter struct {
 	Search               string `query:"search"`
 	OutletID             *int   `query:"outlet_id"`
 	VendorID             *int   `query:"vendor_id"`
+	CourierID            *int   `query:"courier_id"`
 	CostAllocationMethod string `query:"cost_allocation_method"`
 	Status               string `query:"status"`
 	DateFrom             string `query:"date_from"`

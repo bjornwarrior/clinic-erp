@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDate, formatDateTime, formatNumber } from '../catalog/format'
 import {
@@ -25,6 +26,7 @@ import { DebouncedItemSelect } from './ItemPicker'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
 import { deviceApi } from '../master/device/api'
 import { deviceTypeLabel } from '../master/device/labels'
+import type { Device } from '../master/device/types'
 import type {
   FEFORequestPayload,
   FEFOResult,
@@ -89,7 +91,6 @@ export function InventoryMovementsPage() {
   const [movementOpen, setMovementOpen] = useState(Boolean(quickItem))
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
 
-  const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
   const filter: MovementFilter = {
     outlet_id: outletId,
     item_type: itemType,
@@ -145,7 +146,7 @@ export function InventoryMovementsPage() {
         }
       />
 
-      <FEFOPreviewCard outletOptions={optionsQuery.data?.outlets ?? []} defaultOutletId={outletId} />
+      <FEFOPreviewCard defaultOutletId={outletId} />
 
       <SectionCard
         title="Filter Kartu Stok"
@@ -154,21 +155,16 @@ export function InventoryMovementsPage() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-2">
             <Field label="Cabang">
-              <SelectInput
-                aria-label="Filter cabang"
-                value={outletId}
-                onChange={(event) => {
-                  setOutletId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedOutletSelect
+                valueId={outletId}
+                onChange={(outlet) => {
+                  setOutletId(outlet?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua cabang</option>
-                {(optionsQuery.data?.outlets ?? []).map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang"
+                testId="movement-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -327,7 +323,6 @@ export function InventoryMovementsPage() {
 
       {movementOpen && (
         <MovementDialog
-          outletOptions={optionsQuery.data?.outlets ?? []}
           defaultOutletId={outletId}
           onClose={() => setMovementOpen(false)}
         />
@@ -435,13 +430,7 @@ function directionFromType(type: string): 'IN' | 'OUT' {
   return SUGGESTED_DIRECTION[type] ?? 'OUT'
 }
 
-function FEFOPreviewCard({
-  outletOptions,
-  defaultOutletId,
-}: {
-  outletOptions: Array<{ id: number; name: string }>
-  defaultOutletId: number | ''
-}) {
+function FEFOPreviewCard({ defaultOutletId }: { defaultOutletId: number | '' }) {
   const [outletId, setOutletId] = useState<number | ''>(defaultOutletId)
   const [itemType, setItemType] = useState<InventoryItemType>('PRODUCT')
   const [item, setItem] = useState<SearchItem | null>(null)
@@ -480,14 +469,13 @@ function FEFOPreviewCard({
       <div className="grid gap-3 lg:grid-cols-12 lg:items-end">
         <div className="lg:col-span-3">
           <Field label="Cabang">
-            <SelectInput value={outletId} onChange={(event) => setOutletId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih cabang...</option>
-              {outletOptions.map((outlet) => (
-                <option key={outlet.id} value={outlet.id}>
-                  {outlet.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedOutletSelect
+              valueId={outletId}
+              onChange={(outlet) => setOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang..."
+              ariaLabel="Cabang simulasi FEFO"
+              testId="fefo-outlet-select"
+            />
           </Field>
         </div>
         <div className="lg:col-span-2">
@@ -627,6 +615,7 @@ interface MovementRowForm {
   itemType: RequestItemType
   item: SearchItem | null
   deviceId: number | ''
+  device: Device | null
   roomId: number | ''
   unitId: number | ''
   quantity: string
@@ -641,6 +630,7 @@ function emptyMovementRow(index: number): MovementRowForm {
     itemType: 'PRODUCT',
     item: null,
     deviceId: '',
+    device: null,
     roomId: '',
     unitId: '',
     quantity: '',
@@ -651,11 +641,9 @@ function emptyMovementRow(index: number): MovementRowForm {
 }
 
 function MovementDialog({
-  outletOptions,
   defaultOutletId,
   onClose,
 }: {
-  outletOptions: Array<{ id: number; name: string }>
   defaultOutletId: number | ''
   onClose: () => void
 }) {
@@ -673,18 +661,6 @@ function MovementDialog({
   const movementTypeOptions = hasDevice ? DEVICE_MOVEMENT_TYPES : MOVEMENT_TYPES
 
   const deviceStatusFilter = movementType === 'MAINTENANCE_IN' ? 'MAINTENANCE' : 'AVAILABLE'
-  const deviceQuery = useQuery({
-    queryKey: ['inventory-movement-devices', outletId, deviceStatusFilter],
-    queryFn: () =>
-      deviceApi.list({
-        outlet_id: outletId === '' ? '' : Number(outletId),
-        operational_status: deviceStatusFilter,
-        limit: 100,
-      }),
-    enabled: outletId !== '',
-    staleTime: 15_000,
-  })
-  const availableDevices = deviceQuery.data?.data ?? []
 
   const roomQuery = useQuery({
     queryKey: ['inventory-movement-rooms', outletId],
@@ -796,14 +772,17 @@ function MovementDialog({
         <div className="grid gap-4 lg:grid-cols-12">
           <div className="lg:col-span-3">
             <Field label="Cabang" required>
-              <SelectInput value={outletId} onChange={(event) => setOutletId(event.target.value === '' ? '' : Number(event.target.value))}>
-                <option value="">Pilih cabang...</option>
-                {outletOptions.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={outletId}
+                onChange={(outlet) => {
+                  setOutletId(outlet?.id ?? '')
+                  setRows((prev) => prev.map((row) => (row.itemType === 'DEVICE' ? { ...row, deviceId: '', device: null, roomId: '' } : row)))
+                }}
+                placeholder="Pilih cabang..."
+                ariaLabel="Cabang mutasi manual"
+                required
+                testId="movement-form-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-3">
@@ -858,7 +837,7 @@ function MovementDialog({
                           const nextType = event.target.value as RequestItemType
                           const nextRows = rows.map((candidate) =>
                             candidate.key === row.key
-                              ? { ...candidate, itemType: nextType, item: null, deviceId: '' as const, roomId: '' as const, unitId: '' as const, quantity: nextType === 'DEVICE' ? '1' : '' }
+                              ? { ...candidate, itemType: nextType, item: null, deviceId: '' as const, device: null, roomId: '' as const, unitId: '' as const, quantity: nextType === 'DEVICE' ? '1' : '' }
                               : candidate,
                           )
                           setRows(nextRows)
@@ -887,23 +866,21 @@ function MovementDialog({
                   <div className="lg:col-span-5">
                     {row.itemType === 'DEVICE' ? (
                       <Field label="Perangkat" required>
-                        <SelectInput
-                          aria-label={`Pilih perangkat baris ${index + 1}`}
-                          value={row.deviceId}
-                          onChange={(event) => updateRow(row.key, { deviceId: event.target.value === '' ? '' : Number(event.target.value) })}
+                        <DebouncedDeviceSelect
+                          mode="unit"
+                          value={row.device}
+                          valueId={row.deviceId}
+                          outletId={outletId}
+                          operationalStatus={deviceStatusFilter}
+                          excludeDeviceIds={rows
+                            .filter((other) => other.key !== row.key && other.deviceId !== '')
+                            .map((other) => Number(other.deviceId))}
+                          onChange={(device) => updateRow(row.key, { deviceId: device?.id ?? '', device })}
+                          placeholder={outletId === '' ? 'Pilih cabang dahulu' : 'Pilih unit perangkat...'}
+                          ariaLabel={`Pilih perangkat baris ${index + 1}`}
                           disabled={outletId === ''}
-                        >
-                          <option value="">{outletId === '' ? 'Pilih cabang dahulu' : 'Pilih unit perangkat...'}</option>
-                          {availableDevices
-                            .filter((device) => rows.every((other) => other.key === row.key || other.deviceId !== device.id))
-                            .map((device) => (
-                              <option key={device.id} value={device.id}>
-                                {[device.device_code, device.device_name, device.serial_number, deviceTypeLabel(device.device_type)]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </option>
-                            ))}
-                        </SelectInput>
+                          testId={`movement-device-select-${index + 1}`}
+                        />
                       </Field>
                     ) : (
                       <Field label="Item" required>

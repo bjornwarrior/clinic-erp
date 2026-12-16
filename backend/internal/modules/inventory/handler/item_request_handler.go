@@ -202,7 +202,8 @@ func (h *Handler) ListTriageDeviceUnits(c echo.Context) error {
 		}
 		sourceOutletID = parsed
 	}
-	units, err := h.service.ListTriageDeviceUnits(c.Request().Context(), lineID, sourceOutletID)
+	search := strings.TrimSpace(c.QueryParam("search"))
+	units, err := h.service.ListTriageDeviceUnits(c.Request().Context(), lineID, sourceOutletID, search)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal memuat daftar unit perangkat")
 	}

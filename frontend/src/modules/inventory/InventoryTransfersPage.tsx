@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedCourierSelect, DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatNumber, formatRupiah, todayDateInput } from '../catalog/format'
 import {
@@ -25,10 +26,10 @@ import { DebouncedItemSelect } from './ItemPicker'
 import { nextSortState, SortableHeader } from './SortableHeader'
 import { TransferShipmentModal } from './TransferShipmentModal'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
-import { deviceApi } from '../master/device/api'
+import type { Device } from '../master/device/types'
+import type { Courier } from '../master/courier/types'
 import { deviceTypeLabel } from '../master/device/labels'
 import type {
-  InventoryOption,
   RequestItemType,
   SearchItem,
   TransferFilter,
@@ -111,8 +112,6 @@ export function InventoryTransfersPage() {
     }
   }, [searchParams, setSearchParams])
 
-  const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
-  const outlets = optionsQuery.data?.outlets ?? []
 
   const filter: TransferFilter = {
     search,
@@ -198,40 +197,30 @@ export function InventoryTransfersPage() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-2">
             <Field label="Cabang Asal">
-              <SelectInput
-                aria-label="Filter cabang asal"
-                value={sourceOutletId}
-                onChange={(event) => {
-                  setSourceOutletId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedOutletSelect
+                valueId={sourceOutletId}
+                onChange={(outlet) => {
+                  setSourceOutletId(outlet?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua cabang asal</option>
-                {outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Cabang Asal"
+                ariaLabel="Filter cabang asal"
+                testId="transfer-filter-source-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
             <Field label="Cabang Tujuan">
-              <SelectInput
-                aria-label="Filter cabang tujuan"
-                value={targetOutletId}
-                onChange={(event) => {
-                  setTargetOutletId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedOutletSelect
+                valueId={targetOutletId}
+                onChange={(outlet) => {
+                  setTargetOutletId(outlet?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua cabang tujuan</option>
-                {outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Cabang Tujuan"
+                ariaLabel="Filter cabang tujuan"
+                testId="transfer-filter-target-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -407,7 +396,6 @@ export function InventoryTransfersPage() {
 
       {createOpen && (
         <CreateTransferDialog
-          outlets={outlets}
           defaultSourceId={sourceOutletId === '' ? activeOutletId ?? '' : sourceOutletId}
           seed={createSeed}
           onClose={() => {
@@ -427,21 +415,20 @@ interface TransferItemForm {
   itemType: RequestItemType
   item: SearchItem | null
   deviceId: number | ''
+  device: Device | null
   unitId: number | ''
   quantity: string
 }
 
 function emptyTransferItem(index: number): TransferItemForm {
-  return { key: `trf-${Date.now()}-${index}`, itemType: 'PRODUCT', item: null, deviceId: '', unitId: '', quantity: '' }
+  return { key: `trf-${Date.now()}-${index}`, itemType: 'PRODUCT', item: null, deviceId: '', device: null, unitId: '', quantity: '' }
 }
 
 function CreateTransferDialog({
-  outlets,
   defaultSourceId,
   seed,
   onClose,
 }: {
-  outlets: InventoryOption[]
   defaultSourceId: number | ''
   seed?: TransferCreateSeed | null
   onClose: () => void
@@ -459,6 +446,7 @@ function CreateTransferDialog({
           itemType: 'DEVICE' as const,
           item: null,
           deviceId,
+          device: null,
           unitId: '',
           quantity: '1',
         }))
@@ -467,19 +455,6 @@ function CreateTransferDialog({
   const [error, setError] = useState<string | null>(null)
   const goodsReceiptId = seed?.goodsReceiptId ?? ''
   const itemRequestId = seed?.itemRequestId ?? ''
-
-  const deviceQuery = useQuery({
-    queryKey: ['inventory-transfer-devices', sourceOutletId],
-    queryFn: () =>
-      deviceApi.list({
-        outlet_id: sourceOutletId === '' ? '' : Number(sourceOutletId),
-        operational_status: 'AVAILABLE',
-        limit: 100,
-      }),
-    enabled: sourceOutletId !== '',
-    staleTime: 15_000,
-  })
-  const availableDevices = deviceQuery.data?.data ?? []
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -575,36 +550,29 @@ function CreateTransferDialog({
         <div className="grid gap-4 lg:grid-cols-12">
           <div className="lg:col-span-4">
             <Field label="Cabang Asal" htmlFor="transfer-source-outlet" required>
-              <SelectInput
-                id="transfer-source-outlet"
-                value={sourceOutletId}
-                onChange={(event) => setSourceOutletId(event.target.value === '' ? '' : Number(event.target.value))}
-              >
-                <option value="">Pilih cabang asal...</option>
-                {outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={sourceOutletId}
+                onChange={(outlet) => {
+                  setSourceOutletId(outlet?.id ?? '')
+                  setRows((prev) => prev.map((row) => (row.itemType === 'DEVICE' ? { ...row, deviceId: '', device: null } : row)))
+                }}
+                placeholder="Pilih cabang asal..."
+                ariaLabel="Cabang asal transfer"
+                required
+                testId="transfer-form-source-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-4">
             <Field label="Cabang Tujuan" htmlFor="transfer-target-outlet" required>
-              <SelectInput
-                id="transfer-target-outlet"
-                value={targetOutletId}
-                onChange={(event) => setTargetOutletId(event.target.value === '' ? '' : Number(event.target.value))}
-              >
-                <option value="">Pilih cabang tujuan...</option>
-                {outlets
-                  .filter((outlet) => Number(outlet.id) !== Number(sourceOutletId))
-                  .map((outlet) => (
-                    <option key={outlet.id} value={outlet.id}>
-                      {outlet.name}
-                    </option>
-                  ))}
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={targetOutletId}
+                onChange={(outlet) => setTargetOutletId(outlet?.id ?? '')}
+                placeholder="Pilih cabang tujuan..."
+                ariaLabel="Cabang tujuan transfer"
+                required
+                testId="transfer-form-target-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-4">
@@ -618,7 +586,7 @@ function CreateTransferDialog({
           {rows.map((row, index) => {
             const factor = unitFactor(row.item, row.unitId)
             const baseQty = baseQuantity(row.item, row.unitId, row.quantity)
-            const selectedDevice = availableDevices.find((device) => device.id === row.deviceId)
+            const selectedDevice = row.device
             return (
               <div key={row.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3.5">
                 <div className="grid gap-3 lg:grid-cols-12 lg:items-end">
@@ -631,6 +599,7 @@ function CreateTransferDialog({
                             itemType: event.target.value as RequestItemType,
                             item: null,
                             deviceId: '',
+                            device: null,
                             unitId: '',
                             quantity: event.target.value === 'DEVICE' ? '1' : '',
                           })
@@ -645,23 +614,21 @@ function CreateTransferDialog({
                   <div className="lg:col-span-5">
                     {row.itemType === 'DEVICE' ? (
                       <Field label="Perangkat (Unit Tersedia di Cabang Asal)" required>
-                        <SelectInput
-                          aria-label={`Pilih perangkat baris ${index + 1}`}
-                          value={row.deviceId}
-                          onChange={(event) => updateRow(row.key, { deviceId: event.target.value === '' ? '' : Number(event.target.value) })}
+                        <DebouncedDeviceSelect
+                          mode="unit"
+                          value={row.device}
+                          valueId={row.deviceId}
+                          outletId={sourceOutletId}
+                          operationalStatus="AVAILABLE"
+                          excludeDeviceIds={rows
+                            .filter((other) => other.key !== row.key && other.deviceId !== '')
+                            .map((other) => Number(other.deviceId))}
+                          onChange={(device) => updateRow(row.key, { deviceId: device?.id ?? '', device })}
+                          placeholder={sourceOutletId === '' ? 'Pilih cabang asal dahulu' : 'Pilih unit perangkat...'}
+                          ariaLabel={`Pilih perangkat baris ${index + 1}`}
                           disabled={sourceOutletId === ''}
-                        >
-                          <option value="">{sourceOutletId === '' ? 'Pilih cabang asal dahulu' : 'Pilih unit perangkat...'}</option>
-                          {availableDevices
-                            .filter((device) => rows.every((other) => other.key === row.key || other.deviceId !== device.id))
-                            .map((device) => (
-                              <option key={device.id} value={device.id}>
-                                {[device.device_code, device.device_name, device.brand, device.model_name, device.serial_number]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </option>
-                            ))}
-                        </SelectInput>
+                          testId={`transfer-device-select-${index + 1}`}
+                        />
                       </Field>
                     ) : (
                       <Field label="Item" required>
@@ -801,7 +768,6 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
     queryKey: ['inventory-transfer-detail', transferId],
     queryFn: () => inventoryApi.getTransfer(transferId),
   })
-  const couriersQuery = useQuery({ queryKey: ['inventory-couriers'], queryFn: inventoryApi.listCouriers })
   const transfer = transferQuery.data
 
   const refresh = () => {
@@ -984,7 +950,6 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
             {mode === 'ship' && (
               <ShipTransferForm
                 transfer={transfer}
-                couriers={couriersQuery.data ?? []}
                 onCancel={() => setMode('view')}
                 onSuccess={refresh}
               />
@@ -1041,16 +1006,15 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
 
 function ShipTransferForm({
   transfer,
-  couriers,
   onCancel,
   onSuccess,
 }: {
   transfer: TransferRow
-  couriers: Array<{ id: number; code: string; name: string }>
   onCancel: () => void
   onSuccess: () => void
 }) {
-  const [courierId, setCourierId] = useState<number | ''>('')
+  const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
+  const courierId = selectedCourier?.id ?? ''
   const [trackingNumber, setTrackingNumber] = useState('')
   const [estimatedArrival, setEstimatedArrival] = useState('')
   const [shippingCost, setShippingCost] = useState('0')
@@ -1101,14 +1065,13 @@ function ShipTransferForm({
       <div className="mt-3 grid gap-3 lg:grid-cols-12 lg:items-end">
         <div className="lg:col-span-3">
           <Field label="Kurir">
-            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Tanpa kurir</option>
-              {couriers.map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              value={selectedCourier}
+              onChange={setSelectedCourier}
+              placeholder="Tanpa kurir"
+              ariaLabel="Kurir pengiriman transfer"
+              testId="transfer-ship-courier"
+            />
           </Field>
         </div>
         <div className="lg:col-span-3">

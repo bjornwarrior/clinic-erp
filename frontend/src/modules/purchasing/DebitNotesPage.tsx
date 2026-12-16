@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
+import { DebouncedOutletSelect, DebouncedVendorSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatRupiah } from '../catalog/format'
 import {
@@ -129,6 +130,7 @@ function DebitNotesContent() {
   const toast = usePurchasingToast()
 
   const [vendorId, setVendorId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [reason, setReason] = useState('')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
@@ -150,12 +152,13 @@ function DebitNotesContent() {
     return () => window.clearTimeout(timer)
   }, [searchInput])
 
-  const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
-  const options = optionsQuery.data
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
 
   const filter: DebitNoteFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     vendor_id: vendorId,
     return_reason: reason,
     status,
@@ -204,6 +207,7 @@ function DebitNotesContent() {
 
   const resetFilter = () => {
     setVendorId('')
+    setOutletFilter(activeOutletId ?? '')
     setReason('')
     setStatus('')
     setDateFrom('')
@@ -264,21 +268,30 @@ function DebitNotesContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Pemasok">
-              <SelectInput
-                aria-label="Filter pemasok nota debit"
-                value={vendorId}
-                onChange={(event) => {
-                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedVendorSelect
+                valueId={vendorId}
+                onChange={(vendor) => {
+                  setVendorId(vendor?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua pemasok</option>
-                {(options?.vendors ?? []).map((vendor) => (
-                  <option key={vendor.id} value={vendor.id}>
-                    {vendor.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Pemasok"
+                ariaLabel="Filter pemasok nota debit"
+                testId="debit-filter-vendor"
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang nota debit"
+                testId="debit-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">

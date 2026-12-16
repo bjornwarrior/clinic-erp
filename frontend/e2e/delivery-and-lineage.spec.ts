@@ -65,6 +65,43 @@ function psql(sql: string): string {
   ).trim()
 }
 
+
+async function pickMasterOption(
+  page: Page,
+  testId: string,
+  searchText?: string,
+  optionText?: string,
+  expectedRequestUrlPart?: string,
+): Promise<void> {
+  const combo = page.getByTestId(testId).getByRole('combobox').first()
+  await combo.click()
+  if (searchText) {
+    const input = page.getByTestId(testId).locator('input[role="combobox"]')
+    const searchRequest = expectedRequestUrlPart
+      ? page.waitForRequest((req) => {
+          if (!req.url().includes(expectedRequestUrlPart)) return false
+          try {
+            return new URL(req.url()).searchParams.get('search') === searchText
+          } catch {
+            return false
+          }
+        })
+      : null
+    await input.fill(searchText)
+    if (searchRequest) await searchRequest
+  }
+  const option = optionText
+    ? page.getByTestId(testId).getByRole('option').filter({ hasText: optionText }).first()
+    : page.getByTestId(testId).getByRole('option').first()
+  await expect(option).toBeVisible({ timeout: 15_000 })
+  await option.click()
+}
+
+async function pickOutletById(page: Page, testId: string, outletId: number): Promise<void> {
+  const name = psql(`SELECT name FROM master.outlets WHERE id = ${outletId};`)
+  await pickMasterOption(page, testId, name, name, '/master/outlets')
+}
+
 /** Membersihkan surat jalan E2E beserta seluruh dokumen turunannya. */
 function purgeDeliveryData(): void {
   psql(`
@@ -205,15 +242,8 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await expect(dialog.getByText(/^(Produk|Bahan Baku)$/).first()).toBeVisible({ timeout: 15_000 })
     await dialog.locator('table tbody tr').first().waitFor()
 
-    // Kurir internal mengisi pengemudi dan nomor polisi otomatis.
-    const courierSelect = dialog.locator('select').nth(2)
-    const internalCourierValue = await courierSelect
-      .locator('option')
-      .filter({ hasText: 'Armada Internal' })
-      .first()
-      .getAttribute('value')
-    expect(internalCourierValue).toBeTruthy()
-    await courierSelect.selectOption(internalCourierValue as string)
+    // Kurir internal mengisi pengemudi dan nomor polisi otomatis melalui AJAX select.
+    await pickMasterOption(page, 'shipment-courier-select', 'Armada', 'Armada Internal', '/master/couriers')
     await expect(dialog.getByPlaceholder('Terisi dari armada internal')).toHaveValue(/.+/)
 
     await dialog.getByPlaceholder('Opsional').first().fill(NOTE_PREFIX)
@@ -378,7 +408,7 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await expect(page.getByText('Dari Tanggal', { exact: true })).toBeVisible()
     await expect(page.getByText('Sampai', { exact: true }).first()).toBeVisible()
 
-    await page.getByLabel('Filter cabang peminta').selectOption('16')
+    await pickOutletById(page, 'item-request-filter-outlet', 16)
     await page.getByPlaceholder('Nomor permintaan / item...').fill('IR-202612-0001')
     const row = page.locator('table tbody tr').filter({ hasText: 'IR-202612-0001' })
     await expect(row).toBeVisible({ timeout: 15_000 })
@@ -413,7 +443,7 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
       await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
     }
 
-    await page.getByLabel('Filter cabang peminta triage').selectOption('15')
+    await pickOutletById(page, 'triage-filter-outlet', 15)
     const row = page.locator('table tbody tr').filter({ hasText: 'IR-202612-0002' })
     await expect(row).toBeVisible({ timeout: 15_000 })
     await row.getByRole('button', { name: 'Proses' }).click()
@@ -812,6 +842,36 @@ test.describe.serial('Alur Perangkat Ujung ke Ujung — Permintaan Barang hingga
     expect(errors).toEqual([])
   })
 
+  test('Surat jalan manual memilih unit perangkat melalui pencarian AJAX', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/logistics/shipments')
+    await expect(page.getByRole('heading', { name: 'Pengiriman & Surat Jalan' })).toBeVisible()
+    await page.getByRole('button', { name: 'Buat Surat Jalan' }).first().click()
+    const dialog = page.getByRole('dialog').filter({ hasText: 'Buat Surat Jalan' }).last()
+    await expect(dialog).toBeVisible()
+
+    const referenceCombo = dialog.getByRole('combobox', { name: 'Cari dokumen referensi pengiriman' })
+    await referenceCombo.click()
+    const manualOption = page.getByRole('option').filter({ hasText: 'Tanpa Dokumen Referensi (Input Manual)' })
+    await expect(manualOption).toBeVisible({ timeout: 15_000 })
+    await manualOption.click()
+
+    await pickOutletById(page, 'shipment-source-outlet-select', CENTRAL_OUTLET_ID)
+    const kindSelect = dialog.locator('select').filter({ has: page.locator('option[value="DEVICE"]') }).first()
+    await kindSelect.selectOption('DEVICE')
+    const deviceCode = deviceCodes[0]
+    await pickMasterOption(page, 'shipment-manual-device-select', deviceCode, deviceCode, '/master/devices')
+    await expect(dialog.getByTestId('shipment-manual-device-select')).toContainText(deviceCode)
+
+    await dialog.getByRole('button', { name: 'Batal', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expectHumanFriendly(page)
+    expect(errors).toEqual([])
+  })
+
   test('Detail GRN menawarkan distribusi unit perangkat ke Item Transit', async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -839,8 +899,8 @@ test.describe.serial('Alur Perangkat Ujung ke Ujung — Permintaan Barang hingga
     await expect(page).toHaveURL(/\/inventory\/transfers\?create=1/)
     const transferDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pengajuan Transfer' }).last()
     await expect(transferDialog).toBeVisible({ timeout: 15_000 })
-    await expect(transferDialog.getByLabel('Cabang Asal')).toBeVisible()
-    await expect(transferDialog.getByLabel('Cabang Tujuan')).toBeVisible()
+    await expect(transferDialog.getByLabel('Cabang asal transfer')).toBeVisible()
+    await expect(transferDialog.getByLabel('Cabang tujuan transfer')).toBeVisible()
     for (const code of deviceCodes) {
       await expect(transferDialog.getByText(code, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
     }

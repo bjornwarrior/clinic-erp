@@ -213,19 +213,25 @@ func (r *Repository) AllocateTransferDevicesForLine(ctx context.Context, exec DB
 // ListTriageDeviceUnits returns every spare unit of the source warehouse that
 // satisfies the line's specification, ordered by device code so the triage
 // picker always renders the same sequence as the frontend expects.
-func (r *Repository) ListTriageDeviceUnits(ctx context.Context, exec DBTX, line TriageLineRow, sourceOutletID int) ([]domain.TriageDeviceUnit, error) {
+func (r *Repository) ListTriageDeviceUnits(ctx context.Context, exec DBTX, line TriageLineRow, sourceOutletID int, search string) ([]domain.TriageDeviceUnit, error) {
 	if exec == nil {
 		exec = r.db
 	}
 	specMatch := deviceSpecMatchSQL(deviceSpecParams(), "dv", "$1::int")
+	args := []any{sourceOutletID, line.ReferenceDeviceID, line.DeviceType,
+		line.DeviceName, line.DeviceBrand, line.DeviceModel}
+	searchCond := ""
+	if trimmed := strings.TrimSpace(search); trimmed != "" {
+		args = append(args, "%"+trimmed+"%")
+		pattern := fmt.Sprintf("$%d", len(args))
+		searchCond = fmt.Sprintf(` AND (dv.device_code ILIKE %[1]s OR dv.device_name ILIKE %[1]s OR dv.brand ILIKE %[1]s OR dv.model_name ILIKE %[1]s OR dv.serial_number ILIKE %[1]s)`, pattern)
+	}
 	rows, err := exec.Query(ctx, `SELECT dv.id, dv.device_code, dv.device_name, dv.device_type,
 		dv.brand, dv.model_name, dv.serial_number, dv.operational_status
 		FROM master.devices dv
 		WHERE `+specMatch+`
-		  AND `+deviceLockExclusionSQL("dv")+`
-		ORDER BY dv.device_code`,
-		sourceOutletID, line.ReferenceDeviceID, line.DeviceType,
-		line.DeviceName, line.DeviceBrand, line.DeviceModel)
+		  AND `+deviceLockExclusionSQL("dv")+searchCond+`
+		ORDER BY dv.device_code`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("daftar unit perangkat: %w", err)
 	}

@@ -5,10 +5,17 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
+import {
+  DebouncedCourierSelect,
+  DebouncedDeviceSelect,
+  DebouncedOutletSelect,
+  DebouncedVendorSelect,
+} from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import type { SearchItem } from '../inventory/types'
-import { deviceApi } from '../master/device/api'
+import type { Courier } from '../master/courier/types'
+import type { Device } from '../master/device/types'
 import {
   Alert,
   Badge,
@@ -284,21 +291,16 @@ function DeliveryShipmentsContent() {
           </div>
           <div className="lg:col-span-2">
             <Field label="Kurir">
-              <SelectInput
-                aria-label="Filter kurir pengiriman"
-                value={courierId}
-                onChange={(event) => {
-                  setCourierId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedCourierSelect
+                valueId={courierId}
+                onChange={(courier) => {
+                  setCourierId(courier?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua kurir</option>
-                {(options?.couriers ?? []).map((courier) => (
-                  <option key={courier.id} value={courier.id}>
-                    {courier.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Kurir"
+                ariaLabel="Filter kurir pengiriman"
+                testId="shipment-filter-courier"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -1195,9 +1197,9 @@ function CreateShipmentModal({
   const [manualMode, setManualMode] = useState(false)
   const [manualKind, setManualKind] = useState<'ITEM' | 'DEVICE'>('ITEM')
   const [manualItem, setManualItem] = useState<SearchItem | null>(null)
-  const [manualDeviceId, setManualDeviceId] = useState<number | ''>('')
+  const [manualDevice, setManualDevice] = useState<Device | null>(null)
   const [manualQuantity, setManualQuantity] = useState('1')
-  const [courierId, setCourierId] = useState<number | ''>('')
+  const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
   const [companyId, setCompanyId] = useState<number | ''>(options.companies[0]?.id ?? '')
   const [sourceOutletId, setSourceOutletId] = useState<number | ''>('')
   const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
@@ -1242,20 +1244,6 @@ function CreateShipmentModal({
     queryFn: () => deliveryApi.getReferenceDetail(selectedReference?.reference_type as string, selectedReference?.id as string),
     enabled: Boolean(selectedReference),
   })
-
-  const manualDevicesQuery = useQuery({
-    queryKey: ['delivery-manual-devices'],
-    queryFn: () => deviceApi.list({ limit: 100, is_active: true }),
-    enabled: manualMode && manualKind === 'DEVICE',
-    staleTime: 60_000,
-  })
-  const manualDevices = useMemo(
-    () =>
-      (manualDevicesQuery.data?.data ?? []).filter(
-        (device) => device.is_active && device.operational_status !== 'RETIRED',
-      ),
-    [manualDevicesQuery.data],
-  )
 
   const outletAddress = (id: number | null | undefined): string => {
     if (!id) return ''
@@ -1332,8 +1320,6 @@ function CreateShipmentModal({
     }
   }, [referenceDetailQuery.data, scope])
 
-  const selectedCourier = options.couriers.find((courier) => courier.id === courierId)
-
   useEffect(() => {
     if (!selectedCourier || selectedCourier.courier_type !== 'INTERNAL') return
     setDriverName(selectedCourier.driver_name ?? '')
@@ -1364,9 +1350,13 @@ function CreateShipmentModal({
 
   const addManualItem = () => {
     if (manualKind === 'DEVICE') {
-      const device = manualDevices.find((row) => row.id === Number(manualDeviceId))
+      const device = manualDevice
       if (!device) {
         onError('Pilih unit perangkat terlebih dahulu.')
+        return
+      }
+      if (items.some((row) => row.item_type === 'DEVICE' && row.device_id === device.id)) {
+        onError('Unit perangkat tersebut sudah ditambahkan pada surat jalan ini.')
         return
       }
       const deviceName = device.device_name || 'Perangkat'
@@ -1395,7 +1385,7 @@ function CreateShipmentModal({
           remaining_quantity: 1,
         },
       ])
-      setManualDeviceId('')
+      setManualDevice(null)
       return
     }
     if (!manualItem) return
@@ -1479,7 +1469,7 @@ function CreateShipmentModal({
       onError('Pilih dokumen referensi atau mode input manual terlebih dahulu.')
       return
     }
-    if (!courierId || !companyId) {
+    if (!selectedCourier || !companyId) {
       onError('Perusahaan dan kurir wajib dipilih.')
       return
     }
@@ -1517,7 +1507,7 @@ function CreateShipmentModal({
       reference_type: manualMode ? 'MANUAL' : (selectedReference as DeliveryReferenceOption).reference_type,
       reference_id: manualMode ? '' : (selectedReference as DeliveryReferenceOption).id,
       shipment_scope: scope,
-      courier_id: Number(courierId),
+      courier_id: selectedCourier.id,
       company_id: Number(companyId),
       driver_name: driverName.trim() || null,
       driver_phone: driverPhone.trim() || null,
@@ -1614,14 +1604,13 @@ function CreateShipmentModal({
             </Field>
           </div>
           <Field label="Kurir" required>
-            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih kurir</option>
-              {options.couriers.map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}{courier.courier_type === 'INTERNAL' ? ' · Armada Internal' : ''}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              value={selectedCourier}
+              onChange={setSelectedCourier}
+              placeholder="Cari nama kurir, pengemudi, atau nomor polisi..."
+              ariaLabel="Pilih kurir surat jalan"
+              testId="shipment-courier-select"
+            />
           </Field>
           <Field label={scope === 'EXTERNAL_INBOUND' ? 'PT Pembeli / Penerima' : 'PT Pengirim'} required>
             <SelectInput value={companyId} onChange={(event) => setCompanyId(event.target.value === '' ? '' : Number(event.target.value))}>
@@ -1635,38 +1624,32 @@ function CreateShipmentModal({
             <>
               <Field label="Cabang Asal" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={sourceOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setSourceOutletId(next)
-                      setOriginAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={sourceOutletId}
+                    onChange={(outlet) => {
+                      setSourceOutletId(outlet?.id ?? '')
+                      setOriginAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang asal</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang asal"
+                    ariaLabel="Pilih cabang asal transfer manual"
+                    testId="shipment-source-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === sourceOutletId)?.name ?? ''} readOnly disabled />
                 )}
               </Field>
               <Field label="Cabang Tujuan" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={targetOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setTargetOutletId(next)
-                      setDestinationAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={targetOutletId}
+                    onChange={(outlet) => {
+                      setTargetOutletId(outlet?.id ?? '')
+                      setDestinationAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang tujuan</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang tujuan"
+                    ariaLabel="Pilih cabang tujuan transfer manual"
+                    testId="shipment-target-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === targetOutletId)?.name ?? ''} readOnly disabled />
                 )}
@@ -1677,38 +1660,32 @@ function CreateShipmentModal({
             <>
               <Field label="Vendor Asal" required={manualMode}>
                 {manualMode ? (
-                  <SelectInput
-                    value={vendorId ?? ''}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? null : Number(event.target.value)
-                      setVendorId(next)
-                      setVendorName(options.vendors.find((vendor) => vendor.id === next)?.name ?? '')
+                  <DebouncedVendorSelect
+                    valueId={vendorId}
+                    onChange={(vendor) => {
+                      setVendorId(vendor?.id ?? null)
+                      setVendorName(vendor?.name ?? '')
                     }}
-                  >
-                    <option value="">Pilih vendor asal</option>
-                    {options.vendors.map((vendor) => (
-                      <option key={vendor.id} value={vendor.id}>{vendor.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih vendor asal"
+                    ariaLabel="Pilih vendor asal pengiriman masuk"
+                    testId="shipment-vendor-select"
+                  />
                 ) : (
                   <TextInput value={vendorName} readOnly disabled placeholder="Terisi dari dokumen pembelian" />
                 )}
               </Field>
               <Field label="Cabang Tujuan" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={targetOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setTargetOutletId(next)
-                      setDestinationAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={targetOutletId}
+                    onChange={(outlet) => {
+                      setTargetOutletId(outlet?.id ?? '')
+                      setDestinationAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang tujuan</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang tujuan"
+                    ariaLabel="Pilih cabang tujuan pengiriman masuk"
+                    testId="shipment-target-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === targetOutletId)?.name ?? ''} readOnly disabled />
                 )}
@@ -1719,19 +1696,16 @@ function CreateShipmentModal({
             <>
               <Field label="Cabang Asal" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={sourceOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setSourceOutletId(next)
-                      setOriginAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={sourceOutletId}
+                    onChange={(outlet) => {
+                      setSourceOutletId(outlet?.id ?? '')
+                      setOriginAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang asal</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang asal"
+                    ariaLabel="Pilih cabang asal pengiriman keluar"
+                    testId="shipment-source-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === sourceOutletId)?.name ?? ''} readOnly disabled />
                 )}
@@ -1802,7 +1776,7 @@ function CreateShipmentModal({
                     onChange={(event) => {
                       setManualKind(event.target.value as 'ITEM' | 'DEVICE')
                       setManualItem(null)
-                      setManualDeviceId('')
+                      setManualDevice(null)
                       setManualQuantity('1')
                     }}
                   >
@@ -1812,20 +1786,15 @@ function CreateShipmentModal({
                 </Field>
                 {manualKind === 'DEVICE' ? (
                   <Field label="Unit Perangkat">
-                    <SelectInput
-                      value={manualDeviceId}
-                      onChange={(event) => setManualDeviceId(event.target.value === '' ? '' : Number(event.target.value))}
-                      aria-label="Pilih unit perangkat untuk surat jalan manual"
-                    >
-                      <option value="">Pilih perangkat (kode / nama / SN)</option>
-                      {manualDevices.map((device) => (
-                        <option key={device.id} value={device.id}>
-                          {[device.device_code, device.device_name, device.serial_number ? `SN ${device.serial_number}` : null, device.outlet_name]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </option>
-                      ))}
-                    </SelectInput>
+                    <DebouncedDeviceSelect
+                      value={manualDevice}
+                      onChange={setManualDevice}
+                      outletId={sourceOutletId}
+                      operationalStatus="AVAILABLE"
+                      excludeDeviceIds={items.filter((item) => item.item_type === 'DEVICE').map((item) => item.device_id)}
+                      ariaLabel="Pilih unit perangkat untuk surat jalan manual"
+                      testId="shipment-manual-device-select"
+                    />
                   </Field>
                 ) : (
                   <Field label="Tambah Barang Manual">
@@ -1851,7 +1820,7 @@ function CreateShipmentModal({
                 <Button
                   type="button"
                   variant="secondary"
-                  disabled={manualKind === 'DEVICE' ? manualDeviceId === '' : !manualItem}
+                  disabled={manualKind === 'DEVICE' ? !manualDevice : !manualItem}
                   onClick={addManualItem}
                 >
                   <Plus className="h-3.5 w-3.5" />

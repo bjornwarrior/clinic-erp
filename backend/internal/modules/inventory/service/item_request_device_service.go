@@ -13,7 +13,7 @@ import (
 // perangkat unit of the requested source warehouse that satisfies the line's
 // specification, ordered by device code so the physical unit picker renders a
 // stable sequence. An unresolvable line maps to ErrNotFound (HTTP 404).
-func (s *Service) ListTriageDeviceUnits(ctx context.Context, lineID string, sourceOutletID int) ([]domain.TriageDeviceUnit, error) {
+func (s *Service) ListTriageDeviceUnits(ctx context.Context, lineID string, sourceOutletID int, search string) ([]domain.TriageDeviceUnit, error) {
 	lineID = strings.TrimSpace(lineID)
 	if lineID == "" {
 		return nil, fmt.Errorf("%w: baris triage wajib dipilih", ErrNotFound)
@@ -43,5 +43,5 @@ func (s *Service) ListTriageDeviceUnits(ctx context.Context, lineID string, sour
 	if source <= 0 {
 		return nil, fmt.Errorf("%w: cabang sumber perangkat belum ditetapkan", ErrInvalidRequest)
 	}
-	return s.repo.ListTriageDeviceUnits(ctx, nil, line, source)
+	return s.repo.ListTriageDeviceUnits(ctx, nil, line, source, strings.TrimSpace(search))
 }

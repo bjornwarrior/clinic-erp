@@ -3,6 +3,7 @@ import { ClipboardList, Plus, Search, Send, ShieldCheck, Trash2 } from 'lucide-r
 import { useEffect, useMemo, useState } from 'react'
 import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import {
   Alert,
@@ -29,7 +30,6 @@ import {
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
-import { deviceApi } from '../master/device/api'
 import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { ItemRequestFilter, ItemRequestOptions, ItemRequestRow, ItemRequestSummary, SearchItem } from '../inventory/types'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
@@ -226,16 +226,13 @@ function ItemRequestsContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Cabang Peminta">
-              <SelectInput
-                value={outletId}
-                aria-label="Filter cabang peminta"
-                onChange={(event) => { setOutletId(event.target.value === '' ? '' : Number(event.target.value)); setPage(1) }}
-              >
-                <option value="">Cabang aktif</option>
-                {(options?.outlets ?? []).map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                ))}
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={outletId}
+                onChange={(outlet) => { setOutletId(outlet?.id ?? ''); setPage(1) }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang peminta"
+                testId="item-request-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -663,12 +660,6 @@ function CreateItemRequestModal({
     return pcs?.id ?? units[0]?.id ?? 0
   }, [units])
 
-  const deviceRefQuery = useQuery({
-    queryKey: ['item-request-device-refs'],
-    queryFn: () => deviceApi.list({ limit: 100 }),
-    staleTime: 60_000,
-  })
-
   const isLineValid = (line: DraftLine) => {
     if (Number(line.quantity) <= 0) return false
     if (line.kind === 'device') return line.device.device_name.trim().length > 0
@@ -752,12 +743,14 @@ function CreateItemRequestModal({
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Field label="Cabang Peminta" required>
-            <SelectInput aria-label="Cabang peminta" value={outletId} onChange={(event) => setOutletId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih cabang</option>
-              {options.outlets.map((outlet) => (
-                <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-              ))}
-            </SelectInput>
+            <DebouncedOutletSelect
+              valueId={outletId}
+              onChange={(outlet) => setOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang"
+              ariaLabel="Cabang peminta"
+              required
+              testId="item-request-form-outlet"
+            />
           </Field>
           <Field label="Departemen" required>
             <SelectInput aria-label="Departemen peminta" value={departmentId} onChange={(event) => setDepartmentId(event.target.value === '' ? '' : Number(event.target.value))}>
@@ -826,36 +819,26 @@ function CreateItemRequestModal({
                     <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
                       <div className="lg:col-span-4">
                         <Field label="Spesifikasi Acuan">
-                          <SelectInput
-                            aria-label={`Spesifikasi acuan perangkat baris ${index + 1}`}
-                            value={line.device.reference_device_id ?? ''}
-                            onChange={(event) => {
-                              const selectedId = event.target.value === '' ? null : Number(event.target.value)
-                              if (selectedId === null) {
+                          <DebouncedDeviceSelect
+                            mode="spec"
+                            valueId={line.device.reference_device_id}
+                            onChange={(reference) => {
+                              if (!reference) {
                                 updateDevice({ reference_device_id: null })
                                 return
                               }
-                              const reference = (deviceRefQuery.data?.data ?? []).find((device) => device.id === selectedId)
-                              if (!reference) {
-                                updateDevice({ reference_device_id: selectedId })
-                                return
-                              }
                               updateDevice({
-                                reference_device_id: selectedId,
+                                reference_device_id: reference.id,
                                 device_type: reference.device_type || 'MEDICAL',
                                 device_name: reference.device_name || '',
                                 device_brand: reference.brand ?? '',
                                 device_model: reference.model_name ?? '',
                               })
                             }}
-                          >
-                            <option value="">Tulis spesifikasi baru</option>
-                            {(deviceRefQuery.data?.data ?? []).map((device) => (
-                              <option key={device.id} value={device.id}>
-                                {[device.device_code, device.device_name, device.serial_number].filter(Boolean).join(' · ')}
-                              </option>
-                            ))}
-                          </SelectInput>
+                            placeholder="Tulis spesifikasi baru atau cari perangkat..."
+                            ariaLabel={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                            testId={`item-request-device-ref-${index + 1}`}
+                          />
                         </Field>
                       </div>
                       <div className="lg:col-span-2">

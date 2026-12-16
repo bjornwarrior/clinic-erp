@@ -87,6 +87,7 @@ export interface ListDeviceFilter {
   device_type?: string
   operational_status?: string
   room_id?: number | ''
+  unassigned_room?: boolean | ''
   brand?: string
   warranty_expires_from?: string
   warranty_expires_to?: string
