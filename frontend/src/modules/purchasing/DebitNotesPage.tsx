@@ -939,51 +939,59 @@ function DebitNoteFormModal({
           </p>
         )}
 
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
-          <Field label="Penerimaan Barang (GRN)">
-            <DebouncedDocumentSelect
-              value={selectedReceiptOption}
-              onChange={selectReceipt}
-              fetcher={fetchReceipts}
-              queryKeyPrefix={['purchasing-return-receipts', outletId]}
-              placeholder="Cari nomor GRN, PO, pemasok, atau cabang..."
-              ariaLabel="Cari penerimaan barang yang dapat diretur"
-              emptyTitle="Penerimaan barang tidak ditemukan"
-              emptyDescription="Hanya GRN terposting dengan stok batch tersisa yang dapat diretur."
-            />
-          </Field>
-          <Field label="Faktur Pemasok">
-            <DebouncedDocumentSelect
-              value={selectedBillOption}
-              onChange={selectBillOption}
-              fetcher={fetchBills}
-              queryKeyPrefix={['purchasing-return-bills', selectedReceiptVendorID, receiptId]}
-              placeholder="Cari nomor faktur, invoice vendor, PO, atau pemasok..."
-              ariaLabel="Cari faktur pemasok yang dapat dikreditkan"
-              emptyTitle="Faktur pemasok tidak ditemukan"
-              emptyDescription="Hanya faktur belum lunas penuh dengan sisa nilai kredit yang dapat dipilih."
-              testId="debit-note-bill-select"
-            />
-          </Field>
-          <Field label="Alasan Retur" required>
-            <SelectInput value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Alasan retur">
-              {RETURN_REASONS.map((value) => (
-                <option key={value} value={value}>
-                  {labelOf(RETURN_REASON_LABELS, value)}
-                </option>
-              ))}
-            </SelectInput>
-          </Field>
-          <Field label="Pajak Retur (Rp)">
-            <TextInput
-              type="number"
-              min="0"
-              step="0.0001"
-              value={tax}
-              onChange={(event) => setTax(event.target.value)}
-              aria-label="Pajak retur"
-            />
-          </Field>
+        <div className="grid grid-cols-1 items-start gap-3 md:grid-cols-2">
+          <div className="min-w-0">
+            <Field label="Penerimaan Barang (GRN)">
+              <DebouncedDocumentSelect
+                value={selectedReceiptOption}
+                onChange={selectReceipt}
+                fetcher={fetchReceipts}
+                queryKeyPrefix={['purchasing-return-receipts', outletId]}
+                placeholder="Cari nomor GRN, PO, pemasok, atau cabang..."
+                ariaLabel="Cari penerimaan barang yang dapat diretur"
+                emptyTitle="Penerimaan barang tidak ditemukan"
+                emptyDescription="Hanya GRN terposting dengan stok batch tersisa yang dapat diretur."
+              />
+            </Field>
+          </div>
+          <div className="min-w-0">
+            <Field label="Faktur Pemasok">
+              <DebouncedDocumentSelect
+                value={selectedBillOption}
+                onChange={selectBillOption}
+                fetcher={fetchBills}
+                queryKeyPrefix={['purchasing-return-bills', selectedReceiptVendorID, receiptId]}
+                placeholder="Cari nomor faktur, invoice vendor, PO, atau pemasok..."
+                ariaLabel="Cari faktur pemasok yang dapat dikreditkan"
+                emptyTitle="Faktur pemasok tidak ditemukan"
+                emptyDescription="Hanya faktur belum lunas penuh dengan sisa nilai kredit yang dapat dipilih."
+                testId="debit-note-bill-select"
+              />
+            </Field>
+          </div>
+          <div className="min-w-0">
+            <Field label="Alasan Retur" required>
+              <SelectInput value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Alasan retur">
+                {RETURN_REASONS.map((value) => (
+                  <option key={value} value={value}>
+                    {labelOf(RETURN_REASON_LABELS, value)}
+                  </option>
+                ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="min-w-0">
+            <Field label="Pajak Retur (Rp)">
+              <TextInput
+                type="number"
+                min="0"
+                step="0.0001"
+                value={tax}
+                onChange={(event) => setTax(event.target.value)}
+                aria-label="Pajak retur"
+              />
+            </Field>
+          </div>
         </div>
 
         {selectedReceipt && (

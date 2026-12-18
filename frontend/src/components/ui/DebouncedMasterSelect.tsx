@@ -89,7 +89,10 @@ interface MasterSelectShellProps<T extends { id: number }> extends MasterSelectB
   fetchList: (query: string) => Promise<T[]>
   fetchById: (id: number) => Promise<T>
   renderOption: (option: T, selected: boolean) => ReactNode
-  renderSummary: (option: T) => ReactNode
+  /** Plain single-line label shown inside the closed field to stay aligned with standard inputs. */
+  getDisplayLabel: (option: T) => string
+  /** Optional full detail string shown in the native hover tooltip. */
+  getDisplayTitle?: (option: T) => string
   emptyTitle?: string
   emptyDescription?: string
 }
@@ -109,7 +112,8 @@ function MasterSelectShell<T extends { id: number }>({
   fetchList,
   fetchById,
   renderOption,
-  renderSummary,
+  getDisplayLabel,
+  getDisplayTitle,
   emptyTitle = 'Data tidak ditemukan',
   emptyDescription = 'Ubah kata kunci pencarian atau filter yang digunakan.',
 }: MasterSelectShellProps<T>) {
@@ -195,38 +199,42 @@ function MasterSelectShell<T extends { id: number }>({
 
   const showSummary = !open && selectedOption !== null
   const loading = searchQuery.isFetching || (needsHydration && hydrationQuery.isFetching)
+  const displayLabel = selectedOption ? getDisplayLabel(selectedOption) : ''
+  const displayTitle = selectedOption ? (getDisplayTitle?.(selectedOption) ?? displayLabel) : undefined
 
   return (
     <div ref={wrapRef} className="relative" data-testid={testId}>
       {showSummary && selectedOption ? (
-        <div
-          role="combobox"
-          tabIndex={disabled ? -1 : 0}
-          aria-expanded={false}
-          aria-controls={listboxId}
-          aria-label={ariaLabel}
-          aria-required={required || undefined}
-          onClick={openDropdown}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
-              event.preventDefault()
-              openDropdown()
-            }
-          }}
-          className={`flex min-h-[40px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-1.5 pl-3 pr-2 text-sm transition-colors hover:border-[var(--primary)] focus:border-[var(--primary)] focus:outline-none ${
-            disabled ? 'cursor-not-allowed opacity-60' : ''
-          }`}
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-2">{renderSummary(selectedOption)}</div>
+        <div className="relative">
+          <div
+            role="combobox"
+            tabIndex={disabled ? -1 : 0}
+            aria-expanded={false}
+            aria-controls={listboxId}
+            aria-label={ariaLabel}
+            aria-required={required || undefined}
+            title={displayTitle}
+            onClick={openDropdown}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+                event.preventDefault()
+                openDropdown()
+              }
+            }}
+            className={`w-full truncate rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-2 pl-3 text-sm leading-5 text-[var(--text-primary)] transition-colors focus:border-[var(--primary)] focus:outline-none ${
+              disabled
+                ? 'cursor-not-allowed pr-3 opacity-60'
+                : 'cursor-pointer pr-9 hover:border-[var(--primary)]'
+            }`}
+          >
+            {displayLabel}
+          </div>
           {!disabled && (
             <button
               type="button"
               aria-label="Hapus pilihan"
-              onClick={(event) => {
-                event.stopPropagation()
-                clearSelection()
-              }}
-              className="shrink-0 rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              onClick={clearSelection}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -271,7 +279,7 @@ function MasterSelectShell<T extends { id: number }>({
                 setOpen(false)
               }
             }}
-            className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-2 pl-10 pr-9 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-2 pl-10 pr-9 text-sm leading-5 text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
           {loading ? (
             <Loader2
@@ -455,25 +463,24 @@ export function DebouncedDeviceSelect({
           </>
         )
       }}
-      renderSummary={(device) => (
-        <>
-          <Search className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{device.device_name}</span>
-              <Badge tone={deviceTypeTone(device.device_type)}>{deviceTypeLabel(device.device_type)}</Badge>
-              <Badge tone={statusTone(device.operational_status)}>{deviceStatusLabel(device.operational_status)}</Badge>
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[var(--text-secondary)]">
-              <span className="font-mono font-semibold text-[var(--text-primary)]">{device.device_code}</span>
-              {device.serial_number && <span className="font-mono">SN: {device.serial_number}</span>}
-              {[device.brand, device.model_name].filter(Boolean).join(' / ') && (
-                <span>{[device.brand, device.model_name].filter(Boolean).join(' / ')}</span>
-              )}
-            </div>
-          </div>
-        </>
-      )}
+      getDisplayLabel={(device) =>
+        [device.device_name, device.device_code, device.serial_number ? `SN: ${device.serial_number}` : '']
+          .filter(Boolean)
+          .join(' · ')
+      }
+      getDisplayTitle={(device) =>
+        [
+          device.device_name,
+          device.device_code,
+          deviceTypeLabel(device.device_type),
+          deviceStatusLabel(device.operational_status),
+          [device.brand, device.model_name].filter(Boolean).join(' / '),
+          device.serial_number ? `SN: ${device.serial_number}` : '',
+          [device.outlet_name, device.room_name].filter(Boolean).join(' · '),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      }
     />
   )
 }
@@ -527,22 +534,10 @@ export function DebouncedVendorSelect({
           </>
         )
       }}
-      renderSummary={(vendor) => (
-        <>
-          <Search className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{vendor.name}</span>
-              <span className="font-mono text-[10px] font-semibold text-[var(--text-secondary)]">{vendor.vendor_code}</span>
-            </div>
-            {(vendor.address || vendor.phone) && (
-              <p className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
-                {[vendor.address, vendor.phone].filter(Boolean).join(' · ')}
-              </p>
-            )}
-          </div>
-        </>
-      )}
+      getDisplayLabel={(vendor) => (vendor.vendor_code ? `${vendor.name} (${vendor.vendor_code})` : vendor.name)}
+      getDisplayTitle={(vendor) =>
+        [vendor.name, vendor.vendor_code, vendor.address, vendor.phone, vendor.email].filter(Boolean).join(' · ')
+      }
     />
   )
 }
@@ -611,23 +606,25 @@ export function DebouncedCourierSelect({
           </>
         )
       }}
-      renderSummary={(courier) => {
+      getDisplayLabel={(courier) =>
+        courier.vehicle_plate_number
+          ? `${courier.name} (${courier.vehicle_plate_number})`
+          : courier.code
+            ? `${courier.name} (${courier.code})`
+            : courier.name
+      }
+      getDisplayTitle={(courier) => {
         const internal = (courier.courier_type || '').toUpperCase() === 'INTERNAL'
-        const fleet = [courier.vehicle_plate_number, courier.driver_name].filter(Boolean).join(' · ')
-        return (
-          <>
-            <Search className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{courier.name}</span>
-                <Badge tone={internal ? 'primary' : 'neutral'}>{internal ? 'Armada Internal' : 'Kurir Eksternal'}</Badge>
-              </div>
-              <p className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
-                {[courier.code, fleet].filter(Boolean).join(' · ')}
-              </p>
-            </div>
-          </>
-        )
+        return [
+          courier.name,
+          courier.code,
+          internal ? 'Armada Internal' : 'Kurir Eksternal',
+          courier.vehicle_plate_number,
+          courier.driver_name,
+          courier.outlet_name,
+        ]
+          .filter(Boolean)
+          .join(' · ')
       }}
     />
   )
@@ -692,22 +689,18 @@ export function DebouncedOutletSelect({
           </>
         )
       }}
-      renderSummary={(outlet) => {
-        const city = outlet.region_name || outlet.address || ''
-        return (
-          <>
-            <Search className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{outlet.name}</span>
-                <span className="font-mono text-[10px] font-semibold text-[var(--text-secondary)]">{outlet.code}</span>
-                {outlet.is_central_warehouse && <Badge tone="primary">Gudang Pusat</Badge>}
-              </div>
-              {city && <p className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">{city}</p>}
-            </div>
-          </>
-        )
-      }}
+      getDisplayLabel={(outlet) => (outlet.code ? `${outlet.name} (${outlet.code})` : outlet.name)}
+      getDisplayTitle={(outlet) =>
+        [
+          outlet.name,
+          outlet.code,
+          outlet.is_central_warehouse ? 'Gudang Pusat' : '',
+          outlet.region_name || outlet.address,
+          outlet.company_name,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      }
     />
   )
 }
