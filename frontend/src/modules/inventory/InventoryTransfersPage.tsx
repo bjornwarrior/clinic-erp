@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, CheckCircle2, PackageCheck, PackageX, Plus, Search, Send, Trash2, Truck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -27,6 +27,7 @@ import { nextSortState, SortableHeader } from './SortableHeader'
 import { TransferShipmentModal } from './TransferShipmentModal'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
 import type { Device } from '../master/device/types'
+import { deviceApi } from '../master/device/api'
 import type { Courier } from '../master/courier/types'
 import { deviceTypeLabel } from '../master/device/labels'
 import type {
@@ -456,6 +457,43 @@ function CreateTransferDialog({
   const [error, setError] = useState<string | null>(null)
   const goodsReceiptId = seed?.goodsReceiptId ?? ''
   const itemRequestId = seed?.itemRequestId ?? ''
+
+  // Tautan "Kirim ke Cabang" hanya membawa device_ids; lengkapi objek perangkat
+  // agar ringkasan pratinjau baris menampilkan kode, nama, dan nomor seri unit.
+  const pendingDeviceIds = Array.from(
+    new Set(
+      rows
+        .filter((row) => row.itemType === 'DEVICE' && row.deviceId !== '' && !row.device)
+        .map((row) => Number(row.deviceId)),
+    ),
+  )
+  const pendingDevices = useQueries({
+    queries: pendingDeviceIds.map((deviceId) => ({
+      queryKey: ['master-device-transfer-seed', deviceId],
+      queryFn: () => deviceApi.getById(deviceId),
+      staleTime: 15_000,
+    })),
+  })
+  const hydratedDevices = pendingDevices
+    .map((query) => query.data)
+    .filter((device): device is Device => Boolean(device))
+  const hydratedDeviceSignature = hydratedDevices.map((device) => `${device.id}:${device.device_code}`).join('|')
+  useEffect(() => {
+    if (!hydratedDevices.length) return
+    setRows((prev) => {
+      let changed = false
+      const next = prev.map((row) => {
+        if (row.itemType !== 'DEVICE' || row.deviceId === '' || row.device) return row
+        const found = hydratedDevices.find((device) => device.id === Number(row.deviceId))
+        if (!found) return row
+        changed = true
+        return { ...row, device: found }
+      })
+      return changed ? next : prev
+    })
+    // hydratedDeviceSignature mewakili perubahan data hasil hidrasi perangkat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydratedDeviceSignature])
 
   const mutation = useMutation({
     mutationFn: () => {
