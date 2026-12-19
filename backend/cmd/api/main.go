@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
+	accountinghandler "github.com/username/project-erp/backend/internal/modules/accounting/handler"
 	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
 	deliveryhandler "github.com/username/project-erp/backend/internal/modules/delivery/handler"
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
@@ -124,6 +125,7 @@ func main() {
 
 	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
+	accountinghandler.RegisterRoutes(v1, dbPool, iamService)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
 	inventoryhandler.RegisterRoutes(v1, dbPool, iamService)
