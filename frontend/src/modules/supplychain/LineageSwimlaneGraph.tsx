@@ -14,11 +14,34 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { Link } from 'react-router-dom'
+import { PermissionGuard } from '../../components/PermissionGuard'
 import { useToast } from '../../components/ui/ToastProvider'
 import { Badge } from '../catalog/ui'
 import { formatDate, formatRupiah } from '../catalog/format'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 import { LINEAGE_DOCUMENT_PAGES } from './api'
 import type { LineageDocument, LineageEdge, LineageRelationType, LineageResult } from './types'
+
+const JOURNAL_EVENT_LABELS: Record<string, string> = {
+  GRN_POST: 'Penerimaan Barang',
+  VENDOR_BILL_POST: 'Faktur Pemasok',
+  VENDOR_BILL_PAYMENT: 'Pembayaran Faktur',
+  DEBIT_NOTE_ISSUE: 'Nota Debit Terbit',
+  FREIGHT_ALLOCATE: 'Alokasi Ongkos Kirim',
+  WRITE_OFF_APPROVE: 'Pemusnahan Stok',
+  STOCK_TRANSFER_COMPLETE: 'Transfer Antar-Cabang',
+}
+
+function journalEventLabel(value: string): string {
+  const key = value.trim().toUpperCase()
+  if (JOURNAL_EVENT_LABELS[key]) return JOURNAL_EVENT_LABELS[key]
+  return key
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
 
 const CANVAS_WIDTH = 1860
 const MIN_ZOOM = 0.4
@@ -101,6 +124,15 @@ export function LineageSwimlaneGraph({ result, onFocusDocument }: LineageSwimlan
     }
     return keys
   }, [activeKey, result.edges])
+
+  const selectedJournalSummaries = useMemo(() => {
+    if (!selectedDocument) return []
+    return (result.journal_entries ?? []).filter(
+      (entry) =>
+        entry.source_document_id === selectedDocument.document_id ||
+        entry.linked_document_id === selectedDocument.document_id,
+    )
+  }, [result.journal_entries, selectedDocument])
 
   useEffect(() => {
     setSelectedKey(null)
@@ -430,6 +462,89 @@ export function LineageSwimlaneGraph({ result, onFocusDocument }: LineageSwimlan
               <ArrowUpRight className="h-3.5 w-3.5" />
               Buka Halaman Dokumen
             </Link>
+          </div>
+        </div>
+      ) : null}
+
+      {selectedDocument ? (
+        <div className="border-b border-[var(--border-card)] bg-[var(--bg-surface)] px-4 py-3">
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:items-start">
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Detail Kartu Dokumen
+              </p>
+              <p className="mt-1 text-sm font-bold text-[var(--text-primary)]">
+                {selectedDocument.document_type_label}
+              </p>
+              <p className="font-mono text-xs font-semibold text-[var(--primary)]">
+                {selectedDocument.document_number}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <Badge tone={selectedDocument.status_tone}>{selectedDocument.status_label}</Badge>
+                {selectedDocument.badge ? <Badge tone="info">{selectedDocument.badge}</Badge> : null}
+                {selectedDocument.is_focal ? <Badge tone="primary">Dokumen Sumber</Badge> : null}
+              </div>
+              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-[11px]">
+                <div className="min-w-0">
+                  <dt className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Pihak Terkait</dt>
+                  <dd className="mt-0.5 break-words font-semibold text-[var(--text-primary)]">
+                    {selectedDocument.counterparty_name || '-'}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Cabang</dt>
+                  <dd className="mt-0.5 break-words font-semibold text-[var(--text-primary)]">
+                    {selectedDocument.outlet_name || '-'}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Tanggal Dokumen</dt>
+                  <dd className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                    {selectedDocument.document_date ? formatDate(selectedDocument.document_date) : '-'}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Nilai Dokumen</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                    {Number(selectedDocument.total_amount) > 0 ? formatRupiah(Number(selectedDocument.total_amount)) : '-'}
+                  </dd>
+                </div>
+              </dl>
+              {selectedDocument.description ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {selectedDocument.description}
+                </p>
+              ) : null}
+
+              <PermissionGuard permission="accounting:journal:read">
+                {selectedJournalSummaries.length > 0 ? (
+                  <div className="mt-3 rounded-lg border border-[var(--border-card)] bg-[var(--bg-muted)]/30 p-2.5">
+                    <p className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Ringkasan Jurnal ({selectedJournalSummaries.length})
+                    </p>
+                    <ul className="mt-1.5 space-y-1">
+                      {selectedJournalSummaries.map((entry) => (
+                        <li key={entry.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                          <span className="font-mono font-semibold text-[var(--text-primary)]">{entry.journal_number}</span>
+                          <span className="text-[var(--text-secondary)]">{journalEventLabel(entry.event_type)}</span>
+                          <span className="ml-auto font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            {formatRupiah(Number(entry.total_debit_amount))}
+                          </span>
+                          {entry.is_reversed ? <Badge tone="danger">Telah Dibalik</Badge> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </PermissionGuard>
+            </div>
+
+            <PermissionGuard permission="accounting:journal:read">
+              <JournalEntriesPanel
+                documentType={selectedDocument.document_type}
+                documentId={selectedDocument.document_id}
+              />
+            </PermissionGuard>
           </div>
         </div>
       ) : null}

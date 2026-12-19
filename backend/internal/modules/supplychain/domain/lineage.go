@@ -209,6 +209,27 @@ type LineageResult struct {
 	ThreeWayMatching ThreeWayMatching `json:"three_way_matching"`
 	Lanes            []LineageLane    `json:"lanes"`
 	ItemMatrices     ItemMatrices     `json:"item_matrices"`
+	// JournalEntries summarizes accounting journals for documents in the
+	// lineage. It is populated only when the caller holds
+	// accounting:journal:read; other roles receive an empty array.
+	JournalEntries []LineageJournalSummary `json:"journal_entries"`
+}
+
+// LineageJournalSummary is a compact ledger summary attached to the lineage
+// payload for Finance / Super Admin users.
+type LineageJournalSummary struct {
+	ID                   string          `json:"id"`
+	JournalNumber        string          `json:"journal_number"`
+	EntryType            string          `json:"entry_type"`
+	EventType            string          `json:"event_type"`
+	SourceDocumentType   *string         `json:"source_document_type"`
+	SourceDocumentID     *string         `json:"source_document_id"`
+	SourceDocumentNumber *string         `json:"source_document_number"`
+	LinkedDocumentID     *string         `json:"linked_document_id,omitempty"`
+	TotalDebitAmount     decimal.Decimal `json:"total_debit_amount"`
+	IsReversed           bool            `json:"is_reversed"`
+	Status               string          `json:"status"`
+	PostingDate          string          `json:"posting_date"`
 }
 
 type LineageFilter struct {

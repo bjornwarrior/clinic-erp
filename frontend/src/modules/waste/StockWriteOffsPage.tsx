@@ -24,6 +24,7 @@ import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
 import { ConfirmActionModal } from '../purchasing/components/ConfirmActionModal'
 import { usePurchasingToast } from '../purchasing/components/ToastNotification'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 import { wasteApi } from './api'
 import {
   formatDateTimeID,
@@ -655,6 +656,10 @@ function WriteOffDetailModal({
             </table>
           </div>
         </section>
+
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="STOCK_WRITE_OFF" documentId={row.id} />
+        </PermissionGuard>
       </div>
     </Modal>
   )

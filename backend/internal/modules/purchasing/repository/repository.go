@@ -210,6 +210,7 @@ func (r *Repository) Options(ctx context.Context, userID string) (*domain.Option
 	out := &domain.Options{
 		Vendors: []domain.Option{}, Companies: []domain.Option{}, Departments: []domain.Option{},
 		Outlets: []domain.Option{}, Couriers: []domain.Option{}, Units: []domain.UnitOption{},
+		PaymentMethods: []domain.Option{}, Banks: []domain.Option{}, PaymentGateways: []domain.Option{},
 	}
 	if err := loadOptions(ctx, r.db, `SELECT id, vendor_code, name FROM master.vendors WHERE is_active = true ORDER BY name`, &out.Vendors); err != nil {
 		return nil, err
@@ -224,6 +225,15 @@ func (r *Repository) Options(ctx context.Context, userID string) (*domain.Option
 		return nil, err
 	}
 	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.couriers WHERE is_active = true ORDER BY name`, &out.Couriers); err != nil {
+		return nil, err
+	}
+	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.payment_methods WHERE is_active = true ORDER BY name`, &out.PaymentMethods); err != nil {
+		return nil, err
+	}
+	if err := loadOptions(ctx, r.db, `SELECT id, bank_code, name FROM master.banks WHERE is_active = true ORDER BY name`, &out.Banks); err != nil {
+		return nil, err
+	}
+	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.payment_gateways WHERE is_active = true ORDER BY name`, &out.PaymentGateways); err != nil {
 		return nil, err
 	}
 	rows, err := r.db.Query(ctx, `SELECT id, code, name, COALESCE(symbol, '') FROM master.units WHERE is_active = true ORDER BY name`)

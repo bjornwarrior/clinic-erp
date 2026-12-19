@@ -47,6 +47,7 @@ import type {
   VendorBillRow,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
 const RETURN_REASONS = ['DAMAGED_GOODS', 'WRONG_ITEM', 'OVER_BILLED', 'EXPIRED', 'OTHER']
@@ -671,6 +672,9 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
             </table>
           </div>
         )}
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="DEBIT_NOTE" documentId={data.id} />
+        </PermissionGuard>
       </div>
 
       {confirmAction && resolvedCopy && (

@@ -63,6 +63,7 @@ import type {
   ShipmentInput,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
 
@@ -762,6 +763,10 @@ function ShipmentDetailModal({
             )}
           </section>
         )}
+
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="SHIPMENT" documentId={shipment.id} />
+        </PermissionGuard>
       </div>
 
       {freightOpen && (

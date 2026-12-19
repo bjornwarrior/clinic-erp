@@ -478,15 +478,19 @@ func (r *Repository) ListSummariesForDocuments(ctx context.Context, exec DBTX, d
 		return []domain.SourceLineSummary{}, nil
 	}
 	rows, err := exec.Query(ctx, `
-		SELECT id::text, journal_number, entry_type, event_type, source_module,
-		       source_document_type, source_document_id::text, source_document_number,
-		       total_debit_amount::text, is_reversed, status, posting_date::text
-		FROM accounting.journal_entries
-		WHERE source_document_id = ANY($1::uuid[])
-		   OR ($1::uuid[] IS NOT NULL AND source_document_id IN (
-		       SELECT id FROM purchasing.vendor_bill_payments WHERE vendor_bill_id = ANY($1::uuid[])
-		   ))
-		ORDER BY posting_date ASC, created_at ASC, journal_number ASC`, documentIDs)
+		SELECT je.id::text, je.journal_number, je.entry_type, je.event_type, je.source_module,
+		       je.source_document_type, je.source_document_id::text, je.source_document_number,
+		       COALESCE(vbp.vendor_bill_id, dn.vendor_bill_id, je.source_document_id)::text,
+		       je.total_debit_amount::text, je.is_reversed, je.status, je.posting_date::text
+		FROM accounting.journal_entries je
+		LEFT JOIN purchasing.vendor_bill_payments vbp
+		       ON je.source_document_type = 'VENDOR_BILL_PAYMENT' AND vbp.id = je.source_document_id
+		LEFT JOIN purchasing.debit_notes dn
+		       ON je.source_document_type = 'DEBIT_NOTE' AND dn.id = je.source_document_id
+		WHERE je.source_document_id = ANY($1::uuid[])
+		   OR vbp.vendor_bill_id = ANY($1::uuid[])
+		   OR dn.vendor_bill_id = ANY($1::uuid[])
+		ORDER BY je.posting_date ASC, je.created_at ASC, je.journal_number ASC`, documentIDs)
 	if err != nil {
 		return nil, fmt.Errorf("ringkasan jurnal dokumen: %w", err)
 	}
@@ -496,7 +500,7 @@ func (r *Repository) ListSummariesForDocuments(ctx context.Context, exec DBTX, d
 		var s domain.SourceLineSummary
 		var total string
 		if err := rows.Scan(&s.ID, &s.JournalNumber, &s.EntryType, &s.EventType, &s.SourceModule,
-			&s.SourceDocumentType, &s.SourceDocumentID, &s.SourceDocumentNumber,
+			&s.SourceDocumentType, &s.SourceDocumentID, &s.SourceDocumentNumber, &s.LinkedDocumentID,
 			&total, &s.IsReversed, &s.Status, &s.PostingDate); err != nil {
 			return nil, fmt.Errorf("scan ringkasan jurnal: %w", err)
 		}

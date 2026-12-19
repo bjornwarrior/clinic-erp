@@ -22,39 +22,39 @@ type MappingFilter struct {
 // JournalLineInput is one debit or credit line submitted to PostJournal.
 // AccountID may be omitted when MappingKey/Mapping is provided.
 type JournalLineInput struct {
-	AccountID        *int
-	MappingKey       string
-	Mapping          *MappingFilter
-	OutletID         *int
-	DebitAmount      decimal.Decimal
-	CreditAmount     decimal.Decimal
-	VendorID         *int
-	DeviceID         *int
+	AccountID         *int
+	MappingKey        string
+	Mapping           *MappingFilter
+	OutletID          *int
+	DebitAmount       decimal.Decimal
+	CreditAmount      decimal.Decimal
+	VendorID          *int
+	DeviceID          *int
 	CustomerAccountID *string
-	PaymentMethodID  *int
-	PaymentGatewayID *int
-	BankID           *int
-	TaxRateID        *int
+	PaymentMethodID   *int
+	PaymentGatewayID  *int
+	BankID            *int
+	TaxRateID         *int
 	ReferenceItemType *string
-	Memo             *string
+	Memo              *string
 }
 
 // PostJournalInput is the header + balanced lines of a journal entry.
 type PostJournalInput struct {
-	CompanyID           int
-	TransactionDate     string
-	PostingDate         string
-	EntryType           string
-	SourceModule        string
-	SourceDocumentType  *string
-	SourceDocumentID    *string
+	CompanyID            int
+	TransactionDate      string
+	PostingDate          string
+	EntryType            string
+	SourceModule         string
+	SourceDocumentType   *string
+	SourceDocumentID     *string
 	SourceDocumentNumber *string
-	EventType           string
-	CurrencyCode        string
-	ExchangeRate        decimal.Decimal
-	Description         string
-	ActorUserID         string
-	Lines               []JournalLineInput
+	EventType            string
+	CurrencyCode         string
+	ExchangeRate         decimal.Decimal
+	Description          string
+	ActorUserID          string
+	Lines                []JournalLineInput
 }
 
 // ReverseJournalInput requests a posting reversal of an existing journal.
@@ -141,6 +141,7 @@ type SourceLineSummary struct {
 	SourceDocumentType   *string         `json:"source_document_type"`
 	SourceDocumentID     *string         `json:"source_document_id"`
 	SourceDocumentNumber *string         `json:"source_document_number"`
+	LinkedDocumentID     *string         `json:"linked_document_id,omitempty"`
 	TotalDebitAmount     decimal.Decimal `json:"total_debit_amount"`
 	IsReversed           bool            `json:"is_reversed"`
 	Status               string          `json:"status"`

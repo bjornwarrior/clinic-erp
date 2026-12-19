@@ -183,6 +183,21 @@ export interface LineageItemMatrices {
   audit_events: LineageAuditEvent[]
 }
 
+export interface LineageJournalSummary {
+  id: string
+  journal_number: string
+  entry_type: string
+  event_type: string
+  source_document_type: string | null
+  source_document_id: string | null
+  source_document_number: string | null
+  linked_document_id?: string | null
+  total_debit_amount: string | number
+  is_reversed: boolean
+  status: string
+  posting_date: string
+}
+
 export interface LineageResult {
   root: LineageNode
   nodes: LineageNode[]
@@ -193,6 +208,7 @@ export interface LineageResult {
   three_way_matching: LineageThreeWayMatching
   lanes: LineageLane[]
   item_matrices: LineageItemMatrices
+  journal_entries?: LineageJournalSummary[]
 }
 
 export interface LineageSearchResult {

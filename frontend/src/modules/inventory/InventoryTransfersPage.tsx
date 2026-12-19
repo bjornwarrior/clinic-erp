@@ -39,6 +39,7 @@ import type {
   TransferShipPayload,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
 
@@ -946,6 +947,10 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
             </div>
 
             {transfer.notes && <p className="text-xs text-[var(--text-secondary)]">Catatan: {transfer.notes}</p>}
+
+            <PermissionGuard permission="accounting:journal:read">
+              <JournalEntriesPanel documentType="STOCK_TRANSFER" documentId={transfer.id} />
+            </PermissionGuard>
 
             {mode === 'ship' && (
               <ShipTransferForm

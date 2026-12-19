@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, FileWarning, Plus, ReceiptText, RotateCcw, Search, ShieldCheck } from 'lucide-react'
+import { Ban, CheckCircle2, FileWarning, Plus, ReceiptText, RotateCcw, Search, ShieldCheck, Wallet } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
@@ -28,13 +28,25 @@ import {
   billPaymentStatusLabel,
   billPaymentStatusTone,
   formatDateID,
+  formatDateTimeID,
   formatQty,
   matchStatusLabel,
   matchStatusTone,
+  paymentRecordStatusLabel,
+  paymentRecordStatusTone,
   toNumber,
+  todayISO,
 } from './format'
-import type { BillingOrderOption, VendorBillFilter, VendorBillRow, VendorBillSummary } from './types'
+import type {
+  BillingOrderOption,
+  PurchasingOptions,
+  VendorBillFilter,
+  VendorBillPaymentRow,
+  VendorBillRow,
+  VendorBillSummary,
+} from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
 
@@ -175,7 +187,7 @@ function VendorBillsContent() {
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <StatCard
           label="Faktur Belum Lunas"
           value={formatQty(summary?.unpaid_bill_count ?? 0)}
@@ -195,10 +207,16 @@ function VendorBillsContent() {
           tone="info"
         />
         <StatCard
-          label="Total Nilai Utang Aktif"
+          label="Total Utang Berjalan"
           value={formatRupiah(toNumber(summary?.total_payable_amount))}
           subtext="Sesuai filter aktif"
           tone="neutral"
+        />
+        <StatCard
+          label="Total Dibayar Bulan Ini"
+          value={formatRupiah(toNumber(summary?.total_paid_this_month_amount))}
+          subtext="Pembayaran aktif bulan berjalan"
+          tone="success"
         />
       </div>
 
@@ -358,7 +376,7 @@ function VendorBillsContent() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1180px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1360px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <SortableHeader column="vendor_bill_number" label="Nomor Faktur" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
@@ -366,6 +384,8 @@ function VendorBillsContent() {
                   <SortableHeader column="bill_date" label="Tanggal Faktur" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="due_date" label="Jatuh Tempo" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="total_amount" label="Total Tagihan" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="paid_amount" label="Dibayar" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <SortableHeader column="remaining_amount" label="Sisa Tagihan" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="payment_status" label="Status Bayar" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="match_status" label="Three-Way Match" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3 text-right">Aksi</th>
@@ -392,6 +412,12 @@ function VendorBillsContent() {
                           Dikreditkan {formatRupiah(toNumber(row.credited_amount))}
                         </span>
                       )}
+                    </td>
+                    <td className="px-3 py-3 text-right text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      {formatRupiah(toNumber(row.paid_amount))}
+                    </td>
+                    <td className="px-3 py-3 text-right text-xs font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(row.remaining_amount))}
                     </td>
                     <td className="px-3 py-3">
                       <Badge tone={billPaymentStatusTone(row.payment_status)}>{billPaymentStatusLabel(row.payment_status)}</Badge>
@@ -440,7 +466,7 @@ function VendorBillsContent() {
         />
       )}
 
-      {detail && <BillDetailModal bill={detail} onClose={() => setDetail(null)} />}
+      {detail && <BillDetailModal bill={detail} options={options} onClose={() => setDetail(null)} />}
 
       {rematchTarget && (
         <ConfirmActionModal
@@ -470,18 +496,40 @@ function MatchFlag({ label, matched }: { label: string; matched: boolean }) {
   )
 }
 
-function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () => void }) {
+function BillDetailModal({
+  bill,
+  options,
+  onClose,
+}: {
+  bill: VendorBillRow
+  options?: PurchasingOptions
+  onClose: () => void
+}) {
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
   const detailQuery = useQuery({ queryKey: ['purchasing-bill', bill.id], queryFn: () => purchasingApi.getBill(bill.id) })
   const data = detailQuery.data ?? bill
   const [confirmAction, setConfirmAction] = useState<'rematch' | 'force' | null>(null)
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false)
+  const [voidTarget, setVoidTarget] = useState<VendorBillPaymentRow | null>(null)
   const items = data.items ?? []
+  const remainingAmount = toNumber(
+    data.remaining_amount ??
+      Math.max(toNumber(data.total_amount) - toNumber(data.credited_amount) - toNumber(data.paid_amount), 0),
+  )
+
+  const paymentsQuery = useQuery({
+    queryKey: ['purchasing-bill-payments', bill.id],
+    queryFn: () => purchasingApi.listBillPayments(bill.id),
+  })
+  const payments = paymentsQuery.data ?? []
 
   const refreshDetail = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-bills'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-bill', bill.id] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-bill-payments', bill.id] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
+    void queryClient.invalidateQueries({ queryKey: ['accounting-journal-entries'] })
   }
 
   const rematchMutation = useMutation({
@@ -505,10 +553,22 @@ function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () =
     onError: (err) => toast.error(extractErrorMessage(err, 'Gagal menyetujui selisih faktur')),
   })
 
+  const voidMutation = useMutation({
+    mutationFn: ({ paymentId, reason }: { paymentId: string; reason: string }) =>
+      purchasingApi.voidBillPayment(bill.id, paymentId, reason),
+    onSuccess: (payment) => {
+      toast.success(`Pembayaran ${payment.payment_number} berhasil dibatalkan dan jurnal pembalik telah dicatat.`)
+      setVoidTarget(null)
+      refreshDetail()
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal membatalkan pembayaran faktur')),
+  })
+
   const totalPO = items.reduce((sum, item) => sum + toNumber(item.purchase_order_value), 0)
   const totalGRN = items.reduce((sum, item) => sum + toNumber(item.received_value), 0)
   const totalBill = items.reduce((sum, item) => sum + toNumber(item.billed_value), 0)
   const totalVariance = items.reduce((sum, item) => sum + toNumber(item.value_variance), 0)
+  const canRecordPayment = remainingAmount > 0 && data.payment_status !== 'CANCELLED'
 
   return (
     <Modal
@@ -528,6 +588,16 @@ function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () =
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>
+          <PermissionGuard permission="purchasing:bill_payment:create">
+            <Button
+              variant="primary"
+              disabled={!canRecordPayment || detailQuery.isLoading}
+              onClick={() => setPaymentModalOpen(true)}
+            >
+              <Wallet className="h-4 w-4" />
+              Catat Pembayaran
+            </Button>
+          </PermissionGuard>
           {data.match_status === 'DISCREPANCY' && (
             <PermissionGuard permission="purchasing:bill:create">
               <Button variant="secondary" disabled={rematchMutation.isPending} onClick={() => setConfirmAction('rematch')}>
@@ -557,6 +627,8 @@ function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () =
           <MetaItem label="Penerimaan Acuan" value={data.goods_receipt_number ?? 'Belum ada GRN terposting'} />
           <MetaItem label="Dibuat Oleh" value={data.created_by_name ?? '-'} />
           <MetaItem label="Diverifikasi Oleh" value={data.verified_by_name ?? 'Belum diverifikasi'} />
+          <MetaItem label="Sudah Dibayar" value={formatRupiah(toNumber(data.paid_amount))} />
+          <MetaItem label="Sisa Tagihan" value={formatRupiah(remainingAmount)} />
         </MetaList>
 
         <div className="grid gap-2 sm:grid-cols-3">
@@ -689,7 +761,138 @@ function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () =
             {formatRupiah(toNumber(data.credited_amount))}
           </p>
         )}
+
+        <section aria-label="Riwayat Pembayaran Faktur" className="rounded-xl border border-[var(--border-card)]">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-card)] px-4 py-3">
+            <div>
+              <h3 className="text-xs font-bold text-[var(--text-primary)]">Riwayat Pembayaran</h3>
+              <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                Pembayaran parsial maupun penuh yang telah dicatat beserta status pembatalannya.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+              <span>Dibayar: <strong className="text-[var(--text-primary)]">{formatRupiah(toNumber(data.paid_amount))}</strong></span>
+              <span>·</span>
+              <span>Sisa: <strong className="text-[var(--text-primary)]">{formatRupiah(remainingAmount)}</strong></span>
+            </div>
+          </header>
+
+          <div className="p-4">
+            {paymentsQuery.isLoading ? (
+              <LoadingBlock label="Memuat riwayat pembayaran..." />
+            ) : paymentsQuery.isError ? (
+              <Alert tone="error">{extractErrorMessage(paymentsQuery.error, 'Gagal memuat riwayat pembayaran faktur')}</Alert>
+            ) : payments.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[var(--border-card)] px-4 py-5 text-center">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">Belum ada pembayaran tercatat</p>
+                <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                  Gunakan tombol Catat Pembayaran untuk mencatat pelunasan atau pembayaran sebagian.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-[var(--border-card)]">
+                <table className="w-full min-w-[760px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                      <th className="px-3 py-2">Nomor Pembayaran</th>
+                      <th className="px-3 py-2">Tanggal Bayar</th>
+                      <th className="px-3 py-2">Metode</th>
+                      <th className="px-3 py-2">Bank / Gateway</th>
+                      <th className="px-3 py-2 text-right">Nominal</th>
+                      <th className="px-3 py-2">Nomor Referensi</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {payments.map((payment) => (
+                      <tr key={payment.id} className="border-b border-[var(--border-card)] last:border-b-0">
+                        <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                          {payment.payment_number}
+                        </td>
+                        <td className="px-3 py-2.5 text-[var(--text-secondary)]">{formatDateID(payment.payment_date)}</td>
+                        <td className="px-3 py-2.5 text-[var(--text-primary)]">{payment.payment_method_name || '-'}</td>
+                        <td className="px-3 py-2.5 text-[var(--text-secondary)]">
+                          {[payment.bank_name, payment.payment_gateway_name].filter(Boolean).join(' · ') || '-'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[var(--text-primary)]">
+                          {formatRupiah(toNumber(payment.amount))}
+                        </td>
+                        <td className="px-3 py-2.5 text-[var(--text-secondary)]">{payment.reference_number || '-'}</td>
+                        <td className="px-3 py-2.5">
+                          <Badge tone={paymentRecordStatusTone(payment.status)}>{paymentRecordStatusLabel(payment.status)}</Badge>
+                          {payment.status === 'VOIDED' && payment.voided_at && (
+                            <span className="mt-1 block text-[10px] text-[var(--text-secondary)]">
+                              {formatDateTimeID(payment.voided_at)}
+                            </span>
+                          )}
+                          {payment.status === 'VOIDED' && payment.void_reason && (
+                            <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">{payment.void_reason}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          {payment.status === 'POSTED' ? (
+                            <PermissionGuard permission="purchasing:bill_payment:void">
+                              <Button
+                                variant="secondary"
+                                disabled={voidMutation.isPending}
+                                onClick={() => setVoidTarget(payment)}
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                                Batalkan (Void)
+                              </Button>
+                            </PermissionGuard>
+                          ) : (
+                            <span className="text-[10px] text-[var(--text-secondary)]">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="VENDOR_BILL" documentId={data.id} />
+        </PermissionGuard>
       </div>
+
+      {paymentModalOpen && (
+        <BillPaymentModal
+          bill={data}
+          remainingAmount={remainingAmount}
+          options={options}
+          onClose={() => setPaymentModalOpen(false)}
+          onSaved={(payment) => {
+            setPaymentModalOpen(false)
+            const remainingAfter = Math.max(remainingAmount - toNumber(payment.amount), 0)
+            const nextStatus = remainingAfter <= 0 ? 'PAID' : 'PARTIALLY_PAID'
+            toast.success(
+              `Pembayaran ${payment.payment_number} berhasil dicatat. Status faktur kini ${billPaymentStatusLabel(nextStatus)}.`,
+            )
+            refreshDetail()
+          }}
+        />
+      )}
+
+      {voidTarget && (
+        <ConfirmActionModal
+          title={`Batalkan pembayaran ${voidTarget.payment_number}?`}
+          description={`Pembayaran sebesar ${formatRupiah(toNumber(voidTarget.amount))} akan dibatalkan, sisa tagihan faktur dipulihkan, dan jurnal pembalik otomatis dicatat. Tindakan ini tidak dapat dibatalkan.`}
+          confirmLabel="Batalkan (Void)"
+          tone="danger"
+          withReason
+          reasonRequired
+          reasonLabel="Alasan Pembatalan"
+          reasonPlaceholder="Contoh: transfer ganda atau dana dikembalikan oleh bank."
+          loading={voidMutation.isPending}
+          onCancel={() => setVoidTarget(null)}
+          onConfirm={(reason) => voidMutation.mutate({ paymentId: voidTarget.id, reason })}
+        />
+      )}
 
       {confirmAction === 'rematch' && (
         <ConfirmActionModal
@@ -718,6 +921,173 @@ function BillDetailModal({ bill, onClose }: { bill: VendorBillRow; onClose: () =
           onConfirm={(reason) => forceMutation.mutate(reason)}
         />
       )}
+    </Modal>
+  )
+}
+
+function BillPaymentModal({
+  bill,
+  remainingAmount,
+  options,
+  onClose,
+  onSaved,
+}: {
+  bill: VendorBillRow
+  remainingAmount: number
+  options?: PurchasingOptions
+  onClose: () => void
+  onSaved: (payment: VendorBillPaymentRow) => void
+}) {
+  const [paymentDate, setPaymentDate] = useState(() => todayISO())
+  const [amount, setAmount] = useState(() => String(remainingAmount))
+  const [paymentMethodId, setPaymentMethodId] = useState('')
+  const [bankId, setBankId] = useState('')
+  const [gatewayId, setGatewayId] = useState('')
+  const [referenceNumber, setReferenceNumber] = useState('')
+  const [notes, setNotes] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const paymentMethods = options?.payment_methods ?? []
+  const banks = options?.banks ?? []
+  const gateways = options?.payment_gateways ?? []
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      purchasingApi.createBillPayment(bill.id, {
+        payment_date: paymentDate,
+        amount: Number(amount),
+        payment_method_id: paymentMethodId ? Number(paymentMethodId) : null,
+        bank_id: bankId ? Number(bankId) : null,
+        payment_gateway_id: gatewayId ? Number(gatewayId) : null,
+        reference_number: referenceNumber.trim() || null,
+        notes: notes.trim() || null,
+      }),
+    onSuccess: (payment) => onSaved(payment),
+    onError: (err) => setError(extractErrorMessage(err, 'Gagal mencatat pembayaran faktur pemasok')),
+  })
+
+  const submit = () => {
+    setError(null)
+    const numericAmount = Number(amount)
+    if (!paymentDate) return setError('Tanggal bayar wajib diisi.')
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) return setError('Nominal pembayaran harus lebih besar dari nol.')
+    if (numericAmount > remainingAmount + 0.0001) {
+      return setError(`Nominal pembayaran tidak boleh melebihi sisa tagihan (${formatRupiah(remainingAmount)}).`)
+    }
+    if (!paymentMethodId) return setError('Metode pembayaran wajib dipilih.')
+    saveMutation.mutate()
+  }
+
+  return (
+    <Modal
+      title="Catat Pembayaran Faktur"
+      description={`${bill.vendor_bill_number} · ${bill.vendor_name} · Sisa tagihan ${formatRupiah(remainingAmount)}`}
+      onClose={onClose}
+      width="max-w-2xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saveMutation.isPending}>
+            Batal
+          </Button>
+          <Button variant="primary" disabled={saveMutation.isPending} onClick={submit}>
+            {saveMutation.isPending ? 'Menyimpan...' : 'Simpan Pembayaran'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {error && (
+          <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-semibold leading-relaxed text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Tanggal Bayar" required>
+            <TextInput
+              type="date"
+              value={paymentDate}
+              onChange={(event) => setPaymentDate(event.target.value)}
+              aria-label="Tanggal bayar faktur"
+            />
+          </Field>
+          <Field label="Nominal Pembayaran" required>
+            <TextInput
+              type="number"
+              min="0.0001"
+              max={remainingAmount}
+              step="any"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              aria-label="Nominal pembayaran faktur"
+            />
+          </Field>
+          <Field label="Metode Pembayaran" required>
+            <SelectInput
+              aria-label="Metode pembayaran faktur"
+              value={paymentMethodId}
+              onChange={(event) => setPaymentMethodId(event.target.value)}
+            >
+              <option value="">Pilih metode pembayaran</option>
+              {paymentMethods.map((method) => (
+                <option key={method.id} value={method.id}>
+                  {method.name}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+          <Field label="Bank (Opsional)">
+            <SelectInput
+              aria-label="Bank pembayaran faktur"
+              value={bankId}
+              onChange={(event) => setBankId(event.target.value)}
+            >
+              <option value="">Tanpa bank</option>
+              {banks.map((bank) => (
+                <option key={bank.id} value={bank.id}>
+                  {bank.name}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+          <Field label="Gateway / EDC (Opsional)">
+            <SelectInput
+              aria-label="Gateway pembayaran faktur"
+              value={gatewayId}
+              onChange={(event) => setGatewayId(event.target.value)}
+            >
+              <option value="">Tanpa gateway</option>
+              {gateways.map((gateway) => (
+                <option key={gateway.id} value={gateway.id}>
+                  {gateway.name}
+                </option>
+              ))}
+            </SelectInput>
+          </Field>
+          <Field label="Nomor Referensi">
+            <TextInput
+              value={referenceNumber}
+              onChange={(event) => setReferenceNumber(event.target.value)}
+              placeholder="Nomor transfer / cek / giro"
+              aria-label="Nomor referensi pembayaran faktur"
+            />
+          </Field>
+        </div>
+
+        <Field label="Catatan">
+          <TextInput
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            placeholder="Catatan tambahan pembayaran (opsional)"
+            aria-label="Catatan pembayaran faktur"
+          />
+        </Field>
+
+        <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+          Jurnal pembayaran (Utang Usaha lawan Kas/Bank) akan dicatat otomatis dan seimbang. Status faktur berubah menjadi
+          Dibayar Sebagian atau Lunas sesuai nominal yang dibayarkan.
+        </p>
+      </div>
     </Modal>
   )
 }

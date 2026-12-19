@@ -27,6 +27,9 @@ type Options struct {
 	Outlets             []Option     `json:"outlets"`
 	Couriers            []Option     `json:"couriers"`
 	Units               []UnitOption `json:"units"`
+	PaymentMethods      []Option     `json:"payment_methods"`
+	Banks               []Option     `json:"banks"`
+	PaymentGateways     []Option     `json:"payment_gateways"`
 	DefaultDepartmentID *int         `json:"default_department_id,omitempty"`
 	DefaultCompanyID    *int         `json:"default_company_id,omitempty"`
 	DefaultOutletID     *int         `json:"default_outlet_id,omitempty"`

@@ -29,6 +29,8 @@ import type {
   VendorDiscountRuleInput,
   VendorDiscountRuleRow,
   VendorBillPayload,
+  VendorBillPaymentInput,
+  VendorBillPaymentRow,
   VendorBillRow,
 } from './types'
 
@@ -211,6 +213,21 @@ export const purchasingApi = {
       discrepancy_notes: discrepancyNotes,
     })
     return res.data
+  },
+  listBillPayments: async (billId: string) => {
+    const res = await apiClient.get<ApiEnvelope<VendorBillPaymentRow[]>>(`/purchasing/bills/${billId}/payments`)
+    return res.data.data ?? []
+  },
+  createBillPayment: async (billId: string, payload: VendorBillPaymentInput) => {
+    const res = await apiClient.post<ApiEnvelope<VendorBillPaymentRow>>(`/purchasing/bills/${billId}/payments`, payload)
+    return res.data.data
+  },
+  voidBillPayment: async (billId: string, paymentId: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<VendorBillPaymentRow>>(`/purchasing/bills/${billId}/payments/${paymentId}/void`, {
+      void_reason: reason,
+      reason,
+    })
+    return res.data.data
   },
 
   // --- Debit Notes / Purchase Returns -------------------------------------

@@ -1,6 +1,8 @@
 package iam
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -75,6 +77,33 @@ func (s *Service) Authenticate(next echo.HandlerFunc) echo.HandlerFunc {
 
 		return next(c)
 	}
+}
+
+// HasPermission reports whether the user holds permCode under a global role or a
+// role scoped to the active outlet. It is used by read endpoints that enrich
+// their payload only for authorized roles (for example lineage journal summaries).
+func (s *Service) HasPermission(ctx context.Context, userID string, outletID *int, permCode string) (bool, error) {
+	var allowed bool
+	err := s.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM iam.user_roles ur
+			JOIN iam.roles r ON r.id = ur.role_id
+			JOIN iam.role_permissions rp ON rp.role_id = r.id
+			JOIN iam.permissions p ON p.id = rp.permission_id
+			WHERE ur.user_id = $1::uuid
+			  AND r.is_active = true
+			  AND p.code = $2
+			  AND (
+				ur.outlet_id IS NULL
+				OR ($3::int IS NOT NULL AND ur.outlet_id = $3::int)
+			  )
+		)
+	`, userID, permCode, outletID).Scan(&allowed)
+	if err != nil {
+		return false, fmt.Errorf("periksa izin pengguna: %w", err)
+	}
+	return allowed, nil
 }
 
 // RequirePermission verifies the user possesses permCode under either an HQ/global role

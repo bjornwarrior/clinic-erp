@@ -38,6 +38,9 @@ export interface PurchasingOptions {
   outlets: MasterOption[]
   couriers: MasterOption[]
   units: UnitOption[]
+  payment_methods: MasterOption[]
+  banks: MasterOption[]
+  payment_gateways: MasterOption[]
   default_department_id?: number | null
   default_company_id?: number | null
   default_outlet_id?: number | null
@@ -533,6 +536,8 @@ export interface VendorBillRow {
   shipping_fee_amount: DecimalValue
   total_amount: DecimalValue
   credited_amount: DecimalValue
+  paid_amount: DecimalValue
+  remaining_amount: DecimalValue
   payment_status: string
   match_status: string
   is_quantity_matched: boolean
@@ -587,6 +592,48 @@ export interface VendorBillSummary {
   discrepancy_or_pending_count: number
   overdue_or_due_soon_count: number
   total_payable_amount: DecimalValue
+  total_paid_this_month_amount: DecimalValue
+}
+
+export interface VendorBillPaymentRow {
+  id: string
+  payment_number: string
+  vendor_bill_id: string
+  vendor_bill_number?: string
+  company_id: number
+  outlet_id: number | null
+  outlet_name: string | null
+  vendor_id: number
+  vendor_name: string
+  payment_date: string
+  amount: DecimalValue
+  payment_method_id: number
+  payment_method_name: string
+  payment_gateway_id: number | null
+  payment_gateway_name: string | null
+  bank_id: number | null
+  bank_name: string | null
+  reference_number: string | null
+  notes: string | null
+  status: string
+  void_reason: string | null
+  voided_at: string | null
+  voided_by_user_id: string | null
+  voided_by_name: string | null
+  created_by_user_id: string
+  created_by_name: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorBillPaymentInput {
+  payment_date: string
+  amount: number
+  payment_method_id: number | null
+  payment_gateway_id: number | null
+  bank_id: number | null
+  reference_number: string | null
+  notes: string | null
 }
 
 export interface BillingOrderOption {

@@ -50,6 +50,7 @@ import type {
   PurchaseOrderRow,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
 
@@ -689,6 +690,9 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
             </div>
           </div>
         )}
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="GOODS_RECEIPT" documentId={receipt.id} />
+        </PermissionGuard>
       </div>
 
       {destroyOpen && (

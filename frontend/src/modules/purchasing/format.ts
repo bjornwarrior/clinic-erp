@@ -84,6 +84,11 @@ const BILL_PAYMENT_STATUS: Record<string, { label: string; tone: BadgeTone }> = 
   CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
 }
 
+const PAYMENT_RECORD_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  POSTED: { label: 'Tercatat', tone: 'success' },
+  VOIDED: { label: 'Dibatalkan', tone: 'neutral' },
+}
+
 const MATCH_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   PENDING: { label: 'Menunggu Verifikasi', tone: 'warning' },
   MATCHED: { label: 'Sesuai (Three-Way Match)', tone: 'success' },
@@ -138,6 +143,12 @@ export function billPaymentStatusLabel(status: string): string {
 }
 export function billPaymentStatusTone(status: string): BadgeTone {
   return BILL_PAYMENT_STATUS[status]?.tone ?? 'neutral'
+}
+export function paymentRecordStatusLabel(status: string): string {
+  return PAYMENT_RECORD_STATUS[status]?.label ?? status.replaceAll('_', ' ')
+}
+export function paymentRecordStatusTone(status: string): BadgeTone {
+  return PAYMENT_RECORD_STATUS[status]?.tone ?? 'neutral'
 }
 export function matchStatusLabel(status: string): string {
   return MATCH_STATUS[status]?.label ?? status.replaceAll('_', ' ')
@@ -195,6 +206,8 @@ export const ACTION_LABELS: Record<string, string> = {
   FORCE_APPROVED: 'Disetujui Paksa',
   ISSUED_TO_VENDOR: 'Diterbitkan ke Vendor',
   ACCEPTED_BY_VENDOR: 'Disetujui Vendor',
+  PAYMENT_RECORDED: 'Pembayaran Dicatat',
+  PAYMENT_VOIDED: 'Pembayaran Dibatalkan',
 }
 
 export const ENTITY_LABELS: Record<string, string> = {
@@ -203,6 +216,7 @@ export const ENTITY_LABELS: Record<string, string> = {
   GOODS_RECEIPT: 'Penerimaan Barang',
   VENDOR_BILL: 'Faktur Pemasok',
   DEBIT_NOTE: 'Nota Debit / Retur',
+  VENDOR_BILL_PAYMENT: 'Pembayaran Faktur Pemasok',
   ITEM_BATCH: 'Batch Item',
 }
 
