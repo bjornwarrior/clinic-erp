@@ -189,6 +189,24 @@ func (h *wasteHarness) cleanup(t *testing.T) {
 		OR (source_type = 'STOCK_WRITE_OFF' AND source_document_id IN (` + wofSub + `))`
 	rekSub := `SELECT id FROM waste.empty_container_reconciliations WHERE discrepancy_notes LIKE '%' || $1 || '%'`
 
+	journalRows, journalErr := h.pool.Query(ctx, `SELECT id::text FROM accounting.journal_entries
+		WHERE source_document_type = 'STOCK_WRITE_OFF' AND source_document_id IN (`+wofSub+`)`, h.stamp)
+	if journalErr == nil {
+		var journalIDs []string
+		for journalRows.Next() {
+			var id string
+			if journalRows.Scan(&id) == nil {
+				journalIDs = append(journalIDs, id)
+			}
+		}
+		journalRows.Close()
+		if len(journalIDs) > 0 {
+			_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.journal_entry_lines WHERE journal_entry_id = ANY($1::uuid[])`, journalIDs)
+			_, _ = h.pool.Exec(ctx, `UPDATE accounting.journal_entries SET reversal_of_entry_id = NULL WHERE reversal_of_entry_id = ANY($1::uuid[])`, journalIDs)
+			_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.accounting_audit_logs WHERE entity_type = 'JOURNAL_ENTRY' AND entity_id = ANY($1::text[])`, journalIDs)
+			_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.journal_entries WHERE id = ANY($1::uuid[])`, journalIDs)
+		}
+	}
 	_, _ = h.pool.Exec(ctx, `DELETE FROM waste.waste_audit_logs WHERE entity_id IN (`+wofSub+`)
 		OR entity_id IN (`+manifestSub+`) OR entity_id IN (`+logSub+`) OR entity_id IN (`+rekSub+`)`, h.stamp, plate)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM waste.waste_manifest_items WHERE waste_manifest_id IN (`+manifestSub+`)`, h.stamp, plate)
@@ -325,6 +343,20 @@ func TestWriteOffLifecycleLocksRealATPAndConsumesFIFOValuation(t *testing.T) {
 	}
 	if claim.TotalLoss.String() != "550000" {
 		t.Fatalf("kerugian final harus 550000 (FIFO 4x100.000 + 1x150.000), dapat %s", claim.TotalLoss)
+	}
+	var wofDebitAcc, wofCreditAcc, wofDebit, wofCredit string
+	if err := h.pool.QueryRow(ctx, `SELECT da.account_code, ca.account_code, dl.debit_amount::text, cl.credit_amount::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
+		JOIN master.chart_of_accounts da ON da.id = dl.account_id
+		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
+		JOIN master.chart_of_accounts ca ON ca.id = cl.account_id
+		WHERE je.source_document_type = 'STOCK_WRITE_OFF' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'WRITE_OFF_APPROVE'`, wofID).Scan(&wofDebitAcc, &wofCreditAcc, &wofDebit, &wofCredit); err != nil {
+		t.Fatalf("baca jurnal pemusnahan: %v", err)
+	}
+	if wofDebitAcc != "5100" || wofCreditAcc != "1101" || wofDebit != "550000.0000" || wofCredit != "550000.0000" {
+		t.Fatalf("jurnal pemusnahan salah: debit %s %s, kredit %s %s", wofDebitAcc, wofDebit, wofCreditAcc, wofCredit)
 	}
 
 	var batchQty string

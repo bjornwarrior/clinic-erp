@@ -951,6 +951,8 @@ func (s *Service) ApplyAllocation(ctx context.Context, id string, req domain.All
 	outletID := 1
 	if shipment.SourceOutletID != nil {
 		outletID = *shipment.SourceOutletID
+	} else if shipment.TargetOutletID != nil {
+		outletID = *shipment.TargetOutletID
 	}
 	for _, line := range preview.Lines {
 		if line.AllocatedAmount.LessThanOrEqual(decimal.Zero) {
@@ -987,6 +989,9 @@ func (s *Service) ApplyAllocation(ctx context.Context, id string, req domain.All
 			"freight_amount":    preview.FreightAmount,
 			"line_count":        len(preview.Lines),
 		}); err != nil {
+		return nil, err
+	}
+	if err := s.postFreightAllocationJournal(ctx, tx, shipment, preview, actorID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

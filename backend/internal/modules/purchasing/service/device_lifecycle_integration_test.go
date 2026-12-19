@@ -59,6 +59,7 @@ func insertApprovedDeviceItemRequest(t *testing.T, h *purchasingHarness, f devic
 func cleanupDeviceProcurement(t *testing.T, h *purchasingHarness, requestID, purchaseRequestID, orderID, receiptID, billID string) {
 	t.Helper()
 	ctx := context.Background()
+	deleteJournalsForSourceIDs(t, h.pool, receiptID, billID)
 	if billID != "" {
 		_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.three_way_matches WHERE vendor_bill_id = $1::uuid`, billID)
 		_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, billID)
@@ -199,6 +200,7 @@ func TestDeviceProcurementGrantsRegisteredUnits(t *testing.T) {
 	if len(order.Items) != 1 {
 		t.Fatalf("PO harus punya satu baris, dapat %d", len(order.Items))
 	}
+	expectedDeviceGR := round4(order.Items[0].UnitPrice.Mul(order.Items[0].QuantityOrdered).Sub(order.Items[0].DiscountAmount)).StringFixed(4)
 
 	// Serial length must equal the accepted quantity: the receipt is rejected
 	// before any device row is written.
@@ -254,6 +256,20 @@ func TestDeviceProcurementGrantsRegisteredUnits(t *testing.T) {
 	}
 	if err := h.svc.PostGoodsReceipt(ctx, receiptID, h.fix.UserID); err != nil {
 		t.Fatalf("posting GRN perangkat: %v", err)
+	}
+	var grDeviceDebitAcc, grDeviceCreditAcc, grDeviceDebit, grDeviceCredit string
+	if err := h.pool.QueryRow(ctx, `SELECT da.account_code, ca.account_code, dl.debit_amount::text, cl.credit_amount::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
+		JOIN master.chart_of_accounts da ON da.id = dl.account_id
+		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
+		JOIN master.chart_of_accounts ca ON ca.id = cl.account_id
+		WHERE je.source_document_type = 'GOODS_RECEIPT' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'GRN_POST'`, receiptID).Scan(&grDeviceDebitAcc, &grDeviceCreditAcc, &grDeviceDebit, &grDeviceCredit); err != nil {
+		t.Fatalf("baca jurnal GRN perangkat: %v", err)
+	}
+	if grDeviceDebitAcc != "1200" || grDeviceCreditAcc != "2100" || grDeviceDebit != expectedDeviceGR || grDeviceCredit != expectedDeviceGR {
+		t.Fatalf("jurnal GRN perangkat salah: debit %s %s, kredit %s %s (harus %s)", grDeviceDebitAcc, grDeviceDebit, grDeviceCreditAcc, grDeviceCredit, expectedDeviceGR)
 	}
 
 	var deviceID int
@@ -336,6 +352,16 @@ func TestDeviceProcurementGrantsRegisteredUnits(t *testing.T) {
 	}
 	if matchStatus != "MATCHED" {
 		t.Fatalf("status tiga arah harus MATCHED, dapat %s (variance %s)", matchStatus, qtyVariance)
+	}
+	var billTotalDebit, billTotalCredit string
+	if err := h.pool.QueryRow(ctx, `SELECT total_debit_amount::text, total_credit_amount::text
+		FROM accounting.journal_entries
+		WHERE source_document_type = 'VENDOR_BILL' AND source_document_id = $1::uuid
+		  AND event_type = 'VENDOR_BILL_POST'`, billID).Scan(&billTotalDebit, &billTotalCredit); err != nil {
+		t.Fatalf("baca jurnal faktur perangkat: %v", err)
+	}
+	if billTotalDebit != expectedDeviceGR || billTotalCredit != expectedDeviceGR {
+		t.Fatalf("jurnal faktur perangkat harus seimbang %s, dapat %s/%s", expectedDeviceGR, billTotalDebit, billTotalCredit)
 	}
 
 	lineage, err := supSvc.Lineage(ctx, supplychaindomain.LineageFilter{

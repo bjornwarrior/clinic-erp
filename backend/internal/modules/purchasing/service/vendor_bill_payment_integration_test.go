@@ -14,26 +14,17 @@ import (
 func cleanupBillPaymentArtifacts(t *testing.T, h *purchasingHarness, billID string) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := h.pool.Query(ctx, `SELECT id::text FROM accounting.journal_entries
-		WHERE source_document_type = 'VENDOR_BILL_PAYMENT'
-		  AND source_document_id IN (SELECT id FROM purchasing.vendor_bill_payments WHERE vendor_bill_id = $1::uuid)`,
-		billID)
-	var ids []string
-	if err == nil {
+	var paymentIDs []string
+	if rows, err := h.pool.Query(ctx, `SELECT id::text FROM purchasing.vendor_bill_payments WHERE vendor_bill_id = $1::uuid`, billID); err == nil {
 		for rows.Next() {
 			var id string
 			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
+				paymentIDs = append(paymentIDs, id)
 			}
 		}
 		rows.Close()
 	}
-	if len(ids) > 0 {
-		_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.journal_entry_lines WHERE journal_entry_id = ANY($1::uuid[])`, ids)
-		_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.accounting_audit_logs WHERE entity_type = 'JOURNAL_ENTRY' AND entity_id = ANY($1::text[])`, ids)
-		_, _ = h.pool.Exec(ctx, `UPDATE accounting.journal_entries SET reversal_of_entry_id = NULL WHERE reversal_of_entry_id = ANY($1::uuid[])`, ids)
-		_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.journal_entries WHERE id = ANY($1::uuid[])`, ids)
-	}
+	deleteJournalsForSourceIDs(t, h.pool, append(paymentIDs, billID)...)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.vendor_bill_payments WHERE vendor_bill_id = $1::uuid`, billID)
 	h.cleanupBill(t, billID)
 }

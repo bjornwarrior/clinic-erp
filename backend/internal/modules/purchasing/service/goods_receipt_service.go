@@ -501,6 +501,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 	deviceLines := make([]deviceLine, 0)
 	deviceUnitsByItem := make(map[string][]domain.DeviceUnit)
 	deviceCostIncrease := make(map[string]decimal.Decimal)
+	journalAmounts := make(map[journalAmount]decimal.Decimal)
 
 	for index, item := range receipt.Items {
 		ref, ok := orderItems[item.PurchaseOrderItemID]
@@ -525,6 +526,11 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 				factor := decimal.NewFromInt(1)
 				baseQty := round4(item.QuantityAccepted.Mul(factor))
 				unitCost := baseUnitCost(ref, order.ExchangeRate, factor)
+				acceptedValue := round4(baseQty.Mul(unitCost))
+				if acceptedValue.GreaterThan(decimal.Zero) {
+					key := journalAmount{ItemType: "DEVICE", DeviceType: deviceTypeValue(item.DeviceType)}
+					journalAmounts[key] = journalAmounts[key].Add(acceptedValue)
+				}
 				weight := item.WeightGram
 				if weight.LessThanOrEqual(decimal.Zero) {
 					weight = decimal.NewFromInt(1)
@@ -555,6 +561,12 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 			}
 			baseQty := round4(item.QuantityAccepted.Mul(factor))
 			unitCost := baseUnitCost(ref, order.ExchangeRate, factor)
+			acceptedValue := round4(baseQty.Mul(unitCost))
+			if acceptedValue.GreaterThan(decimal.Zero) {
+				itemType := strings.ToUpper(strings.TrimSpace(item.ItemType))
+				key := journalAmount{ItemType: itemType}
+				journalAmounts[key] = journalAmounts[key].Add(acceptedValue)
+			}
 			batchNumber := ""
 			if item.BatchNumber != nil {
 				batchNumber = strings.TrimSpace(*item.BatchNumber)
@@ -730,6 +742,9 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 		if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", id, "POSTED", actorID, &receipt.DestinationOutletID, nil, nil, payload); err != nil {
 			return err
 		}
+	}
+	if err := s.postGoodsReceiptJournal(ctx, tx, receipt, order, journalAmounts, actorID); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit posting penerimaan: %w", err)

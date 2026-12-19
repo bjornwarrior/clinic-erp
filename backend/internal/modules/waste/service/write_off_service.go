@@ -332,6 +332,7 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 		movementNumber := ""
 		movementID := ""
 		batchUsage := map[string]decimal.Decimal{}
+		lossByType := map[string]decimal.Decimal{}
 		firstBatch := ""
 		firstItemName := ""
 		firstItemCode := ""
@@ -379,6 +380,8 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 					return err
 				}
 				totalLoss = totalLoss.Add(loss)
+				itemTypeKey := strings.ToUpper(strings.TrimSpace(it.ItemType))
+				lossByType[itemTypeKey] = lossByType[itemTypeKey].Add(loss)
 				totalWeight = totalWeight.Add(it.EstimatedWeight)
 				if firstBatch == "" {
 					firstBatch = it.BatchNumber
@@ -418,6 +421,9 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 			return err
 		}
 		if err := s.repo.SetWriteOffStatus(ctx, tx, row.ID, "APPROVED", actorID, nil); err != nil {
+			return err
+		}
+		if err := s.postWriteOffJournal(ctx, tx, row, lossByType, totalLoss, actorID); err != nil {
 			return err
 		}
 

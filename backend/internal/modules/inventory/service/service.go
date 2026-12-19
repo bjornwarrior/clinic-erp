@@ -343,7 +343,7 @@ func validMovementType(movementType, direction string) bool {
 var deviceMovementActions = map[string]bool{
 	"ROOM_RELOCATION": true,
 	"MAINTENANCE_OUT": true,
-	"MAINTENANCE_IN": true,
+	"MAINTENANCE_IN":  true,
 	"ADJUSTMENT_IN":   true,
 }
 

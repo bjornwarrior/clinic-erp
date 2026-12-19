@@ -320,6 +320,34 @@ func (s *Service) IssueDebitNote(ctx context.Context, id, actorID string) error 
 	if err := s.repo.SetDebitNoteStatus(ctx, tx, note.ID, "DRAFT", "ISSUED_TO_VENDOR"); err != nil {
 		return err
 	}
+	itemAmounts := make(map[string]decimal.Decimal)
+	for _, item := range note.Items {
+		amount := item.SubtotalAmount
+		if !amount.GreaterThan(decimal.Zero) {
+			amount = round4(item.QuantityReturned.Mul(item.UnitPrice))
+		}
+		if amount.GreaterThan(decimal.Zero) {
+			key := strings.ToUpper(strings.TrimSpace(item.ItemType))
+			itemAmounts[key] = itemAmounts[key].Add(amount)
+		}
+	}
+	transactionDate := todayDate()
+	if !note.CreatedAt.IsZero() {
+		transactionDate = note.CreatedAt.Format("2006-01-02")
+	}
+	if err := s.postDebitNoteJournal(ctx, tx, debitNoteJournalData{
+		ID:              note.ID,
+		Number:          note.DebitNoteNumber,
+		CompanyID:       note.BuyerCompanyID,
+		OutletID:        note.OutletID,
+		VendorID:        note.VendorID,
+		VendorBillID:    note.VendorBillID,
+		TaxAmount:       note.TaxAmount,
+		ItemAmounts:     itemAmounts,
+		TransactionDate: transactionDate,
+	}, actorID); err != nil {
+		return err
+	}
 	newValues := auditIdentity(map[string]any{
 		"status":         "ISSUED_TO_VENDOR",
 		"return_reason":  note.ReturnReason,

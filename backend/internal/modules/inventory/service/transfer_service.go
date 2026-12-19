@@ -373,17 +373,21 @@ func (s *Service) ShipTransfer(ctx context.Context, id string, req domain.Transf
 		}
 
 		if strings.EqualFold(line.ItemType, "DEVICE") {
-			if err := s.repo.UpdateTransferItemShipped(ctx, tx, line.ID, qty, 0, nil); err != nil {
-				return nil, err
-			}
+			deviceUnitCost := 0.0
 			if line.DeviceID != nil {
 				device, err := s.repo.GetMovementDevice(ctx, tx, *line.DeviceID)
 				if err != nil {
 					return nil, err
 				}
+				if device.AcquisitionCost != nil {
+					deviceUnitCost = *device.AcquisitionCost
+				}
 				if err := s.repo.InsertDeviceMovementDetail(ctx, tx, movementID, *line.DeviceID, device.AcquisitionCost); err != nil {
 					return nil, err
 				}
+			}
+			if err := s.repo.UpdateTransferItemShipped(ctx, tx, line.ID, qty, deviceUnitCost, nil); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -855,6 +859,15 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	result, err := s.repo.GetTransfer(ctx, tx, id, false)
 	if err != nil {
 		return nil, err
+	}
+	if finalStatus == "COMPLETED" {
+		companyID, err := s.repo.OutletCompanyID(ctx, tx, transfer.SourceOutletID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.postTransferCompleteJournal(ctx, tx, result, companyID, actorID); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit penerimaan transfer: %w", err)

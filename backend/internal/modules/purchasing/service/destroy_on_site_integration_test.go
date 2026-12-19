@@ -119,6 +119,17 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	var wofID string
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
+		var debitIDs []string
+		if debitRows, err := pool.Query(cleanupCtx, `SELECT id::text FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, receiptID); err == nil {
+			for debitRows.Next() {
+				var id string
+				if debitRows.Scan(&id) == nil {
+					debitIDs = append(debitIDs, id)
+				}
+			}
+			debitRows.Close()
+		}
+		deleteJournalsForSourceIDs(t, pool, append(debitIDs, receiptID, poID)...)
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.debit_note_items
 			WHERE debit_note_id IN (SELECT id FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid)`, receiptID)
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, receiptID)
@@ -236,6 +247,30 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	}
 	if !decimal.RequireFromString(debitQty).Equal(decimal.NewFromInt(3)) {
 		t.Fatalf("nota debit harus mengkredit 3 unit, dapat %s", debitQty)
+	}
+	var wofJournalCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM accounting.journal_entries
+		WHERE source_document_type = 'STOCK_WRITE_OFF' AND source_document_id = $1::uuid
+		  AND event_type = 'WRITE_OFF_APPROVE'`, wofID).Scan(&wofJournalCount); err != nil {
+		t.Fatalf("hitung jurnal pemusnahan non-stok: %v", err)
+	}
+	if wofJournalCount != 0 {
+		t.Fatalf("pemusnahan non-stok tidak boleh menjurnal WRITE_OFF_APPROVE, dapat %d", wofJournalCount)
+	}
+	var dnEvent, dnDebitAcc, dnCreditAcc, dnDebit, dnCredit string
+	if err := pool.QueryRow(ctx, `SELECT je.event_type, da.account_code, ca.account_code,
+		dl.debit_amount::text, cl.credit_amount::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
+		JOIN master.chart_of_accounts da ON da.id = dl.account_id
+		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
+		JOIN master.chart_of_accounts ca ON ca.id = cl.account_id
+		WHERE je.source_document_type = 'DEBIT_NOTE' AND je.source_document_id = $1::uuid`, debitID).
+		Scan(&dnEvent, &dnDebitAcc, &dnCreditAcc, &dnDebit, &dnCredit); err != nil {
+		t.Fatalf("baca jurnal nota debit finansial: %v", err)
+	}
+	if dnEvent != "DEBIT_NOTE_ISSUE" || dnDebitAcc != "2100" || dnCreditAcc != "1102" || dnDebit != dnCredit || dnDebit == "0.0000" {
+		t.Fatalf("jurnal nota debit finansial salah: %s %s/%s %s/%s", dnEvent, dnDebitAcc, dnDebit, dnCreditAcc, dnCredit)
 	}
 	var logCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM waste.clinical_waste_logs

@@ -118,6 +118,7 @@ func TestDeviceManualTransferWritesStockMovements(t *testing.T) {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		if transferID != "" {
+			deleteInventoryJournals(t, h.pool, transferID)
 			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movements WHERE reference_number = $1`, transferNumber)
 			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.inventory_audit_logs WHERE entity_id = $1::uuid`, transferID)
 			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id = $1::uuid`, transferID)
@@ -197,6 +198,24 @@ func TestDeviceManualTransferWritesStockMovements(t *testing.T) {
 	if inCount != 1 {
 		t.Fatalf("penerimaan perangkat harus mencatat 1 baris mutasi masuk, dapat %d", inCount)
 	}
+	var trDebitOutlet, trCreditOutlet *int
+	var trDebit, trCredit, trCode string
+	if err := h.pool.QueryRow(ctx, `SELECT dl.outlet_id, cl.outlet_id, dl.debit_amount::text, cl.credit_amount::text, coa.account_code
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
+		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
+		JOIN master.chart_of_accounts coa ON coa.id = dl.account_id
+		WHERE je.source_document_type = 'STOCK_TRANSFER' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'STOCK_TRANSFER_COMPLETE'`, transferID).
+		Scan(&trDebitOutlet, &trCreditOutlet, &trDebit, &trCredit, &trCode); err != nil {
+		t.Fatalf("baca jurnal transfer perangkat: %v", err)
+	}
+	if trDebitOutlet == nil || *trDebitOutlet != h.fix.TargetOutletID ||
+		trCreditOutlet == nil || *trCreditOutlet != h.fix.SourceOutletID ||
+		trDebit != "7500000.0000" || trCredit != "7500000.0000" || trCode != "1200" {
+		t.Fatalf("jurnal transfer perangkat salah: akun=%s debit=%s@%v kredit=%s@%v",
+			trCode, trDebit, trDebitOutlet, trCredit, trCreditOutlet)
+	}
 
 	outletID, status, _ := h.deviceState(t, deviceID)
 	if outletID != h.fix.TargetOutletID || status != "AVAILABLE" {
@@ -215,6 +234,7 @@ func TestDeviceManualTransferWritesStockMovements(t *testing.T) {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		if damagedTransferID != "" {
+			deleteInventoryJournals(t, h.pool, damagedTransferID)
 			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movements WHERE reference_number = $1`, damagedTransferNumber)
 			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id = $1::uuid`, damagedTransferID)
 			_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_transfers WHERE id = $1::uuid`, damagedTransferID)

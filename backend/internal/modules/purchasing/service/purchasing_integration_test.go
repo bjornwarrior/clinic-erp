@@ -200,6 +200,7 @@ func (h *purchasingHarness) createApprovedPurchaseOrder(t *testing.T, requestID,
 func (h *purchasingHarness) cleanup(t *testing.T, requestID, orderID, receiptID, batchNumber string) {
 	t.Helper()
 	ctx := context.Background()
+	deleteJournalsForSourceIDs(t, h.pool, receiptID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.cost_adjustments WHERE source_document_id = $1::uuid`, receiptID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.valuation_layers WHERE batch_id IN (SELECT id FROM inventory.item_batches WHERE batch_number = $1)`, batchNumber)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movements WHERE source_document_id = $1::uuid`, receiptID)
@@ -461,6 +462,7 @@ func (h *purchasingHarness) createPostedReceipt(t *testing.T, orderID string, ac
 func (h *purchasingHarness) cleanupBill(t *testing.T, billID string) {
 	t.Helper()
 	ctx := context.Background()
+	deleteJournalsForSourceIDs(t, h.pool, billID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, billID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.vendor_bills WHERE id = $1::uuid`, billID)
 }

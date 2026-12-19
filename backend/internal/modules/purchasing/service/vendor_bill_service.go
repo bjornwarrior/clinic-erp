@@ -175,6 +175,10 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 	if err := s.repo.UpsertThreeWayMatch(ctx, tx, id, input.PurchaseOrderID, evaluation); err != nil {
 		return "", err
 	}
+	if err := s.postVendorBillJournal(ctx, tx, id, number, input.BuyerCompanyID, match.DestinationOutletID, input.VendorID,
+		input.BillDate, input.SubtotalAmount, input.ShippingFeeAmount, input.TaxAmount, input.TotalAmount, actorID); err != nil {
+		return "", err
+	}
 
 	newValues := auditIdentity(map[string]any{
 		"status":                "UNPAID",
