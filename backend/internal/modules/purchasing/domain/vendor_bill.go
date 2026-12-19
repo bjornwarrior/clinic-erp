@@ -32,6 +32,8 @@ type VendorBillRow struct {
 	ShippingFeeAmount decimal.Decimal `json:"shipping_fee_amount"`
 	TotalAmount       decimal.Decimal `json:"total_amount"`
 	CreditedAmount    decimal.Decimal `json:"credited_amount"`
+	PaidAmount        decimal.Decimal `json:"paid_amount"`
+	RemainingAmount   decimal.Decimal `json:"remaining_amount"`
 
 	PaymentStatus string `json:"payment_status"`
 
@@ -120,6 +122,7 @@ type VendorBillSummary struct {
 	DiscrepancyOrPendingCount int64           `json:"discrepancy_or_pending_count"`
 	OverdueOrDueSoonCount     int64           `json:"overdue_or_due_soon_count"`
 	TotalPayableAmount        decimal.Decimal `json:"total_payable_amount"`
+	TotalPaidThisMonthAmount  decimal.Decimal `json:"total_paid_this_month_amount"`
 }
 
 // ForceApproveInput carries the mandatory justification for a forced approval.

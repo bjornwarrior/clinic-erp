@@ -66,6 +66,15 @@ func ResourceDefinitions() []iam.ResourceDef {
 		},
 		{
 			Module:   "purchasing",
+			Resource: "bill_payment",
+			Label:    "Pembayaran Faktur Pemasok",
+			Permissions: []iam.PermissionDef{
+				{Action: "create", Name: "Catat Pembayaran Faktur Vendor", Description: "Mencatat pelunasan penuh atau sebagian faktur pemasok"},
+				{Action: "void", Name: "Batalkan Pembayaran Faktur Vendor", Description: "Membatalkan pembayaran faktur pemasok dan membalik jurnalnya"},
+			},
+		},
+		{
+			Module:   "purchasing",
 			Resource: "return",
 			Label:    "Nota Debit / Retur Pembelian",
 			Permissions: []iam.PermissionDef{
@@ -571,6 +580,46 @@ func (h *Handler) RematchVendorBill(c echo.Context) error {
 		return h.writeServiceError(c, err, "gagal mencocokkan ulang faktur pemasok")
 	}
 	return response.JSON(c, http.StatusOK, "faktur pemasok berhasil dicocokkan ulang", nil)
+}
+
+func (h *Handler) ListVendorBillPayments(c echo.Context) error {
+	res, err := h.service.ListVendorBillPayments(c.Request().Context(), c.Param("id"))
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat riwayat pembayaran faktur pemasok")
+	}
+	return response.JSON(c, http.StatusOK, "riwayat pembayaran faktur pemasok", res)
+}
+
+func (h *Handler) CreateVendorBillPayment(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.VendorBillPaymentInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload pembayaran faktur pemasok tidak valid", nil)
+	}
+	res, err := h.service.CreateVendorBillPayment(c.Request().Context(), c.Param("id"), input, actorID)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal mencatat pembayaran faktur pemasok")
+	}
+	return response.JSON(c, http.StatusCreated, "pembayaran faktur pemasok berhasil dicatat", res)
+}
+
+func (h *Handler) VoidVendorBillPayment(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.VoidBillPaymentInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload pembatalan pembayaran tidak valid", nil)
+	}
+	res, err := h.service.VoidVendorBillPayment(c.Request().Context(), c.Param("id"), c.Param("payment_id"), input, actorID)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membatalkan pembayaran faktur pemasok")
+	}
+	return response.JSON(c, http.StatusOK, "pembayaran faktur pemasok berhasil dibatalkan", res)
 }
 
 func (h *Handler) ForceApproveVendorBill(c echo.Context) error {

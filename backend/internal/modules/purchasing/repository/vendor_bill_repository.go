@@ -19,6 +19,8 @@ var vendorBillSortColumns = map[string]string{
 	"vendor_name":        "v.name",
 	"total_amount":       "vb.total_amount",
 	"payment_status":     "vb.payment_status",
+	"paid_amount":        "vb.paid_amount",
+	"remaining_amount":   "GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0)",
 	"match_status":       "COALESCE(twm.match_status, 'PENDING')",
 }
 
@@ -40,7 +42,8 @@ const vendorBillHeaderColumns = `SELECT vb.id::text, vb.vendor_bill_number, vb.v
 	twm.goods_receipt_id::text, gr.goods_receipt_number,
 	vb.bill_date::text, vb.due_date::text,
 	vb.subtotal_amount::text, vb.tax_amount::text, vb.shipping_fee_amount::text,
-	vb.total_amount::text, vb.credited_amount::text, vb.payment_status,
+	vb.total_amount::text, vb.credited_amount::text, vb.paid_amount::text,
+	GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0)::text, vb.payment_status,
 	COALESCE(twm.match_status, 'PENDING'),
 	COALESCE(twm.is_quantity_matched, false), COALESCE(twm.is_price_matched, false), COALESCE(twm.is_tax_matched, false),
 	COALESCE(twm.price_variance_amount, 0)::text, COALESCE(twm.quantity_variance, 0)::text,
@@ -106,20 +109,29 @@ func (r *Repository) ListVendorBills(ctx context.Context, f domain.VendorBillFil
 		return nil, 0, nil, fmt.Errorf("hitung faktur pemasok: %w", err)
 	}
 	summary := &domain.VendorBillSummary{}
-	var payable string
+	var payable, paidThisMonth string
 	summarySQL := `SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')),
 		COUNT(*) FILTER (WHERE COALESCE(twm.match_status, 'PENDING') IN ('DISCREPANCY', 'PENDING')),
 		COUNT(*) FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')
 			AND vb.due_date <= CURRENT_DATE + 7),
-		COALESCE(SUM(GREATEST(vb.total_amount - vb.credited_amount, 0))
-			FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)::text
+		COALESCE(SUM(GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0))
+			FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)::text,
+		COALESCE(SUM((
+			SELECT COALESCE(SUM(vbp.amount), 0)
+			FROM purchasing.vendor_bill_payments vbp
+			WHERE vbp.vendor_bill_id = vb.id
+			  AND vbp.status = 'POSTED'
+			  AND vbp.payment_date >= date_trunc('month', CURRENT_DATE)::date
+			  AND vbp.payment_date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date
+		)), 0)::text
 		` + vendorBillBase + " " + where
 	if err := r.db.QueryRow(ctx, summarySQL, args...).Scan(&summary.TotalBills, &summary.UnpaidBillCount,
-		&summary.DiscrepancyOrPendingCount, &summary.OverdueOrDueSoonCount, &payable); err != nil {
+		&summary.DiscrepancyOrPendingCount, &summary.OverdueOrDueSoonCount, &payable, &paidThisMonth); err != nil {
 		return nil, 0, nil, fmt.Errorf("ringkasan faktur pemasok: %w", err)
 	}
 	summary.TotalPayableAmount = dec(payable)
+	summary.TotalPaidThisMonthAmount = dec(paidThisMonth)
 
 	query := vendorBillHeaderColumns + " " + where + " ORDER BY " +
 		sortedClause(f.SortBy, f.SortDir, vendorBillSortColumns, "vb.bill_date DESC, vb.created_at DESC") +
@@ -143,12 +155,12 @@ func (r *Repository) ListVendorBills(ctx context.Context, f domain.VendorBillFil
 
 func scanVendorBillHeader(row rowScanner) (*domain.VendorBillRow, error) {
 	var out domain.VendorBillRow
-	var subtotal, tax, shipping, total, credited, priceVariance, quantityVariance, qtyOrdered, qtyAccepted string
+	var subtotal, tax, shipping, total, credited, paid, remaining, priceVariance, quantityVariance, qtyOrdered, qtyAccepted string
 	if err := row.Scan(&out.ID, &out.VendorBillNumber, &out.VendorInvoiceNumber,
 		&out.PurchaseOrderID, &out.PurchaseOrderNumber, &out.VendorID, &out.VendorName,
 		&out.BuyerCompanyID, &out.CompanyName, &out.DestinationOutletID, &out.OutletName,
 		&out.GoodsReceiptID, &out.GoodsReceiptNumber, &out.BillDate, &out.DueDate,
-		&subtotal, &tax, &shipping, &total, &credited, &out.PaymentStatus, &out.MatchStatus,
+		&subtotal, &tax, &shipping, &total, &credited, &paid, &remaining, &out.PaymentStatus, &out.MatchStatus,
 		&out.IsQuantityMatched, &out.IsPriceMatched, &out.IsTaxMatched,
 		&priceVariance, &quantityVariance, &qtyOrdered, &qtyAccepted,
 		&out.DiscrepancyNotes, &out.VerifiedByUserID, &out.VerifiedByName, &out.VerifiedAt,
@@ -160,6 +172,8 @@ func scanVendorBillHeader(row rowScanner) (*domain.VendorBillRow, error) {
 	out.ShippingFeeAmount = dec(shipping)
 	out.TotalAmount = dec(total)
 	out.CreditedAmount = dec(credited)
+	out.PaidAmount = dec(paid)
+	out.RemainingAmount = dec(remaining)
 	out.PriceVarianceAmount = dec(priceVariance)
 	out.QuantityVariance = dec(quantityVariance)
 	out.QuantityOrdered = dec(qtyOrdered)

@@ -458,16 +458,36 @@ func reverseJournal(ctx context.Context, repo *repository.Repository, exec repos
 		return nil, err
 	}
 	auditValues := map[string]any{
-		"journal_number":        reversal.JournalNumber,
-		"reversal_of_number":    original.JournalNumber,
-		"reversal_of_entry_id":  original.ID,
-		"posting_date":          reversal.PostingDate,
-		"total_debit_amount":    reversal.TotalDebitAmount,
-		"status":                "POSTED",
-		"reversal_reason":       reason,
+		"journal_number":       reversal.JournalNumber,
+		"reversal_of_number":   original.JournalNumber,
+		"reversal_of_entry_id": original.ID,
+		"posting_date":         reversal.PostingDate,
+		"total_debit_amount":   reversal.TotalDebitAmount,
+		"status":               "POSTED",
+		"reversal_reason":      reason,
 	}
 	if err := repo.InsertAudit(ctx, exec, original.CompanyID, "JOURNAL_ENTRY", original.ID, original.JournalNumber, "REVERSED", input.ActorUserID, map[string]any{"is_reversed": false}, auditValues, &reason); err != nil {
 		return nil, err
 	}
 	return reversal, nil
+}
+
+// FindEntryBySource locates the original (non-reversal) journal for a source
+// document event inside the caller's transaction, used by void/reversal flows.
+func FindEntryBySource(ctx context.Context, exec repository.DBTX, companyID int, sourceModule, sourceDocType, sourceDocID, eventType string) (*domain.JournalEntry, error) {
+	docType := strings.ToUpper(strings.TrimSpace(sourceDocType))
+	docID := strings.TrimSpace(sourceDocID)
+	if docID == "" {
+		return nil, fmt.Errorf("%w: source_document_id wajib diisi", ErrInvalidInput)
+	}
+	if _, err := uuid.Parse(docID); err != nil {
+		return nil, fmt.Errorf("%w: source_document_id harus UUID yang valid", ErrInvalidInput)
+	}
+	return repository.New(nil).FindExistingSourceEntry(ctx, exec, domain.PostJournalInput{
+		CompanyID:          companyID,
+		SourceModule:       strings.ToUpper(strings.TrimSpace(sourceModule)),
+		SourceDocumentType: &docType,
+		SourceDocumentID:   &docID,
+		EventType:          strings.ToUpper(strings.TrimSpace(eventType)),
+	})
 }
