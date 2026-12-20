@@ -205,6 +205,11 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		subtotal = subtotal.Add(item.Quantity.Mul(unitPrice))
 	}
 	subtotal = round4(subtotal)
+	tax := round4(input.TaxAmount)
+	if tax.LessThan(decimal.Zero) {
+		return result, fmt.Errorf("%w: nilai pajak nota debit finansial tidak boleh negatif", ErrInvalidInput)
+	}
+	total := round4(subtotal.Add(tax))
 	notes := strings.TrimSpace(input.Notes)
 	if notes == "" {
 		notes = "Kredit finansial otomatis untuk pemusnahan barang ditolak."
@@ -221,9 +226,10 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		GoodsReceiptID: &receipt.ID,
 		VendorBillID:   billID,
 		ReturnReason:   reason,
+		TaxAmount:      tax,
 		Notes:          strPtr(notes),
 		Items:          items,
-	}, number, actorID, subtotal, subtotal)
+	}, number, actorID, subtotal, total)
 	if err != nil {
 		return result, err
 	}
@@ -236,7 +242,8 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		"vendor_name":          receipt.VendorName,
 		"goods_receipt_number": receipt.GoodsReceiptNumber,
 		"subtotal_amount":      subtotal,
-		"total_amount":         subtotal,
+		"tax_amount":           tax,
+		"total_amount":         total,
 		"financial_only":       true,
 		"stock_reduced":        false,
 	}, number, "", "", "")
@@ -263,6 +270,7 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		VendorID:         receipt.VendorID,
 		VendorBillID:     billID,
 		GoodsReceiptID:   &receipt.ID,
+		TaxAmount:        tax,
 		Lines:            journalLines,
 		FallbackSubtotal: subtotal,
 		TransactionDate:  todayDate(),

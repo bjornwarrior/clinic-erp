@@ -50,8 +50,12 @@ type ShipmentRow struct {
 	CreatedAt                  time.Time       `json:"created_at"`
 	UpdatedAt                  time.Time       `json:"updated_at"`
 
-	TotalShippingCost decimal.Decimal `json:"total_shipping_cost"`
-	ItemCount         int             `json:"item_count"`
+	TotalShippingCost  decimal.Decimal `json:"total_shipping_cost"`
+	ItemCount          int             `json:"item_count"`
+	BillingStatus      string          `json:"billing_status"`
+	BillingStatusLabel string          `json:"billing_status_label"`
+	FreightBillID      *string         `json:"freight_bill_id"`
+	FreightBillNumber  *string         `json:"freight_bill_number"`
 
 	Items           []ShipmentItemRow   `json:"items,omitempty"`
 	FreightCosts    []FreightCostRow    `json:"freight_costs,omitempty"`
@@ -106,6 +110,7 @@ type FreightCostRow struct {
 	ExchangeRate  decimal.Decimal `json:"exchange_rate"`
 	PaymentBearer string          `json:"payment_bearer"`
 	PaymentStatus string          `json:"payment_status"`
+	VendorBillID  *string         `json:"vendor_bill_id"`
 	Notes         *string         `json:"notes"`
 	CreatedAt     time.Time       `json:"created_at"`
 }
@@ -144,20 +149,21 @@ type ProofOfDeliveryRow struct {
 }
 
 type ShipmentFilter struct {
-	Search         string `query:"search"`
-	OutletID       *int   `query:"outlet_id"`
-	SourceOutletID *int   `query:"source_outlet_id"`
-	TargetOutletID *int   `query:"target_outlet_id"`
-	ReferenceType  string `query:"reference_type"`
-	ShipmentScope  string `query:"shipment_scope"`
-	CourierID      *int   `query:"courier_id"`
-	Status         string `query:"status"`
-	DateFrom       string `query:"date_from"`
-	DateTo         string `query:"date_to"`
-	Page           int    `query:"page"`
-	Limit          int    `query:"limit"`
-	SortBy         string `query:"sort_by"`
-	SortDir        string `query:"sort_dir"`
+	Search          string `query:"search"`
+	OutletID        *int   `query:"outlet_id"`
+	SourceOutletID  *int   `query:"source_outlet_id"`
+	TargetOutletID  *int   `query:"target_outlet_id"`
+	ReferenceType   string `query:"reference_type"`
+	ShipmentScope   string `query:"shipment_scope"`
+	CourierID       *int   `query:"courier_id"`
+	Status          string `query:"status"`
+	DateFrom        string `query:"date_from"`
+	DateTo          string `query:"date_to"`
+	UnbilledFreight bool   `query:"unbilled_freight"`
+	Page            int    `query:"page"`
+	Limit           int    `query:"limit"`
+	SortBy          string `query:"sort_by"`
+	SortDir         string `query:"sort_dir"`
 }
 
 type ShipmentSummary struct {

@@ -70,6 +70,23 @@ const shipmentReferenceExpr = `CASE s.reference_type
 const shipmentFreightExpr = `COALESCE((SELECT SUM(fc.amount * fc.exchange_rate)
 	FROM delivery.freight_costs fc WHERE fc.shipment_id = s.id AND fc.payment_bearer = 'BUYER'), 0)::text`
 
+const shipmentActiveClaimExpr = `EXISTS (
+	SELECT 1 FROM purchasing.vendor_bill_shipments vbs
+	JOIN purchasing.vendor_bills vb ON vb.id = vbs.vendor_bill_id
+	WHERE vbs.shipment_id = s.id
+	  AND vbs.is_active = TRUE
+	  AND vb.payment_status <> 'CANCELLED')`
+
+const shipmentBillingBillIDExpr = `(SELECT vb.id::text FROM purchasing.vendor_bill_shipments vbs
+	JOIN purchasing.vendor_bills vb ON vb.id = vbs.vendor_bill_id
+	WHERE vbs.shipment_id = s.id AND vbs.is_active = TRUE AND vb.payment_status <> 'CANCELLED'
+	ORDER BY vbs.created_at DESC LIMIT 1)`
+
+const shipmentBillingBillNumberExpr = `(SELECT vb.vendor_bill_number FROM purchasing.vendor_bill_shipments vbs
+	JOIN purchasing.vendor_bills vb ON vb.id = vbs.vendor_bill_id
+	WHERE vbs.shipment_id = s.id AND vbs.is_active = TRUE AND vb.payment_status <> 'CANCELLED'
+	ORDER BY vbs.created_at DESC LIMIT 1)`
+
 const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number, s.company_id, c.name,
 	s.reference_type, s.reference_id::text, ` + shipmentReferenceExpr + `, s.shipment_scope,
 	s.courier_id, cr.name, cr.courier_type, s.driver_name, s.driver_phone, s.vehicle_plate_number, s.vehicle_type,
@@ -80,7 +97,8 @@ const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number,
 	s.total_weight_gram::text, s.total_volume_cubic_centimeter::text, s.total_packages,
 	s.notes, s.created_by_user_id::text, cu.full_name, s.created_at, s.updated_at,
 	` + shipmentFreightExpr + `,
-	(SELECT COUNT(*)::int FROM delivery.shipment_items si WHERE si.shipment_id = s.id)
+	(SELECT COUNT(*)::int FROM delivery.shipment_items si WHERE si.shipment_id = s.id),
+	` + shipmentActiveClaimExpr + `, ` + shipmentBillingBillIDExpr + `, ` + shipmentBillingBillNumberExpr + `
 	` + shipmentBase
 
 var shipmentSortColumns = map[string]string{
@@ -142,6 +160,17 @@ func shipmentConditions(f domain.ShipmentFilter, outletScope *int) (string, []an
 	if v := strings.TrimSpace(f.DateTo); v != "" {
 		add("s.created_at::date <= %s::date", v)
 	}
+	if f.UnbilledFreight {
+		conditions = append(conditions, `UPPER(COALESCE(cr.courier_type, '')) <> 'INTERNAL'
+			AND s.status <> 'CANCELLED'
+			AND NOT `+shipmentActiveClaimExpr+`
+			AND EXISTS (
+				SELECT 1 FROM delivery.freight_costs fc
+				WHERE fc.shipment_id = s.id
+				  AND fc.payment_bearer = 'BUYER'
+				  AND (fc.amount * fc.exchange_rate) > 0
+			)`)
+	}
 	if v := strings.TrimSpace(f.Search); v != "" {
 		p := argument(idx)
 		conditions = append(conditions, fmt.Sprintf(
@@ -173,6 +202,7 @@ func shipmentOrderBy(sortBy, sortDir string) string {
 func scanShipment(row pgx.Row) (*domain.ShipmentRow, error) {
 	var s domain.ShipmentRow
 	var weight, volume, freight string
+	var billed bool
 	if err := row.Scan(&s.ID, &s.ShipmentNumber, &s.TrackingNumber, &s.CompanyID, &s.CompanyName,
 		&s.ReferenceType, &s.ReferenceID, &s.ReferenceNumber, &s.ShipmentScope,
 		&s.CourierID, &s.CourierName, &s.CourierType, &s.DriverName, &s.DriverPhone, &s.VehiclePlateNumber, &s.VehicleType,
@@ -181,12 +211,20 @@ func scanShipment(row pgx.Row) (*domain.ShipmentRow, error) {
 		&s.OriginAddress, &s.OriginCity, &s.DestinationAddress, &s.DestinationCity,
 		&s.Status, &s.ShippedAt, &s.EstimatedArrivalAt, &s.DeliveredAt,
 		&weight, &volume, &s.TotalPackages, &s.Notes, &s.CreatedByUserID, &s.CreatedByName,
-		&s.CreatedAt, &s.UpdatedAt, &freight, &s.ItemCount); err != nil {
+		&s.CreatedAt, &s.UpdatedAt, &freight, &s.ItemCount,
+		&billed, &s.FreightBillID, &s.FreightBillNumber); err != nil {
 		return nil, err
 	}
 	s.TotalWeightGram = dec(weight)
 	s.TotalVolumeCubicCentimeter = dec(volume)
 	s.TotalShippingCost = dec(freight)
+	if billed {
+		s.BillingStatus = "BILLED"
+		s.BillingStatusLabel = "Sudah Ditagih"
+	} else {
+		s.BillingStatus = "UNBILLED"
+		s.BillingStatusLabel = "Belum Ditagih"
+	}
 	return &s, nil
 }
 
@@ -347,7 +385,7 @@ func (r *Repository) listShipmentItems(ctx context.Context, exec DBTX, shipmentI
 
 func (r *Repository) listFreightCosts(ctx context.Context, exec DBTX, shipmentID string) ([]domain.FreightCostRow, error) {
 	rows, err := exec.Query(ctx, `SELECT id::text, shipment_id::text, company_id, cost_type, amount::text,
-		currency_code, exchange_rate::text, payment_bearer, payment_status, notes, created_at
+		currency_code, exchange_rate::text, payment_bearer, payment_status, vendor_bill_id::text, notes, created_at
 		FROM delivery.freight_costs WHERE shipment_id = $1 ORDER BY created_at, id`, shipmentID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil ongkos kirim: %w", err)
@@ -358,7 +396,7 @@ func (r *Repository) listFreightCosts(ctx context.Context, exec DBTX, shipmentID
 		var f domain.FreightCostRow
 		var amount, rate string
 		if err := rows.Scan(&f.ID, &f.ShipmentID, &f.CompanyID, &f.CostType, &amount,
-			&f.CurrencyCode, &rate, &f.PaymentBearer, &f.PaymentStatus, &f.Notes, &f.CreatedAt); err != nil {
+			&f.CurrencyCode, &rate, &f.PaymentBearer, &f.PaymentStatus, &f.VendorBillID, &f.Notes, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		f.Amount = dec(amount)

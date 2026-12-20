@@ -571,6 +571,21 @@ func (h *Handler) CreateVendorBill(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "faktur pemasok berhasil dicatat", map[string]any{"id": id})
 }
 
+func (h *Handler) CancelVendorBill(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.CancelVendorBillInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload pembatalan faktur pemasok tidak valid", nil)
+	}
+	if err := h.service.CancelVendorBill(c.Request().Context(), c.Param("id"), input, actorID); err != nil {
+		return h.writeServiceError(c, err, "gagal membatalkan faktur pemasok")
+	}
+	return response.JSON(c, http.StatusOK, "faktur pemasok berhasil dibatalkan", nil)
+}
+
 func (h *Handler) RematchVendorBill(c echo.Context) error {
 	actorID, _, err := h.actorUUID(c)
 	if err != nil {

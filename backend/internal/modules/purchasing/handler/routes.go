@@ -62,6 +62,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.GET("/bills/search-for-return", h.SearchBillsForReturn, mw.RequirePermission("purchasing:return:create"))
 	g.GET("/bills/:id", h.GetVendorBill, mw.RequirePermission("purchasing:bill:read"))
 	g.POST("/bills", h.CreateVendorBill, mw.RequirePermission("purchasing:bill:create"))
+	g.POST("/bills/:id/cancel", h.CancelVendorBill, mw.RequirePermission("purchasing:bill:create"))
 	g.POST("/bills/:id/rematch", h.RematchVendorBill, mw.RequirePermission("purchasing:bill:create"))
 	g.POST("/bills/:id/force-approve", h.ForceApproveVendorBill, mw.RequirePermission("purchasing:bill:force_approve"))
 	g.GET("/bills/:id/payments", h.ListVendorBillPayments, mw.RequirePermission("purchasing:bill:read"))

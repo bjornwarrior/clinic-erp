@@ -863,3 +863,27 @@ Gelombang 2 lanjutan menutup celah form: sebelumnya baris DEVICE hanya bisa dibu
 ### 16.4 Pengujian
 - Go: `TestDevicePurchaseRequestToOrderInheritsSpecification`, `TestDeviceDirectPurchaseOrderStoresSpecification` — PASS (termasuk penolakan nama perangkat kosong).
 - Playwright `purchasing-module.spec.ts` grup **Form Pengadaan Perangkat — PR dan PO**: PR perangkat dari form UI → konversi PO menyalin spesifikasi (dicek langsung di `purchasing.purchase_order_items`), dan PO langsung menyimpan 2 unit perangkat — PASS.
+
+## 17. Faktur Ekspedisi Mandiri & Pembatalan Faktur (Finalisasi Sprint 3 — Des 2026)
+
+Migrasi `20261226120000_sprint_3_accounting_freight_bills` menambahkan `bill_type` (`GOODS`/`FREIGHT`) pada `purchasing.vendor_bills` dan tabel `purchasing.vendor_bill_shipments` untuk klaim penagihan surat jalan (unik satu klaim aktif per surat jalan).
+
+### 17.1 API Baru & Perubahan
+| Method | Endpoint | Izin | Keterangan |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/purchasing/bills` | `purchasing:bill:create` | Menerima `bill_type` dan `shipment_ids[]` untuk `FREIGHT`; `GOODS` memisahkan ongkos kirim ke `2110`/`5400` dan membuat klaim surat jalan |
+| `POST` | `/api/v1/purchasing/bills/:id/cancel` | `purchasing:bill:create` | Wajib `reason`; membalik jurnal, merilis klaim, melepas biaya kirim, status `CANCELLED` |
+| `GET` | `/api/v1/purchasing/bills` | `purchasing:bill:read` | Filter `bill_type`, pencarian mencakup nomor surat jalan, `match_status = FREIGHT` untuk faktur ekspedisi |
+| `GET` | `/api/v1/delivery/shipments` | `delivery:shipment:read` | `unbilled_freight=true` untuk surat jalan eksternal belum ditagih; field `billing_status`, `billing_status_label`, `freight_bill_id`, `freight_bill_number` |
+
+Validasi `FREIGHT`: menolak armada `INTERNAL`, surat jalan yang sudah ditagih/diklaim, dan lintas PT pembayar (`422`); PT pembeli/cabang diambil dari surat jalan; PPN opsional. Alokasi nilai tagih per surat jalan proporsional terhadap akrual `2110` (sisa pembulatan di surat jalan terakhir).
+
+### 17.2 UI `/purchasing/bills`
+- Filter **Jenis Faktur** (`Semua`, `Faktur Barang`, `Faktur Ekspedisi`) dan badge jenis pada daftar/detail.
+- Modal **Catat Faktur** memiliki pemilih dua kartu `Faktur Barang (GOODS)` / `Faktur Ekspedisi (FREIGHT)`. Mode ekspedisi memakai `DebouncedVendorSelect`, multi-pilih surat jalan via `DebouncedDocumentSelect`, pratinjau akrual `2110`, selisih `5400`, PPN, dan total.
+- Prefill dari halaman pengiriman melalui query `?create_freight_shipment_id=<id>`.
+- Detail faktur ekspedisi menampilkan tabel surat jalan (akrual, nilai ditagih, selisih), ringkasan nilai, riwayat pembayaran, panel jurnal, serta tombol **Batalkan Faktur** beralasan (`ConfirmActionModal`).
+
+### 17.3 Pengujian
+- Go: `TestGoodsVendorBillShippingUsesFreightAccrualAndClaims`, `TestFreightVendorBillMultiShipmentCancelAndRebill` — PASS.
+- Live HTTP/Playwright `[UJI-ACC-FIX]`: faktur ekspedisi multi-surat jalan + PPN + pelunasan, pembatalan + reversal + rilis klaim + terbit ulang, penolakan armada internal `422`, RBAC `INVENTORY_MGR` `403`, prefill dan pratinjau modal — PASS.

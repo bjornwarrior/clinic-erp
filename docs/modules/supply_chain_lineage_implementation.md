@@ -512,3 +512,14 @@ Tab **Three-Way Matching**, **Pemenuhan Cabang**, dan **Jejak Audit** berada di 
 9. Perspektif pesanan pembelian menampilkan delapan tahap, kontrol kanvas, dan matriks
 10. IR DEVICE ditriage ke PR lalu PO, GRN, dan faktur terlacak pada alur dokumen
 11. Detail GRN menawarkan distribusi unit perangkat ke Item Transit
+
+## 15. Faktur Ekspedisi & Klaim Surat Jalan pada Alur Dokumen (Finalisasi Sprint 3 — Des 2026)
+
+Graf lineage kini mengenali relasi penagihan ekspedisi:
+
+- **Node `VENDOR_BILL`:** meresolusi outlet dari PO untuk faktur barang atau dari klaim surat jalan aktif/nonaktif (fallback terakhir) untuk faktur ekspedisi; deskripsi faktur `FREIGHT` memakai label faktur ekspedisi berbasis nomor invoice vendor.
+- **Relasi `SHIPMENT → VENDOR_BILL`:** bertipe `BILLING` dengan label **"Ditagihkan melalui faktur ekspedisi"** untuk klaim `purchasing.vendor_bill_shipments` aktif pada faktur non-`CANCELLED` (baik klaim faktur `GOODS` maupun `FREIGHT`).
+- **Tetangga `VENDOR_BILL`:** menampilkan surat jalan yang diklaim sehingga pengguna dapat menelusuri dari faktur ekspedisi kembali ke surat jalan, PO, PR, hingga dokumen hulu.
+- **Daftar faktur terkait PO:** ikut memuat faktur ekspedisi yang mengklaim surat jalan milik PO (termasuk melalui `purchase_orders.shipment_id`) sehingga rantai pengadaan tidak terputus.
+
+Verifikasi live `[UJI-ACC-FIX]`: `GET /api/v1/supply-chain/lineage?type=SHIPMENT&id=<SHP>` menampilkan node `VENDOR_BILL` faktur ekspedisi dan edge `SHIPMENT → VENDOR_BILL` bertipe `BILLING` berlabel "Ditagihkan melalui faktur ekspedisi"; lineage faktur ekspedisi juga menampilkan kedua surat jalan yang diklaim beserta PO/PR hulu — PASS.

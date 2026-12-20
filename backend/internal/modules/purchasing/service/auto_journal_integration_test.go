@@ -116,7 +116,8 @@ func TestPurchasingAutoJournalGRNAndVendorBill(t *testing.T) {
 		got[acc] = [2]string{debit, credit}
 	}
 	rows.Close()
-	if got["2100"] != [2]string{"410000.0000", "0.0000"} ||
+	if got["2100"] != [2]string{"400000.0000", "0.0000"} ||
+		got["5400"] != [2]string{"10000.0000", "0.0000"} ||
 		got["1300"] != [2]string{"44000.0000", "0.0000"} ||
 		got["2000"] != [2]string{"0.0000", "454000.0000"} {
 		t.Fatalf("jurnal faktur tidak sesuai: %+v", got)

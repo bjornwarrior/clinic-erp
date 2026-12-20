@@ -99,6 +99,7 @@ export const PAYMENT_STATUS_LABELS: Record<string, string> = {
   UNPAID: 'Belum Dibayar',
   PAID: 'Sudah Dibayar',
   BILLED: 'Sudah Ditagih',
+  INCLUDED_IN_BILL: 'Sudah Ditagihkan',
 }
 
 export const ALLOCATION_METHOD_LABELS: Record<string, string> = {

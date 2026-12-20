@@ -179,7 +179,7 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 		BillDate:            time.Now().Format("2006-01-02"),
 		DueDate:             time.Now().AddDate(0, 0, 14).Format("2006-01-02"),
 		SubtotalAmount:      decimal.NewFromInt(500000),
-		TaxAmount:           decimal.Zero,
+		TaxAmount:           decimal.NewFromInt(55000),
 		ShippingFeeAmount:   decimal.Zero,
 	}, userID)
 	if err != nil {
@@ -259,13 +259,22 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	if !strings.HasPrefix(debitNumber, "DN-") || debitStatus != "ISSUED_TO_VENDOR" {
 		t.Fatalf("nota debit otomatis tidak valid: %s/%s", debitNumber, debitStatus)
 	}
-	var debitQty string
-	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(quantity_returned), 0)::text
-		FROM purchasing.debit_note_items WHERE debit_note_id = $1::uuid`, debitID).Scan(&debitQty); err != nil {
+	var debitQty, dnSubtotal, dnTax, dnTotal string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(dni.quantity_returned), 0)::text,
+		COALESCE(SUM(dni.subtotal_amount), 0)::text, dn.tax_amount::text, dn.total_amount::text
+		FROM purchasing.debit_notes dn
+		LEFT JOIN purchasing.debit_note_items dni ON dni.debit_note_id = dn.id
+		WHERE dn.id = $1::uuid
+		GROUP BY dn.id`, debitID).Scan(&debitQty, &dnSubtotal, &dnTax, &dnTotal); err != nil {
 		t.Fatalf("baca baris nota debit: %v", err)
 	}
 	if !decimal.RequireFromString(debitQty).Equal(decimal.NewFromInt(3)) {
 		t.Fatalf("nota debit harus mengkredit 3 unit, dapat %s", debitQty)
+	}
+	if !decimal.RequireFromString(dnSubtotal).Equal(decimal.NewFromInt(150000)) ||
+		!decimal.RequireFromString(dnTax).Equal(decimal.NewFromInt(16500)) ||
+		!decimal.RequireFromString(dnTotal).Equal(decimal.NewFromInt(166500)) {
+		t.Fatalf("nilai nota debit ber-PPN proporsional salah: subtotal=%s tax=%s total=%s", dnSubtotal, dnTax, dnTotal)
 	}
 	var wofJournalCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM accounting.journal_entries
@@ -276,20 +285,30 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	if wofJournalCount != 0 {
 		t.Fatalf("pemusnahan non-stok tidak boleh menjurnal WRITE_OFF_APPROVE, dapat %d", wofJournalCount)
 	}
-	var dnEvent, dnDebitAcc, dnCreditAcc, dnDebit, dnCredit string
-	if err := pool.QueryRow(ctx, `SELECT je.event_type, da.account_code, ca.account_code,
-		dl.debit_amount::text, cl.credit_amount::text
-		FROM accounting.journal_entries je
-		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
-		JOIN master.chart_of_accounts da ON da.id = dl.account_id
-		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
-		JOIN master.chart_of_accounts ca ON ca.id = cl.account_id
-		WHERE je.source_document_type = 'DEBIT_NOTE' AND je.source_document_id = $1::uuid`, debitID).
-		Scan(&dnEvent, &dnDebitAcc, &dnCreditAcc, &dnDebit, &dnCredit); err != nil {
-		t.Fatalf("baca jurnal nota debit finansial: %v", err)
+	var dnEvent string
+	if err := pool.QueryRow(ctx, `SELECT event_type FROM accounting.journal_entries
+		WHERE source_document_type = 'DEBIT_NOTE' AND source_document_id = $1::uuid
+		  AND event_type = 'DEBIT_NOTE_ISSUE' LIMIT 1`, debitID).Scan(&dnEvent); err != nil {
+		t.Fatalf("baca header jurnal nota debit finansial: %v", err)
 	}
-	if dnEvent != "DEBIT_NOTE_ISSUE" || dnDebitAcc != "2000" || dnCreditAcc != "2100" || dnDebit != dnCredit || dnDebit != "150000.0000" {
-		t.Fatalf("jurnal nota debit finansial salah: %s %s/%s %s/%s", dnEvent, dnDebitAcc, dnDebit, dnCreditAcc, dnCredit)
+	if dnEvent != "DEBIT_NOTE_ISSUE" {
+		t.Fatalf("event jurnal nota debit salah: %s", dnEvent)
+	}
+	var dnAPDebit, dnGrirCredit, dnVatCredit string
+	if err := pool.QueryRow(ctx, `SELECT
+		COALESCE(SUM(l.debit_amount) FILTER (WHERE coa.account_code = '2000'), 0)::text,
+		COALESCE(SUM(l.credit_amount) FILTER (WHERE coa.account_code = '2100'), 0)::text,
+		COALESCE(SUM(l.credit_amount) FILTER (WHERE coa.account_code = '1300'), 0)::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines l ON l.journal_entry_id = je.id
+		JOIN master.chart_of_accounts coa ON coa.id = l.account_id
+		WHERE je.source_document_type = 'DEBIT_NOTE' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'DEBIT_NOTE_ISSUE'`, debitID).
+		Scan(&dnAPDebit, &dnGrirCredit, &dnVatCredit); err != nil {
+		t.Fatalf("baca agregat jurnal nota debit finansial: %v", err)
+	}
+	if dnAPDebit != "166500.0000" || dnGrirCredit != "150000.0000" || dnVatCredit != "16500.0000" {
+		t.Fatalf("jurnal nota debit finansial ber-PPN salah: AP=%s GRIR=%s PPN=%s", dnAPDebit, dnGrirCredit, dnVatCredit)
 	}
 	var logCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM waste.clinical_waste_logs

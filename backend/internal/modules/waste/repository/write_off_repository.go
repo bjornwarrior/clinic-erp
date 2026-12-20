@@ -776,3 +776,55 @@ func (r *Repository) BatchForWriteOff(ctx context.Context, exec DBTX, batchID st
 	it.AvailableQuantity = atp
 	return &it, nil
 }
+
+// SupplierBillInfo is the snapshot of the supplier invoice needed to compute
+// proportional PPN on an automatic financial debit note.
+type SupplierBillInfo struct {
+	ID             string
+	SubtotalAmount decimal.Decimal
+	TaxAmount      decimal.Decimal
+	TotalAmount    decimal.Decimal
+	CreditedAmount decimal.Decimal
+	PaidAmount     decimal.Decimal
+	RemainingTax   decimal.Decimal
+	RemainingValue decimal.Decimal
+}
+
+// SupplierBillForGoodsReceipt returns the latest active GOODS supplier invoice
+// for the purchase order behind a goods receipt, if any.
+func (r *Repository) SupplierBillForGoodsReceipt(ctx context.Context, exec DBTX, goodsReceiptID string) (*SupplierBillInfo, error) {
+	var info SupplierBillInfo
+	var subtotal, tax, total, credited, paid, remainingTax, remainingValue string
+	err := exec.QueryRow(ctx, `SELECT vb.id::text, vb.subtotal_amount::text, vb.tax_amount::text,
+		vb.total_amount::text, vb.credited_amount::text, vb.paid_amount::text,
+		GREATEST(vb.tax_amount - COALESCE((
+			SELECT SUM(dn.tax_amount) FROM purchasing.debit_notes dn
+			WHERE dn.vendor_bill_id = vb.id AND dn.status <> 'CANCELLED'
+		), 0), 0)::text,
+		GREATEST(vb.total_amount - vb.paid_amount - GREATEST(vb.credited_amount, COALESCE((
+			SELECT SUM(dn.total_amount) FROM purchasing.debit_notes dn
+			WHERE dn.vendor_bill_id = vb.id AND dn.status <> 'CANCELLED'
+		), 0)), 0)::text
+		FROM purchasing.goods_receipts gr
+		JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
+		JOIN purchasing.vendor_bills vb ON vb.purchase_order_id = po.id
+		WHERE gr.id = $1::uuid
+		  AND vb.payment_status <> 'CANCELLED'
+		  AND COALESCE(vb.bill_type, 'GOODS') = 'GOODS'
+		ORDER BY vb.created_at DESC LIMIT 1`, goodsReceiptID).
+		Scan(&info.ID, &subtotal, &tax, &total, &credited, &paid, &remainingTax, &remainingValue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil faktur pemasok untuk nota debit: %w", err)
+	}
+	info.SubtotalAmount = dec(subtotal)
+	info.TaxAmount = dec(tax)
+	info.TotalAmount = dec(total)
+	info.CreditedAmount = dec(credited)
+	info.PaidAmount = dec(paid)
+	info.RemainingTax = dec(remainingTax)
+	info.RemainingValue = dec(remainingValue)
+	return &info, nil
+}

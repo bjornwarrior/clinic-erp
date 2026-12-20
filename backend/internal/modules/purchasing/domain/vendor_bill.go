@@ -12,6 +12,7 @@ type VendorBillRow struct {
 	ID                  string `json:"id"`
 	VendorBillNumber    string `json:"vendor_bill_number"`
 	VendorInvoiceNumber string `json:"vendor_invoice_number"`
+	BillType            string `json:"bill_type"`
 
 	PurchaseOrderID     string `json:"purchase_order_id"`
 	PurchaseOrderNumber string `json:"purchase_order_number"`
@@ -56,7 +57,30 @@ type VendorBillRow struct {
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 
-	Items []VendorBillItemComparison `json:"items,omitempty"`
+	Items     []VendorBillItemComparison `json:"items,omitempty"`
+	Shipments []VendorBillShipmentRow    `json:"shipments,omitempty"`
+}
+
+// VendorBillShipmentRow is one shipment claim linked to a vendor bill. FREIGHT
+// bills use it to track the accrued freight they settle and the billed amount
+// per shipment; GOODS bills record the accrued portion consumed by shipping.
+type VendorBillShipmentRow struct {
+	ID               string          `json:"id"`
+	VendorBillID     string          `json:"vendor_bill_id"`
+	ShipmentID       string          `json:"shipment_id"`
+	ShipmentNumber   string          `json:"shipment_number"`
+	ReferenceType    string          `json:"reference_type"`
+	ReferenceNumber  string          `json:"reference_number"`
+	CourierName      string          `json:"courier_name"`
+	CourierType      string          `json:"courier_type"`
+	SourceOutletID   *int            `json:"source_outlet_id"`
+	SourceOutletName *string         `json:"source_outlet_name"`
+	TargetOutletID   *int            `json:"target_outlet_id"`
+	TargetOutletName *string         `json:"target_outlet_name"`
+	AccruedAmount    decimal.Decimal `json:"accrued_amount"`
+	BilledAmount     decimal.Decimal `json:"billed_amount"`
+	VarianceAmount   decimal.Decimal `json:"variance_amount"`
+	CreatedAt        time.Time       `json:"created_at"`
 }
 
 // VendorBillItemComparison is one side-by-side PO / GRN / Bill line for the
@@ -87,7 +111,9 @@ type VendorBillItemComparison struct {
 // VendorBillInput is the create payload for POST /purchasing/bills.
 type VendorBillInput struct {
 	VendorInvoiceNumber string          `json:"vendor_invoice_number"`
+	BillType            string          `json:"bill_type"`
 	PurchaseOrderID     string          `json:"purchase_order_id"`
+	ShipmentIDs         []string        `json:"shipment_ids"`
 	VendorID            int             `json:"vendor_id"`
 	BuyerCompanyID      int             `json:"buyer_company_id"`
 	BillDate            string          `json:"bill_date"`
@@ -98,9 +124,43 @@ type VendorBillInput struct {
 	TotalAmount         decimal.Decimal `json:"total_amount"`
 }
 
+// CancelVendorBillInput carries the mandatory reason for cancelling a bill.
+type CancelVendorBillInput struct {
+	Reason     string `json:"reason"`
+	VoidReason string `json:"void_reason"`
+}
+
+// FreightShipmentContext is the shipment snapshot needed to validate and bill
+// expedition freight in a single transaction.
+type FreightShipmentContext struct {
+	ShipmentID       string
+	ShipmentNumber   string
+	ReferenceType    string
+	ReferenceNumber  string
+	Status           string
+	CompanyID        int
+	CompanyName      string
+	CourierID        int
+	CourierName      string
+	CourierType      string
+	VendorID         *int
+	VendorName       *string
+	SourceOutletID   *int
+	SourceOutletName *string
+	TargetOutletID   *int
+	TargetOutletName *string
+	OutletID         int
+	OutletName       string
+	BuyerFreight     decimal.Decimal
+	ActiveBillID     *string
+	ActiveBillType   *string
+	ActiveBillNumber *string
+}
+
 // VendorBillFilter is the query contract for GET /purchasing/bills.
 type VendorBillFilter struct {
 	Search         string `query:"search"`
+	BillType       string `query:"bill_type"`
 	OutletID       *int   `query:"outlet_id"`
 	VendorID       *int   `query:"vendor_id"`
 	BuyerCompanyID *int   `query:"buyer_company_id"`

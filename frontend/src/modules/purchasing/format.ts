@@ -90,6 +90,7 @@ const PAYMENT_RECORD_STATUS: Record<string, { label: string; tone: BadgeTone }> 
 }
 
 const MATCH_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  FREIGHT: { label: 'Faktur Ekspedisi', tone: 'info' },
   PENDING: { label: 'Menunggu Verifikasi', tone: 'warning' },
   MATCHED: { label: 'Sesuai (Three-Way Match)', tone: 'success' },
   DISCREPANCY: { label: 'Selisih Ditemukan', tone: 'danger' },
@@ -149,6 +150,17 @@ export function paymentRecordStatusLabel(status: string): string {
 }
 export function paymentRecordStatusTone(status: string): BadgeTone {
   return PAYMENT_RECORD_STATUS[status]?.tone ?? 'neutral'
+}
+const BILL_TYPE: Record<string, { label: string; tone: BadgeTone }> = {
+  GOODS: { label: 'Faktur Barang', tone: 'neutral' },
+  FREIGHT: { label: 'Faktur Ekspedisi', tone: 'info' },
+}
+
+export function billTypeLabel(value: string | null | undefined): string {
+  return BILL_TYPE[value ?? 'GOODS']?.label ?? (value ?? 'GOODS').replaceAll('_', ' ')
+}
+export function billTypeTone(value: string | null | undefined): BadgeTone {
+  return BILL_TYPE[value ?? 'GOODS']?.tone ?? 'neutral'
 }
 export function matchStatusLabel(status: string): string {
   return MATCH_STATUS[status]?.label ?? status.replaceAll('_', ' ')
@@ -250,6 +262,12 @@ export const FIELD_LABELS: Record<string, string> = {
   vendor_name: 'Nama Pemasok',
   vendor_invoice_number: 'Nomor Faktur Pemasok',
   match_status: 'Status Pencocokan',
+  bill_type: 'Jenis Faktur',
+  shipment_count: 'Jumlah Pengiriman',
+  shipment_numbers: 'Nomor Surat Jalan',
+  total_accrued_amount: 'Total Akrual Ongkos Kirim',
+  variance_amount: 'Selisih Akrual',
+  cancel_reason: 'Alasan Pembatalan',
   payment_status: 'Status Pembayaran',
   due_date: 'Jatuh Tempo',
   bill_date: 'Tanggal Faktur',
@@ -284,6 +302,8 @@ const MONEY_KEYS = new Set([
   'tax_amount',
   'shipping_cost',
   'shipping_fee_amount',
+  'total_accrued_amount',
+  'variance_amount',
   'credited_amount',
   'price_variance_amount',
   'unit_price',

@@ -71,7 +71,8 @@ VALUES
     ('5000', 'Harga Pokok Penjualan',              'EXPENSE',   true, 'DEBIT',  'COGS',                true, true),
     ('5100', 'Beban Pemusnahan Persediaan',        'EXPENSE',   true, 'DEBIT',  'WRITE_OFF_EXPENSE',   true, true),
     ('5200', 'Beban Selisih Stock Opname',         'EXPENSE',   true, 'DEBIT',  'INVENTORY_VARIANCE',  true, true),
-    ('5300', 'Beban Pemeliharaan Perangkat',       'EXPENSE',   true, 'DEBIT',  'OPERATING_EXPENSE',   true, true)
+    ('5300', 'Beban Pemeliharaan Perangkat',       'EXPENSE',   true, 'DEBIT',  'OPERATING_EXPENSE',   true, true),
+    ('5400', 'Beban Ongkos Kirim & Selisih',       'EXPENSE',   true, 'DEBIT',  'FREIGHT_EXPENSE',     true, true)
 ON CONFLICT (account_code) DO UPDATE SET
     account_name = EXCLUDED.account_name,
     account_type = EXCLUDED.account_type,
@@ -126,7 +127,8 @@ FROM (VALUES
     ('FREIGHT_ACCRUAL',           NULL::text,       NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, '2110', 'Akrual ongkos kirim'),
     ('WRITE_OFF_EXPENSE',         NULL::text,       NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, '5100', 'Beban pemusnahan stok'),
     ('WHT_PAYABLE',               NULL::text,       NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, '2200', 'Utang PPh Pasal 23'),
-    ('DEVICE_MAINTENANCE_EXPENSE', NULL::text,      NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, '5300', 'Beban pemeliharaan perangkat')
+    ('DEVICE_MAINTENANCE_EXPENSE', NULL::text,      NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, '5300', 'Beban pemeliharaan perangkat'),
+    ('FREIGHT_EXPENSE',            NULL::text,      NULL::text, NULL::text, NULL::text, NULL::text, NULL::text, '5400', 'Beban ongkos kirim & selisih')
 ) AS src(mapping_key, item_type, device_type, pm_code, pg_code, bk_code, tr_code, account_code, notes)
 LEFT JOIN master.payment_methods pm ON pm.code = src.pm_code
 LEFT JOIN master.payment_gateways pg ON pg.code = src.pg_code

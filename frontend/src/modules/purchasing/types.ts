@@ -515,10 +515,30 @@ export interface VendorBillItemComparison extends DeviceLineMeta {
   value_variance: DecimalValue
 }
 
+export interface VendorBillShipmentRow {
+  id: string
+  vendor_bill_id: string
+  shipment_id: string
+  shipment_number: string
+  reference_type: string
+  reference_number: string
+  courier_name: string
+  courier_type: string
+  source_outlet_id: number | null
+  source_outlet_name: string | null
+  target_outlet_id: number | null
+  target_outlet_name: string | null
+  accrued_amount: DecimalValue
+  billed_amount: DecimalValue
+  variance_amount: DecimalValue
+  created_at: string
+}
+
 export interface VendorBillRow {
   id: string
   vendor_bill_number: string
   vendor_invoice_number: string
+  bill_type?: string
   purchase_order_id: string
   purchase_order_number: string
   vendor_id: number
@@ -556,10 +576,12 @@ export interface VendorBillRow {
   created_at: string
   updated_at: string
   items?: VendorBillItemComparison[]
+  shipments?: VendorBillShipmentRow[]
 }
 
 export interface VendorBillFilter {
   search?: string
+  bill_type?: string
   outlet_id?: number | ''
   vendor_id?: number | ''
   buyer_company_id?: number | ''
@@ -575,7 +597,9 @@ export interface VendorBillFilter {
 
 export interface VendorBillPayload {
   vendor_invoice_number: string
+  bill_type?: 'GOODS' | 'FREIGHT'
   purchase_order_id: string
+  shipment_ids?: string[]
   vendor_id: number | null
   buyer_company_id: number | null
   bill_date: string

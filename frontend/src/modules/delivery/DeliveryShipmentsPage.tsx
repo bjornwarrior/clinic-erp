@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PackageCheck, Plus, Search, Send, Trash2, Truck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
@@ -37,6 +37,7 @@ import { deliveryApi } from './api'
 import {
   ALLOCATION_METHOD_LABELS,
   COST_TYPE_LABELS,
+  COURIER_TYPE_LABELS,
   PAYMENT_BEARER_LABELS,
   PAYMENT_STATUS_LABELS,
   REFERENCE_TYPE_LABELS,
@@ -104,6 +105,7 @@ function DeliveryShipmentsContent() {
   const initialReferenceKey = referenceTypeParam && referenceIdParam ? `${referenceTypeParam}:${referenceIdParam}` : ''
 
   const [status, setStatus] = useState('')
+  const [unbilledFreight, setUnbilledFreight] = useState('')
   const [referenceType, setReferenceType] = useState('')
   const [shipmentScope, setShipmentScope] = useState('')
   const [courierId, setCourierId] = useState<number | ''>('')
@@ -147,6 +149,7 @@ function DeliveryShipmentsContent() {
     search,
     outlet_id: activeOutletId ?? '',
     status,
+    unbilled_freight: unbilledFreight === 'unbilled',
     reference_type: referenceType,
     shipment_scope: shipmentScope,
     courier_id: courierId,
@@ -198,6 +201,7 @@ function DeliveryShipmentsContent() {
 
   const resetFilter = () => {
     setStatus('')
+    setUnbilledFreight('')
     setReferenceType('')
     setShipmentScope('')
     setCourierId('')
@@ -251,6 +255,21 @@ function DeliveryShipmentsContent() {
                     {shipmentStatusLabel(value)}
                   </option>
                 ))}
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Status Penagihan">
+              <SelectInput
+                aria-label="Filter status penagihan pengiriman"
+                value={unbilledFreight}
+                onChange={(event) => {
+                  setUnbilledFreight(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua penagihan</option>
+                <option value="unbilled">Belum Ditagih</option>
               </SelectInput>
             </Field>
           </div>
@@ -373,7 +392,7 @@ function DeliveryShipmentsContent() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1120px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1260px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <SortableHeader column="shipment_number" label="Nomor Surat Jalan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
@@ -382,6 +401,7 @@ function DeliveryShipmentsContent() {
                   <SortableHeader column="target_outlet_name" label="Rute" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="shipped_at" label="Tanggal Kirim" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="status" label="Status" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <th className="px-3 py-3">Penagihan</th>
                   <SortableHeader column="total_shipping_cost" label="Ongkos Kirim" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
@@ -403,6 +423,11 @@ function DeliveryShipmentsContent() {
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
                       {row.courier_name}
+                      <span className="mt-1 block">
+                        <Badge tone={row.courier_type === 'INTERNAL' ? 'info' : 'neutral'}>
+                          {labelOf(COURIER_TYPE_LABELS, row.courier_type)}
+                        </Badge>
+                      </span>
                       {row.driver_name && <span className="mt-0.5 block text-[10px]">{row.driver_name}</span>}
                       {row.vehicle_plate_number && <span className="mt-0.5 block font-mono text-[10px]">{row.vehicle_plate_number}</span>}
                     </td>
@@ -413,6 +438,19 @@ function DeliveryShipmentsContent() {
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateID(row.shipped_at)}</td>
                     <td className="px-3 py-3">
                       <Badge tone={shipmentStatusTone(row.status)}>{shipmentStatusLabel(row.status)}</Badge>
+                    </td>
+                    <td className="px-3 py-3">
+                      <Badge tone={(row.billing_status ?? 'UNBILLED') === 'BILLED' ? 'success' : 'warning'}>
+                        {row.billing_status_label ?? ((row.billing_status ?? 'UNBILLED') === 'BILLED' ? 'Sudah Ditagih' : 'Belum Ditagih')}
+                      </Badge>
+                      {row.freight_bill_number && (
+                        <Link
+                          to={`/purchasing/bills?search=${encodeURIComponent(row.freight_bill_number)}`}
+                          className="mt-1 block font-mono text-[10px] font-semibold text-[var(--accent-primary)] underline"
+                        >
+                          {row.freight_bill_number}
+                        </Link>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-right text-xs font-semibold">{formatRupiah(row.total_shipping_cost)}</td>
                     <td className="px-3 py-3">
@@ -500,6 +538,7 @@ function ShipmentDetailModal({
   onChanged: () => void
   onToast: (message: string, tone: 'success' | 'error') => void
 }) {
+  const navigate = useNavigate()
   const [freightOpen, setFreightOpen] = useState(false)
   const [deliverOpen, setDeliverOpen] = useState(false)
   const [allocationOpen, setAllocationOpen] = useState(false)
@@ -536,7 +575,14 @@ function ShipmentDetailModal({
     <Modal
       title={shipment.shipment_number}
       description={`${labelOf(REFERENCE_TYPE_LABELS, shipment.reference_type)} ${shipment.reference_number}`}
-      badge={<Badge tone={shipmentStatusTone(shipment.status)}>{shipmentStatusLabel(shipment.status)}</Badge>}
+      badge={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone={shipmentStatusTone(shipment.status)}>{shipmentStatusLabel(shipment.status)}</Badge>
+          <Badge tone={(shipment.billing_status ?? 'UNBILLED') === 'BILLED' ? 'success' : 'warning'}>
+            {shipment.billing_status_label ?? ((shipment.billing_status ?? 'UNBILLED') === 'BILLED' ? 'Sudah Ditagih' : 'Belum Ditagih')}
+          </Badge>
+        </div>
+      }
       onClose={onClose}
       width="max-w-5xl"
       footer={
@@ -550,6 +596,17 @@ function ShipmentDetailModal({
               <PackageCheck className="h-4 w-4" />
               Lanjut Buat Penerimaan Barang (GRN)
             </Link>
+          )}
+          {shipment.courier_type === 'EXTERNAL' && shipment.status !== 'CANCELLED' && (shipment.billing_status ?? 'UNBILLED') !== 'BILLED' && freightTotal > 0 && (
+            <PermissionGuard permission="purchasing:bill:create">
+              <Button
+                variant="secondary"
+                onClick={() => navigate(`/purchasing/bills?create_freight_shipment_id=${shipment.id}`)}
+              >
+                <Truck className="h-4 w-4" />
+                Buat Faktur Ekspedisi
+              </Button>
+            </PermissionGuard>
           )}
           {canManifest && (
             <Button variant="secondary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ action: 'manifest' })}>
@@ -610,6 +667,15 @@ function ShipmentDetailModal({
             </>
           )}
           <MetaItem label="Kurir" value={`${shipment.courier_name}${shipment.driver_name ? ` · ${shipment.driver_name}` : ''}`} />
+          <MetaItem label="Jenis Armada" value={labelOf(COURIER_TYPE_LABELS, shipment.courier_type)} />
+          <MetaItem
+            label="Status Penagihan"
+            value={
+              shipment.freight_bill_number
+                ? `${shipment.billing_status_label ?? 'Sudah Ditagih'} · ${shipment.freight_bill_number}`
+                : shipment.billing_status_label ?? 'Belum Ditagih'
+            }
+          />
           {shipment.vehicle_plate_number && (
             <MetaItem label="Kendaraan" value={`${shipment.vehicle_plate_number}${shipment.vehicle_type ? ` · ${shipment.vehicle_type}` : ''}`} />
           )}
@@ -677,7 +743,12 @@ function ShipmentDetailModal({
                     <tr key={cost.id} className="border-t border-[var(--border-card)]">
                       <td className="px-3 py-2">{labelOf(COST_TYPE_LABELS, cost.cost_type)}</td>
                       <td className="px-3 py-2">{labelOf(PAYMENT_BEARER_LABELS, cost.payment_bearer)}</td>
-                      <td className="px-3 py-2">{labelOf(PAYMENT_STATUS_LABELS, cost.payment_status)}</td>
+                      <td className="px-3 py-2">
+                        {labelOf(PAYMENT_STATUS_LABELS, cost.payment_status)}
+                        {cost.vendor_bill_id && (
+                          <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">Tertaut faktur ekspedisi</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right font-semibold">{formatRupiah(toNumber(cost.amount) * toNumber(cost.exchange_rate || 1))}</td>
                     </tr>
                   ))}

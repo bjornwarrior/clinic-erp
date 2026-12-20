@@ -204,6 +204,13 @@ export const purchasingApi = {
     const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/purchasing/bills', payload)
     return res.data.data
   },
+  cancelBill: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/cancel`, {
+      reason,
+      void_reason: reason,
+    })
+    return res.data
+  },
   rematchBill: async (id: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/rematch`)
     return res.data

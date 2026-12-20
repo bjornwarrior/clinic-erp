@@ -287,6 +287,13 @@ func TestDeliveryPodDamageCreatesWriteOff(t *testing.T) {
 		t.Fatalf("Real ATP tujuan hanya untuk unit baik (7), dapat %s", stockAvailable)
 	}
 
+	var wasteWeightBefore string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(weight_kilogram), 0)::text
+		FROM waste.clinical_waste_logs
+		WHERE outlet_id = $1 AND status = 'STORED_IN_TPS' AND generated_at::date = CURRENT_DATE`,
+		targetOutlet).Scan(&wasteWeightBefore); err != nil {
+		t.Fatalf("baca berat buku limbah sebelum persetujuan: %v", err)
+	}
 	if err := wasteSvc.ApproveWriteOff(ctx, wof.ID, userID); err != nil {
 		t.Fatalf("setujui pemusnahan: %v", err)
 	}
@@ -298,12 +305,18 @@ func TestDeliveryPodDamageCreatesWriteOff(t *testing.T) {
 	if !decimal.RequireFromString(stockQty).Equal(decimal.NewFromInt(7)) || !decimal.RequireFromString(stockReserved).IsZero() {
 		t.Fatalf("setelah persetujuan saldo harus 7 tanpa reservasi, dapat %s/%s", stockQty, stockReserved)
 	}
-	var logCount int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM waste.clinical_waste_logs WHERE source_document_id = $1::uuid`, wof.ID).Scan(&logCount); err != nil {
-		t.Fatalf("baca buku limbah: %v", err)
+	// Buku TPS memakai ember harian per cabang+jenis+tanpa tanggal, sehingga
+	// persetujuan pada hari yang sama dapat bergabung ke ember yang sudah ada.
+	// Pastikan berat timbulan bertambah, bukan mencari source_document_id baru.
+	var wasteWeightAfter string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(weight_kilogram), 0)::text
+		FROM waste.clinical_waste_logs
+		WHERE outlet_id = $1 AND status = 'STORED_IN_TPS' AND generated_at::date = CURRENT_DATE`,
+		targetOutlet).Scan(&wasteWeightAfter); err != nil {
+		t.Fatalf("baca berat buku limbah setelah persetujuan: %v", err)
 	}
-	if logCount == 0 {
-		t.Fatalf("persetujuan pemusnahan harus membuat timbulan limbah")
+	if !decimal.RequireFromString(wasteWeightAfter).GreaterThan(decimal.RequireFromString(wasteWeightBefore)) {
+		t.Fatalf("persetujuan pemusnahan harus menambah timbulan limbah (sebelum %s, sesudah %s)", wasteWeightBefore, wasteWeightAfter)
 	}
 
 	lineageSvc := lineageservice.New(lineagerepository.New(pool))

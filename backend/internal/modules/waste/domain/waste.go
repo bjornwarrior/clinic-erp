@@ -218,6 +218,7 @@ type FinancialDebitNoteInput struct {
 	VendorBillID   *string                  `json:"vendor_bill_id"`
 	ReturnReason   string                   `json:"return_reason"`
 	Notes          string                   `json:"notes"`
+	TaxAmount      decimal.Decimal          `json:"tax_amount"`
 	Items          []FinancialDebitNoteItem `json:"items"`
 }
 

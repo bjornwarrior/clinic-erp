@@ -269,13 +269,31 @@ func (r *Repository) LoadNode(ctx context.Context, exec DBTX, documentType, id s
 			node.PairGroup = node.PairedDocumentNumber
 		}
 	case "VENDOR_BILL":
-		err = exec.QueryRow(ctx, `SELECT vb.vendor_bill_number, vb.payment_status, vb.created_at, o.name, o.code, v.name,
-			vb.total_amount::text, 'Faktur pemasok ' || vb.vendor_invoice_number, 0,
-			vb.purchase_order_id::text, vb.vendor_invoice_number,
-			COALESCE(twm.match_status, 'PENDING'), COALESCE(twm.goods_receipt_id::text, '')
+		err = exec.QueryRow(ctx, `SELECT vb.vendor_bill_number, vb.payment_status, vb.created_at,
+			COALESCE(o.name, ''), COALESCE(o.code, ''), v.name,
+			vb.total_amount::text,
+			CASE WHEN vb.bill_type = 'FREIGHT'
+				THEN 'Faktur ekspedisi ' || vb.vendor_invoice_number
+				ELSE 'Faktur pemasok ' || vb.vendor_invoice_number END,
+			(SELECT COUNT(*) FROM purchasing.vendor_bill_shipments vbs
+				WHERE vbs.vendor_bill_id = vb.id AND vbs.is_active = TRUE),
+			COALESCE(vb.purchase_order_id::text, ''), vb.vendor_invoice_number,
+			CASE WHEN vb.bill_type = 'FREIGHT' THEN 'FREIGHT'
+				ELSE COALESCE(twm.match_status, 'PENDING') END,
+			COALESCE(twm.goods_receipt_id::text, '')
 			FROM purchasing.vendor_bills vb
-			JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
-			JOIN master.outlets o ON o.id = po.destination_outlet_id
+			LEFT JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
+			LEFT JOIN master.outlets o ON o.id = COALESCE(po.destination_outlet_id,
+				(SELECT COALESCE(s.target_outlet_id, s.source_outlet_id, 1)
+				 FROM purchasing.vendor_bill_shipments vbs
+				 JOIN delivery.shipments s ON s.id = vbs.shipment_id
+				 WHERE vbs.vendor_bill_id = vb.id AND vbs.is_active = TRUE
+				 ORDER BY vbs.created_at LIMIT 1),
+				(SELECT COALESCE(s.target_outlet_id, s.source_outlet_id, 1)
+				 FROM purchasing.vendor_bill_shipments vbs
+				 JOIN delivery.shipments s ON s.id = vbs.shipment_id
+				 WHERE vbs.vendor_bill_id = vb.id
+				 ORDER BY vbs.created_at DESC LIMIT 1), 1)
 			JOIN master.vendors v ON v.id = vb.vendor_id
 			LEFT JOIN purchasing.three_way_matches twm ON twm.vendor_bill_id = vb.id
 			WHERE vb.id = $1::uuid`, id).Scan(&node.DocumentNumber, &node.Status, &node.DocumentDate,
@@ -760,6 +778,23 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 			add("STOCK_WRITE_OFF", wofID, "Barang rusak dalam perjalanan")
 		}
 		wofRows.Close()
+		billRows, err := exec.Query(ctx, `SELECT vb.id::text
+			FROM purchasing.vendor_bill_shipments vbs
+			JOIN purchasing.vendor_bills vb ON vb.id = vbs.vendor_bill_id
+			WHERE vbs.shipment_id = $1::uuid AND vbs.is_active = TRUE
+			  AND vb.payment_status <> 'CANCELLED'`, id)
+		if err != nil {
+			return nil, err
+		}
+		for billRows.Next() {
+			var billID string
+			if err := billRows.Scan(&billID); err != nil {
+				billRows.Close()
+				return nil, err
+			}
+			add("VENDOR_BILL", billID, "Ditagihkan melalui faktur ekspedisi")
+		}
+		billRows.Close()
 	case "STOCK_OPNAME":
 		rows, err := exec.Query(ctx, `SELECT id::text FROM waste.stock_write_offs
 			WHERE source_type = 'STOCK_OPNAME' AND source_document_id = $1::uuid`, id)
@@ -778,7 +813,7 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 	case "VENDOR_BILL":
 		var poID string
 		var grID *string
-		if err := exec.QueryRow(ctx, `SELECT purchase_order_id::text FROM purchasing.vendor_bills WHERE id = $1::uuid`, id).Scan(&poID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := exec.QueryRow(ctx, `SELECT COALESCE(purchase_order_id::text, '') FROM purchasing.vendor_bills WHERE id = $1::uuid`, id).Scan(&poID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 		if err := exec.QueryRow(ctx, `SELECT goods_receipt_id::text FROM purchasing.three_way_matches
@@ -791,6 +826,21 @@ func (r *Repository) Neighbors(ctx context.Context, exec DBTX, documentType, id 
 		if grID != nil {
 			add("GOODS_RECEIPT", *grID, "Menagih penerimaan")
 		}
+		shipRows, err := exec.Query(ctx, `SELECT vbs.shipment_id::text
+			FROM purchasing.vendor_bill_shipments vbs
+			WHERE vbs.vendor_bill_id = $1::uuid AND vbs.is_active = TRUE`, id)
+		if err != nil {
+			return nil, err
+		}
+		for shipRows.Next() {
+			var shipmentID string
+			if err := shipRows.Scan(&shipmentID); err != nil {
+				shipRows.Close()
+				return nil, err
+			}
+			add("SHIPMENT", shipmentID, "Menagih biaya pengiriman")
+		}
+		shipRows.Close()
 		rows, err := exec.Query(ctx, `SELECT id::text FROM purchasing.debit_notes WHERE vendor_bill_id = $1::uuid`, id)
 		if err != nil {
 			return nil, err
@@ -1017,12 +1067,29 @@ func (r *Repository) LoadBillRows(ctx context.Context, exec DBTX, purchaseOrderI
 	if len(purchaseOrderIDs) == 0 {
 		return []BillRow{}, nil
 	}
-	rows, err := exec.Query(ctx, `SELECT vb.purchase_order_id::text, vb.vendor_bill_number,
+	rows, err := exec.Query(ctx, `SELECT COALESCE(vb.purchase_order_id::text, ''), vb.vendor_bill_number,
 		vb.total_amount::text, vb.credited_amount::text, vb.payment_status,
-		COALESCE(twm.match_status, 'PENDING')
+		CASE WHEN vb.bill_type = 'FREIGHT' THEN 'FREIGHT' ELSE COALESCE(twm.match_status, 'PENDING') END
 		FROM purchasing.vendor_bills vb
 		LEFT JOIN purchasing.three_way_matches twm ON twm.vendor_bill_id = vb.id
 		WHERE vb.purchase_order_id = ANY($1::uuid[])
+		   OR vb.id IN (
+			SELECT vbs.vendor_bill_id
+			FROM purchasing.vendor_bill_shipments vbs
+			JOIN delivery.shipments s ON s.id = vbs.shipment_id
+			WHERE vbs.is_active = TRUE
+			  AND vbs.vendor_bill_id IS NOT NULL
+			  AND (
+				(s.reference_type = 'PURCHASE_ORDER' AND s.reference_id = ANY($1::uuid[]))
+				OR (s.reference_type = 'GOODS_RECEIPT' AND s.reference_id IN (
+					SELECT id FROM purchasing.goods_receipts WHERE purchase_order_id = ANY($1::uuid[])))
+				OR (s.reference_type = 'STOCK_TRANSFER' AND s.reference_id IN (
+					SELECT id FROM inventory.stock_transfers WHERE source_purchase_order_id = ANY($1::uuid[])))
+				OR s.id IN (
+					SELECT shipment_id FROM purchasing.purchase_orders
+					WHERE id = ANY($1::uuid[]) AND shipment_id IS NOT NULL)
+			  )
+		   )
 		ORDER BY vb.created_at`, purchaseOrderIDs)
 	if err != nil {
 		return nil, fmt.Errorf("muat faktur pemasok pada alur: %w", err)

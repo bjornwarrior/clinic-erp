@@ -12,6 +12,23 @@ import (
 	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
+const vendorBillOutletExpr = `COALESCE(po.destination_outlet_id,
+	(SELECT COALESCE(s.target_outlet_id, s.source_outlet_id, 1)
+	 FROM purchasing.vendor_bill_shipments vbs
+	 JOIN delivery.shipments s ON s.id = vbs.shipment_id
+	 WHERE vbs.vendor_bill_id = vb.id AND vbs.is_active = TRUE
+	 ORDER BY vbs.created_at LIMIT 1),
+	(SELECT COALESCE(s.target_outlet_id, s.source_outlet_id, 1)
+	 FROM purchasing.vendor_bill_shipments vbs
+	 JOIN delivery.shipments s ON s.id = vbs.shipment_id
+	 WHERE vbs.vendor_bill_id = vb.id
+	 ORDER BY vbs.created_at DESC LIMIT 1), 1)`
+
+const vendorBillMatchExpr = `CASE WHEN vb.bill_type = 'FREIGHT' THEN 'FREIGHT' ELSE COALESCE(twm.match_status, 'PENDING') END`
+
+const vendorBillRemainingExpr = `CASE WHEN vb.payment_status = 'CANCELLED' THEN 0::numeric
+	ELSE GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0) END`
+
 var vendorBillSortColumns = map[string]string{
 	"vendor_bill_number": "vb.vendor_bill_number",
 	"bill_date":          "vb.bill_date",
@@ -20,31 +37,32 @@ var vendorBillSortColumns = map[string]string{
 	"total_amount":       "vb.total_amount",
 	"payment_status":     "vb.payment_status",
 	"paid_amount":        "vb.paid_amount",
-	"remaining_amount":   "GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0)",
-	"match_status":       "COALESCE(twm.match_status, 'PENDING')",
+	"remaining_amount":   vendorBillRemainingExpr,
+	"match_status":       vendorBillMatchExpr,
 }
 
 const vendorBillBase = `
 FROM purchasing.vendor_bills vb
-JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
+LEFT JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
 LEFT JOIN purchasing.three_way_matches twm ON twm.vendor_bill_id = vb.id
 JOIN master.vendors v ON v.id = vb.vendor_id
 JOIN master.companies c ON c.id = vb.buyer_company_id
-JOIN master.outlets o ON o.id = po.destination_outlet_id
+LEFT JOIN master.outlets o ON o.id = ` + vendorBillOutletExpr + `
 LEFT JOIN purchasing.goods_receipts gr ON gr.id = twm.goods_receipt_id
 LEFT JOIN iam.users cu ON cu.id = vb.created_by_user_id
 LEFT JOIN iam.users vu ON vu.id = twm.verified_by_user_id`
 
 const vendorBillHeaderColumns = `SELECT vb.id::text, vb.vendor_bill_number, vb.vendor_invoice_number,
-	vb.purchase_order_id::text, po.purchase_order_number,
+	COALESCE(vb.bill_type, 'GOODS'),
+	COALESCE(vb.purchase_order_id::text, ''), COALESCE(po.purchase_order_number, ''),
 	vb.vendor_id, v.name, vb.buyer_company_id, c.name,
-	po.destination_outlet_id, o.name,
+	` + vendorBillOutletExpr + `, COALESCE(o.name, ''),
 	twm.goods_receipt_id::text, gr.goods_receipt_number,
 	vb.bill_date::text, vb.due_date::text,
 	vb.subtotal_amount::text, vb.tax_amount::text, vb.shipping_fee_amount::text,
 	vb.total_amount::text, vb.credited_amount::text, vb.paid_amount::text,
-	GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0)::text, vb.payment_status,
-	COALESCE(twm.match_status, 'PENDING'),
+	` + vendorBillRemainingExpr + `::text, vb.payment_status,
+	` + vendorBillMatchExpr + `,
 	COALESCE(twm.is_quantity_matched, false), COALESCE(twm.is_price_matched, false), COALESCE(twm.is_tax_matched, false),
 	COALESCE(twm.price_variance_amount, 0)::text, COALESCE(twm.quantity_variance, 0)::text,
 	(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text
@@ -68,9 +86,12 @@ func vendorBillConditions(f domain.VendorBillFilter, outletScope *int) (string, 
 		idx++
 	}
 	if f.OutletID != nil {
-		add("po.destination_outlet_id = %s", *f.OutletID)
+		add("("+vendorBillOutletExpr+") = %s", *f.OutletID)
 	} else if outletScope != nil {
-		add("po.destination_outlet_id = %s", *outletScope)
+		add("("+vendorBillOutletExpr+") = %s", *outletScope)
+	}
+	if v := strings.ToUpper(strings.TrimSpace(f.BillType)); v != "" {
+		add("vb.bill_type = %s", v)
 	}
 	if f.VendorID != nil {
 		add("vb.vendor_id = %s", *f.VendorID)
@@ -82,7 +103,7 @@ func vendorBillConditions(f domain.VendorBillFilter, outletScope *int) (string, 
 		add("vb.payment_status = %s", v)
 	}
 	if v := strings.TrimSpace(f.MatchStatus); v != "" {
-		add("COALESCE(twm.match_status, 'PENDING') = %s", v)
+		add("("+vendorBillMatchExpr+") = %s", v)
 	}
 	if v := strings.TrimSpace(f.DateFrom); v != "" {
 		add("vb.bill_date >= %s::date", v)
@@ -94,8 +115,12 @@ func vendorBillConditions(f domain.VendorBillFilter, outletScope *int) (string, 
 		pattern := "%" + v + "%"
 		conditions = append(conditions, fmt.Sprintf(
 			`(vb.vendor_bill_number ILIKE %s OR vb.vendor_invoice_number ILIKE %s
-			  OR po.purchase_order_number ILIKE %s OR v.name ILIKE %s)`,
-			argument(idx), argument(idx), argument(idx), argument(idx)))
+			  OR COALESCE(po.purchase_order_number, '') ILIKE %s OR v.name ILIKE %s
+			  OR EXISTS (
+				SELECT 1 FROM purchasing.vendor_bill_shipments vbs2
+				JOIN delivery.shipments s2 ON s2.id = vbs2.shipment_id
+				WHERE vbs2.vendor_bill_id = vb.id AND s2.shipment_number ILIKE %s))`,
+			argument(idx), argument(idx), argument(idx), argument(idx), argument(idx)))
 		args = append(args, pattern)
 	}
 	return "WHERE " + strings.Join(conditions, " AND "), args
@@ -112,10 +137,10 @@ func (r *Repository) ListVendorBills(ctx context.Context, f domain.VendorBillFil
 	var payable, paidThisMonth string
 	summarySQL := `SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')),
-		COUNT(*) FILTER (WHERE COALESCE(twm.match_status, 'PENDING') IN ('DISCREPANCY', 'PENDING')),
+		COUNT(*) FILTER (WHERE (` + vendorBillMatchExpr + `) IN ('DISCREPANCY', 'PENDING')),
 		COUNT(*) FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')
 			AND vb.due_date <= CURRENT_DATE + 7),
-		COALESCE(SUM(GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0))
+		COALESCE(SUM((` + vendorBillRemainingExpr + `))
 			FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)::text,
 		COALESCE(SUM((
 			SELECT COALESCE(SUM(vbp.amount), 0)
@@ -156,7 +181,7 @@ func (r *Repository) ListVendorBills(ctx context.Context, f domain.VendorBillFil
 func scanVendorBillHeader(row rowScanner) (*domain.VendorBillRow, error) {
 	var out domain.VendorBillRow
 	var subtotal, tax, shipping, total, credited, paid, remaining, priceVariance, quantityVariance, qtyOrdered, qtyAccepted string
-	if err := row.Scan(&out.ID, &out.VendorBillNumber, &out.VendorInvoiceNumber,
+	if err := row.Scan(&out.ID, &out.VendorBillNumber, &out.VendorInvoiceNumber, &out.BillType,
 		&out.PurchaseOrderID, &out.PurchaseOrderNumber, &out.VendorID, &out.VendorName,
 		&out.BuyerCompanyID, &out.CompanyName, &out.DestinationOutletID, &out.OutletName,
 		&out.GoodsReceiptID, &out.GoodsReceiptNumber, &out.BillDate, &out.DueDate,
@@ -200,7 +225,13 @@ func (r *Repository) getVendorBillTx(ctx context.Context, exec DBTX, id string) 
 	if err != nil {
 		return nil, fmt.Errorf("ambil faktur pemasok: %w", err)
 	}
-	row.Items, err = r.vendorBillItems(ctx, exec, id, row.SubtotalAmount)
+	if row.BillType != "FREIGHT" {
+		row.Items, err = r.vendorBillItems(ctx, exec, id, row.SubtotalAmount)
+		if err != nil {
+			return nil, err
+		}
+	}
+	row.Shipments, err = r.vendorBillShipments(ctx, exec, id)
 	if err != nil {
 		return nil, err
 	}
@@ -303,13 +334,17 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 
 func (r *Repository) CreateVendorBill(ctx context.Context, exec DBTX, input domain.VendorBillInput, number, actorID string,
 	total decimal.Decimal) (string, error) {
+	billType := strings.ToUpper(strings.TrimSpace(input.BillType))
+	if billType == "" {
+		billType = "GOODS"
+	}
 	var id string
 	if err := exec.QueryRow(ctx, `INSERT INTO purchasing.vendor_bills
-		(vendor_bill_number, vendor_invoice_number, purchase_order_id, vendor_id, buyer_company_id,
+		(vendor_bill_number, vendor_invoice_number, bill_type, purchase_order_id, vendor_id, buyer_company_id,
 		 bill_date, due_date, subtotal_amount, tax_amount, shipping_fee_amount, total_amount, created_by_user_id)
-		VALUES ($1, $2, $3::uuid, $4, $5, $6::date, $7::date, $8, $9, $10, $11, $12::uuid)
+		VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13::uuid)
 		RETURNING id::text`,
-		number, input.VendorInvoiceNumber, input.PurchaseOrderID, input.VendorID, input.BuyerCompanyID,
+		number, input.VendorInvoiceNumber, billType, input.PurchaseOrderID, input.VendorID, input.BuyerCompanyID,
 		input.BillDate, input.DueDate, input.SubtotalAmount, input.TaxAmount, input.ShippingFeeAmount,
 		total, actorID).Scan(&id); err != nil {
 		return "", fmt.Errorf("simpan faktur pemasok: %w", err)

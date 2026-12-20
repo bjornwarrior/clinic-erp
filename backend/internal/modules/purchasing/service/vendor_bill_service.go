@@ -87,11 +87,18 @@ func evaluateThreeWayMatch(subtotal, tax decimal.Decimal, match *domain.Purchase
 
 func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillInput, actorID string) (string, error) {
 	input.VendorInvoiceNumber = strings.TrimSpace(input.VendorInvoiceNumber)
+	input.BillType = strings.ToUpper(strings.TrimSpace(input.BillType))
+	if input.BillType == "" {
+		input.BillType = "GOODS"
+	}
+	if input.BillType != "GOODS" && input.BillType != "FREIGHT" {
+		return "", fmt.Errorf("%w: jenis faktur harus GOODS atau FREIGHT", ErrInvalidInput)
+	}
 	input.PurchaseOrderID = strings.TrimSpace(input.PurchaseOrderID)
 	if input.VendorInvoiceNumber == "" {
 		return "", fmt.Errorf("%w: nomor faktur asli pemasok wajib diisi", ErrInvalidInput)
 	}
-	if input.PurchaseOrderID == "" {
+	if input.BillType == "GOODS" && input.PurchaseOrderID == "" {
 		return "", fmt.Errorf("%w: pesanan pembelian wajib dipilih", ErrInvalidInput)
 	}
 	if !nonNegative(input.SubtotalAmount) || !nonNegative(input.TaxAmount) || !nonNegative(input.ShippingFeeAmount) {
@@ -100,6 +107,9 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 	input.SubtotalAmount = round4(input.SubtotalAmount)
 	input.TaxAmount = round4(input.TaxAmount)
 	input.ShippingFeeAmount = round4(input.ShippingFeeAmount)
+	if input.BillType == "FREIGHT" {
+		input.ShippingFeeAmount = decimal.Zero
+	}
 
 	input.BillDate = strings.TrimSpace(input.BillDate)
 	if input.BillDate == "" {
@@ -123,6 +133,9 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 	}
 	if dueDate.Before(billDate) {
 		return "", fmt.Errorf("%w: jatuh tempo tidak boleh lebih awal dari tanggal faktur", ErrInvalidInput)
+	}
+	if input.BillType == "FREIGHT" {
+		return s.createFreightVendorBill(ctx, input, actorID, input.BillDate)
 	}
 	input.TotalAmount = round4(input.SubtotalAmount.Add(input.TaxAmount).Add(input.ShippingFeeAmount))
 
@@ -154,6 +167,34 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 		return "", fmt.Errorf("%w: nomor faktur pemasok tersebut sudah pernah dicatat", ErrDuplicate)
 	}
 
+	// Consume the remaining freight accrual (2110) of the linked shipment
+	// before posting the journal so the goods bill journal can split between
+	// the accrual and the 5400 freight expense/variance account.
+	freightAccrual := decimal.Zero
+	shipmentID := ""
+	if input.ShippingFeeAmount.GreaterThan(decimal.Zero) {
+		shipmentID, err = s.repo.ResolvePurchaseOrderShipmentID(ctx, tx, input.PurchaseOrderID)
+		if err != nil {
+			return "", err
+		}
+		if shipmentID != "" {
+			if err := s.repo.LockShipmentFreightClaims(ctx, tx, shipmentID); err != nil {
+				return "", err
+			}
+			hasClaim, err := s.repo.ActiveShipmentClaimExists(ctx, tx, shipmentID)
+			if err != nil {
+				return "", err
+			}
+			if !hasClaim {
+				remaining, err := s.remainingShipmentAccrual(ctx, tx, input.BuyerCompanyID, shipmentID)
+				if err != nil {
+					return "", err
+				}
+				freightAccrual = remaining
+			}
+		}
+	}
+
 	number, err := s.repo.NextDocumentNumber(ctx, tx, "purchasing.vendor_bills", "vendor_bill_number", "BILL")
 	if err != nil {
 		return "", err
@@ -161,6 +202,11 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 	id, err := s.repo.CreateVendorBill(ctx, tx, input, number, actorID, input.TotalAmount)
 	if err != nil {
 		return "", err
+	}
+	if freightAccrual.GreaterThan(decimal.Zero) && shipmentID != "" {
+		if err := s.repo.InsertVendorBillShipment(ctx, tx, id, shipmentID, freightAccrual, input.ShippingFeeAmount); err != nil {
+			return "", err
+		}
 	}
 	if rule, ruleErr := s.repo.PurchaseOrderEarlyPaymentRule(ctx, tx, input.PurchaseOrderID); ruleErr == nil && rule != nil {
 		deadline := billDate.AddDate(0, 0, rule.DiscountPaymentTermDays).Format("2006-01-02")
@@ -176,12 +222,13 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 		return "", err
 	}
 	if err := s.postVendorBillJournal(ctx, tx, id, number, input.BuyerCompanyID, match.DestinationOutletID, input.VendorID,
-		input.BillDate, input.SubtotalAmount, input.ShippingFeeAmount, input.TaxAmount, input.TotalAmount, actorID); err != nil {
+		input.BillDate, input.SubtotalAmount, input.ShippingFeeAmount, input.TaxAmount, input.TotalAmount, freightAccrual, actorID); err != nil {
 		return "", err
 	}
 
 	newValues := auditIdentity(map[string]any{
 		"status":                "UNPAID",
+		"bill_type":             "GOODS",
 		"match_status":          evaluation.MatchStatus,
 		"vendor_name":           match.VendorName,
 		"purchase_order_number": match.OrderNumber,
@@ -211,6 +258,12 @@ func (s *Service) RematchVendorBill(ctx context.Context, id, actorID string) err
 	bill, err := s.repo.LockVendorBill(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if bill.BillType == "FREIGHT" {
+		return fmt.Errorf("%w: faktur ekspedisi tidak melalui pencocokan tiga arah", ErrInvalidState)
+	}
+	if bill.PaymentStatus == "CANCELLED" {
+		return fmt.Errorf("%w: faktur yang dibatalkan tidak dapat dicocokkan ulang", ErrInvalidState)
 	}
 	if bill.MatchStatus == "FORCE_APPROVED" {
 		return fmt.Errorf("%w: faktur yang sudah disetujui paksa tidak dapat dicocokkan ulang", ErrInvalidState)
@@ -251,6 +304,12 @@ func (s *Service) ForceApproveVendorBill(ctx context.Context, id, actorID string
 	bill, err := s.repo.LockVendorBill(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if bill.BillType == "FREIGHT" {
+		return fmt.Errorf("%w: faktur ekspedisi tidak melalui persetujuan paksa", ErrInvalidState)
+	}
+	if bill.PaymentStatus == "CANCELLED" {
+		return fmt.Errorf("%w: faktur yang dibatalkan tidak dapat disetujui", ErrInvalidState)
 	}
 	if bill.MatchStatus != "DISCREPANCY" {
 		return fmt.Errorf("%w: hanya faktur berstatus Selisih yang dapat disetujui paksa", ErrInvalidState)

@@ -477,10 +477,43 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 					UnitPrice:    it.UnitCostOfGoodsSold,
 				})
 			}
+			dnSubtotal := decimal.Zero
+			for _, it := range items {
+				dnSubtotal = dnSubtotal.Add(it.Quantity.Mul(it.UnitPrice))
+			}
+			dnSubtotal = roundValue(dnSubtotal, 4)
+			dnTax := decimal.Zero
+			var billID *string
+			supplierBill, err := s.repo.SupplierBillForGoodsReceipt(ctx, tx, *row.SourceDocumentID)
+			if err != nil {
+				return err
+			}
+			if supplierBill != nil {
+				billID = &supplierBill.ID
+				if supplierBill.TaxAmount.GreaterThan(decimal.Zero) && supplierBill.SubtotalAmount.GreaterThan(decimal.Zero) {
+					dnTax = roundValue(supplierBill.TaxAmount.Mul(dnSubtotal).Div(supplierBill.SubtotalAmount), 4)
+					if dnTax.GreaterThan(supplierBill.RemainingTax) {
+						dnTax = supplierBill.RemainingTax
+					}
+					remainingValue := supplierBill.RemainingValue
+					if remainingValue.LessThan(decimal.Zero) {
+						remainingValue = decimal.Zero
+					}
+					maxTaxForValue := remainingValue.Sub(dnSubtotal)
+					if dnTax.GreaterThan(maxTaxForValue) {
+						dnTax = maxTaxForValue
+					}
+					if dnTax.LessThan(decimal.Zero) {
+						dnTax = decimal.Zero
+					}
+				}
+			}
 			result, err := s.financialDebitNotes.CreateFinancialDebitNote(ctx, tx, domain.FinancialDebitNoteInput{
 				GoodsReceiptID: *row.SourceDocumentID,
+				VendorBillID:   billID,
 				ReturnReason:   "DAMAGED_GOODS",
 				Notes:          "Kredit finansial atas pemusnahan di tempat " + row.WriteOffNumber,
+				TaxAmount:      dnTax,
 				Items:          items,
 			}, actorID)
 			if err != nil {

@@ -481,3 +481,11 @@ flowchart LR
 - Kode perangkat `DEV-...` ikut tampil pada kartu alur dokumen dan matriks item.
 
 Pengujian Go: `TestDeviceTransitDamageCreatesMaintenanceWriteOff` (transfer → POD rusak → MAINTENANCE + WOF), `TestDeviceShipmentFromStockTransfer` (perangkat terdaftar, kuantitas 1, sisa menjadi 0 setelah surat jalan aktif), dan `TestDeviceShipmentFromPurchaseOrderBeforeGRN` (PO tanpa unit fisik, `device_id` kosong, nama perangkat terbawa) — PASS. Gate `go build ./...`, `go vet ./...`, `go test -count=1 ./internal/modules/...`, `npm run -s build`, rebuild Docker, dan Playwright `delivery-and-lineage.spec.ts` 11/11 PASS.
+
+## 15. Status Penagihan Surat Jalan & Faktur Ekspedisi (Finalisasi Sprint 3 — Des 2026)
+
+- `GET /api/v1/delivery/shipments` menerima filter `unbilled_freight=true` yang hanya mengembalikan surat jalan berarmada `EXTERNAL`, belum dibatalkan, belum memiliki klaim aktif pada `purchasing.vendor_bill_shipments`, dan memiliki ongkos kirim `BUYER > 0`.
+- Setiap baris/detail membawa `billing_status` (`UNBILLED`/`BILLED`), `billing_status_label` (`Belum Ditagih`/`Sudah Ditagih`), `freight_bill_id`, dan `freight_bill_number` dari klaim aktif faktur non-`CANCELLED`.
+- Halaman `/logistics/shipments` menampilkan badge **Belum Ditagih**/**Sudah Ditagih** beserta tautan ke faktur (`BILL-...`), filter **Status Penagihan**, label **Armada Internal** untuk kurir `INTERNAL`, dan tombol **Buat Faktur Ekspedisi** (izin `purchasing:bill:create`) pada detail surat jalan eksternal belum ditagih dengan ongkos kirim > 0. Tombol mengarah ke `/purchasing/bills?create_freight_shipment_id=<id>` untuk prefill modal faktur ekspedisi.
+- Detail surat jalan menampilkan baris status penagihan dengan nomor faktur ekspedisi tertaut; faktur ekspedisi yang dibatalkan merilis klaim sehingga surat jalan kembali berstatus `Belum Ditagih` dan dapat ditagihkan ulang.
+- Verifikasi live `[UJI-ACC-FIX]`: `SHP-202612-0016` tampil `Belum Ditagih` + tombol **Buat Faktur Ekspedisi** + prefill modal; `SHP-202612-0011` berstatus `Sudah Ditagih` dengan tautan `BILL-202612-0027`; `SHP-202612-0015` menampilkan **Armada Internal** tanpa tombol faktur ekspedisi — PASS tanpa error konsol/HTTP 500.

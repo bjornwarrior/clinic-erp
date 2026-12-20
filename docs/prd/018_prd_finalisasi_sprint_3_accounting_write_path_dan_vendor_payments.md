@@ -431,3 +431,15 @@ Sediakan berkas `docs/modules/accounting_write_path_and_views.md` yang berisi:
 3. **Playwright E2E:**
    * Login sebagai `SUPER_ADMIN` / `FINANCE`: mencatat pembayaran parsial & penuh pada `/purchasing/bills`, memverifikasi status faktur berubah (`Dibayar Sebagian` → `Lunas`), membatalkan pembayaran, dan memverifikasi panel **Jurnal Akuntansi** tampil seimbang di detail dokumen.
    * Login sebagai role operasional (mis. `INVENTORY_MGR`): memastikan panel **Jurnal Akuntansi** tidak tampil.
+
+---
+
+## 11. Addendum Finalisasi (Des 2026) — Ongkos Kirim, Faktur Ekspedisi, PPN Nota Debit & Pembatalan Faktur
+
+- **Migrasi & seed:** `20261226120000_sprint_3_accounting_freight_bills` (up/down/up bersih) menambah `purchasing.vendor_bills.bill_type` (`GOODS`/`FREIGHT`), `purchase_order_id` nullable khusus `FREIGHT`, dan `purchasing.vendor_bill_shipments` (klaim surat jalan unik aktif); seeder idempoten menambah COA `5400 Beban Ongkos Kirim & Selisih` + mapping global `FREIGHT_EXPENSE → 5400`.
+- **GOODS shipping split:** subtotal → Debit `2100`, PPN → Debit `1300`; ongkos kirim memakai sisa akrual `2110` (dikurangi klaim aktif) lebih dulu, selisih dibebankan/dikreditkan ke `5400`, tanpa sisa akrual → Debit `5400`. Faktur `GOODS` dengan ongkos kirim > 0 mengklaim surat jalan agar tidak ditagih ganda.
+- **FREIGHT bill:** multi-surat jalan eksternal yang belum diklaim; menolak armada `INTERNAL`, klaim ganda, dan lintas PT (`422`); PPN opsional; jurnal Debit `2110` sebesar total akrual, selisih `subtotal - akrual` ke `5400`, PPN ke `1300`, Kredit `2000` sebesar total; alokasi nilai tagih proporsional; biaya kirim ditautkan (`INCLUDED_IN_BILL`).
+- **Pembatalan faktur:** `POST /api/v1/purchasing/bills/:id/cancel` (alasan wajib, izin `purchasing:bill:create`) membalik jurnal `VENDOR_BILL_POST` bertanggal hari ini, merilis klaim surat jalan, melepas tautan biaya kirim, mengubah status `CANCELLED`, dan menulis audit; surat jalan dapat ditagihkan ulang.
+- **Auto DN & write-off:** `FinancialDebitNoteInput.TaxAmount` disimpan (`tax_amount`, `total_amount = subtotal + pajak`); jurnal nota debit Debit `2000` total, Kredit `2100` subtotal, Kredit `1300` PPN; `ApproveWriteOff` menghitung PPN proporsional hanya bila faktur pemasok ber-PPN, dibatasi sisa PPN dan nilai faktur tersisa (memperhitungkan DN non-`CANCELLED`).
+- **Delivery & lineage:** `GET /api/v1/delivery/shipments?unbilled_freight=true`, field `billing_status`/`billing_status_label`/`freight_bill_id`/`freight_bill_number`, badge + tautan faktur + `Armada Internal` + tombol **Buat Faktur Ekspedisi** (prefill `?create_freight_shipment_id=`), serta edge lineage `SHIPMENT → VENDOR_BILL` bertipe `BILLING`.
+- **Verifikasi:** integration test `TestGoodsVendorBillShippingUsesFreightAccrualAndClaims`, `TestFreightVendorBillMultiShipmentCancelAndRebill`, `TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote` PASS; live HTTP/Playwright `[UJI-ACC-FIX]` PASS; gate `go build`/`go vet`/`go test -count=1 ./internal/modules/...`/`npx tsc -b`/`npm run -s build`/rebuild Docker PASS; keempat view akuntansi seimbang.

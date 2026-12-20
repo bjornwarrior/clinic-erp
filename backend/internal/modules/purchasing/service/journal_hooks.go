@@ -140,18 +140,25 @@ func (s *Service) postGoodsReceiptJournal(ctx context.Context, tx repository.DBT
 	return nil
 }
 
-// postVendorBillJournal records VENDOR_BILL_POST at bill creation: GR/IR
-// clearing (goods + shipping) and VAT input are debited, AP vendor credited.
+// postVendorBillJournal records VENDOR_BILL_POST for a GOODS bill: GR/IR
+// clearing is debited for the goods subtotal, freight uses the 2110 accrual
+// first and books any difference to 5400, VAT input is debited, and AP vendor
+// is credited for the grand total.
 func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX, billID, number string,
-	companyID, outletID, vendorID int, billDate string, subtotal, shippingFee, tax, total decimal.Decimal, actorID string) error {
+	companyID, outletID, vendorID int, billDate string, subtotal, shippingFee, tax, total, freightAccrual decimal.Decimal, actorID string) error {
 	total = total.Round(4)
 	if !total.GreaterThan(decimal.Zero) {
 		return nil
 	}
-	base := subtotal.Add(shippingFee).Round(4)
+	subtotal = subtotal.Round(4)
+	shippingFee = shippingFee.Round(4)
+	freightAccrual = freightAccrual.Round(4)
+	if freightAccrual.LessThan(decimal.Zero) {
+		freightAccrual = decimal.Zero
+	}
 	tax = tax.Round(4)
-	lines := make([]accountingdomain.JournalLineInput, 0, 3)
-	if base.GreaterThan(decimal.Zero) {
+	lines := make([]accountingdomain.JournalLineInput, 0, 6)
+	if subtotal.GreaterThan(decimal.Zero) {
 		lines = append(lines, accountingdomain.JournalLineInput{
 			MappingKey: "GRIR_CLEARING",
 			Mapping: &accountingdomain.MappingFilter{
@@ -159,8 +166,124 @@ func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX,
 				MappingKey: "GRIR_CLEARING",
 			},
 			OutletID:    &outletID,
-			DebitAmount: base,
+			DebitAmount: subtotal,
 			VendorID:    &vendorID,
+		})
+	}
+	if shippingFee.GreaterThan(decimal.Zero) || freightAccrual.GreaterThan(decimal.Zero) {
+		if freightAccrual.GreaterThan(decimal.Zero) {
+			lines = append(lines, accountingdomain.JournalLineInput{
+				MappingKey: "FREIGHT_ACCRUAL",
+				Mapping: &accountingdomain.MappingFilter{
+					CompanyID:  companyID,
+					MappingKey: "FREIGHT_ACCRUAL",
+				},
+				OutletID:    &outletID,
+				DebitAmount: freightAccrual,
+				VendorID:    &vendorID,
+			})
+		}
+		diff := shippingFee.Sub(freightAccrual).Round(4)
+		if diff.GreaterThan(decimal.Zero) {
+			lines = append(lines, accountingdomain.JournalLineInput{
+				MappingKey: "FREIGHT_EXPENSE",
+				Mapping: &accountingdomain.MappingFilter{
+					CompanyID:  companyID,
+					MappingKey: "FREIGHT_EXPENSE",
+				},
+				OutletID:    &outletID,
+				DebitAmount: diff,
+				VendorID:    &vendorID,
+			})
+		} else if diff.LessThan(decimal.Zero) {
+			lines = append(lines, accountingdomain.JournalLineInput{
+				MappingKey: "FREIGHT_EXPENSE",
+				Mapping: &accountingdomain.MappingFilter{
+					CompanyID:  companyID,
+					MappingKey: "FREIGHT_EXPENSE",
+				},
+				OutletID:     &outletID,
+				CreditAmount: diff.Abs(),
+				VendorID:     &vendorID,
+			})
+		}
+	}
+	if tax.GreaterThan(decimal.Zero) {
+		lines = append(lines, accountingdomain.JournalLineInput{
+			MappingKey: "VAT_INPUT",
+			Mapping: &accountingdomain.MappingFilter{
+				CompanyID:  companyID,
+				MappingKey: "VAT_INPUT",
+			},
+			OutletID:    &outletID,
+			DebitAmount: tax,
+			VendorID:    &vendorID,
+		})
+	}
+	lines = append(lines, accountingdomain.JournalLineInput{
+		MappingKey: "AP_VENDOR",
+		Mapping: &accountingdomain.MappingFilter{
+			CompanyID:  companyID,
+			MappingKey: "AP_VENDOR",
+		},
+		OutletID:     &outletID,
+		CreditAmount: total,
+		VendorID:     &vendorID,
+	})
+	return s.postVendorBillEntry(ctx, tx, billID, number, companyID, billDate, actorID, lines, "Pencatatan faktur pemasok "+number)
+}
+
+// postFreightVendorBillJournal records VENDOR_BILL_POST for a standalone
+// FREIGHT bill: the accrued freight on 2110 is cleared, any variance between
+// the expedition invoice and the accrual goes to 5400, VAT input is debited and
+// AP vendor is credited for the total invoice amount.
+func (s *Service) postFreightVendorBillJournal(ctx context.Context, tx repository.DBTX, billID, number string,
+	companyID, outletID, vendorID int, billDate string, subtotal, tax, total, totalAccrued decimal.Decimal, actorID string) error {
+	total = total.Round(4)
+	if !total.GreaterThan(decimal.Zero) {
+		return nil
+	}
+	subtotal = subtotal.Round(4)
+	tax = tax.Round(4)
+	totalAccrued = totalAccrued.Round(4)
+	if totalAccrued.LessThan(decimal.Zero) {
+		totalAccrued = decimal.Zero
+	}
+	lines := make([]accountingdomain.JournalLineInput, 0, 4)
+	if totalAccrued.GreaterThan(decimal.Zero) {
+		lines = append(lines, accountingdomain.JournalLineInput{
+			MappingKey: "FREIGHT_ACCRUAL",
+			Mapping: &accountingdomain.MappingFilter{
+				CompanyID:  companyID,
+				MappingKey: "FREIGHT_ACCRUAL",
+			},
+			OutletID:    &outletID,
+			DebitAmount: totalAccrued,
+			VendorID:    &vendorID,
+		})
+	}
+	variance := subtotal.Sub(totalAccrued).Round(4)
+	if variance.GreaterThan(decimal.Zero) {
+		lines = append(lines, accountingdomain.JournalLineInput{
+			MappingKey: "FREIGHT_EXPENSE",
+			Mapping: &accountingdomain.MappingFilter{
+				CompanyID:  companyID,
+				MappingKey: "FREIGHT_EXPENSE",
+			},
+			OutletID:    &outletID,
+			DebitAmount: variance,
+			VendorID:    &vendorID,
+		})
+	} else if variance.LessThan(decimal.Zero) {
+		lines = append(lines, accountingdomain.JournalLineInput{
+			MappingKey: "FREIGHT_EXPENSE",
+			Mapping: &accountingdomain.MappingFilter{
+				CompanyID:  companyID,
+				MappingKey: "FREIGHT_EXPENSE",
+			},
+			OutletID:     &outletID,
+			CreditAmount: variance.Abs(),
+			VendorID:     &vendorID,
 		})
 	}
 	if tax.GreaterThan(decimal.Zero) {
@@ -185,6 +308,11 @@ func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX,
 		CreditAmount: total,
 		VendorID:     &vendorID,
 	})
+	return s.postVendorBillEntry(ctx, tx, billID, number, companyID, billDate, actorID, lines, "Pencatatan faktur ekspedisi "+number)
+}
+
+func (s *Service) postVendorBillEntry(ctx context.Context, tx repository.DBTX, billID, number string,
+	companyID int, billDate, actorID string, lines []accountingdomain.JournalLineInput, description string) error {
 	docType := "VENDOR_BILL"
 	_, err := accountingsvc.PostJournal(ctx, tx, accountingdomain.PostJournalInput{
 		CompanyID:            companyID,
@@ -198,7 +326,7 @@ func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX,
 		EventType:            "VENDOR_BILL_POST",
 		CurrencyCode:         "IDR",
 		ExchangeRate:         decimal.NewFromInt(1),
-		Description:          fmt.Sprintf("Pencatatan faktur pemasok %s", number),
+		Description:          description,
 		ActorUserID:          actorID,
 		Lines:                lines,
 	})

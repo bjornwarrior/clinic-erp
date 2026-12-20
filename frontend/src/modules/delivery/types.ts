@@ -145,6 +145,7 @@ export interface FreightCostRow {
   exchange_rate: DecimalValue
   payment_bearer: string
   payment_status: string
+  vendor_bill_id: string | null
   notes: string | null
   created_at: string
 }
@@ -226,6 +227,10 @@ export interface ShipmentRow {
   updated_at: string
   total_shipping_cost: DecimalValue
   item_count: number
+  billing_status?: string
+  billing_status_label?: string
+  freight_bill_id?: string | null
+  freight_bill_number?: string | null
   items?: ShipmentItemRow[]
   freight_costs?: FreightCostRow[]
   cost_allocations?: CostAllocationRow[]
@@ -256,6 +261,7 @@ export interface ShipmentFilter {
   shipment_scope?: string
   courier_id?: number | ''
   status?: string
+  unbilled_freight?: boolean
   date_from?: string
   date_to?: string
   page?: number
