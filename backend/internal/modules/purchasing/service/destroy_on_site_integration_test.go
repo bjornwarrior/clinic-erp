@@ -116,7 +116,7 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 		t.Fatalf("siapkan jenis limbah: %v", err)
 	}
 
-	var wofID string
+	var wofID, billID string
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
 		var debitIDs []string
@@ -129,7 +129,11 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 			}
 			debitRows.Close()
 		}
-		deleteJournalsForSourceIDs(t, pool, append(debitIDs, receiptID, poID)...)
+		deleteJournalsForSourceIDs(t, pool, append([]string{billID}, append(debitIDs, receiptID, poID)...)...)
+		if billID != "" {
+			_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, billID)
+			_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.vendor_bills WHERE id = $1::uuid`, billID)
+		}
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.debit_note_items
 			WHERE debit_note_id IN (SELECT id FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid)`, receiptID)
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, receiptID)
@@ -166,6 +170,21 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	wasteSvc := wasteservice.New(wasterepository.New(pool), adapter)
 	purchasingSvc := New(purchasingrepository.New(pool), wasteSvc)
 	adapter.svc = purchasingSvc
+
+	// A full vendor bill must be posted before QC-rejected goods can be
+	// credited back to GR/IR clearing (2100).
+	billID, err = purchasingSvc.CreateVendorBill(ctx, purchasingdomain.VendorBillInput{
+		VendorInvoiceNumber: "INV-E2E-DESTROY-" + stamp,
+		PurchaseOrderID:     poID,
+		BillDate:            time.Now().Format("2006-01-02"),
+		DueDate:             time.Now().AddDate(0, 0, 14).Format("2006-01-02"),
+		SubtotalAmount:      decimal.NewFromInt(500000),
+		TaxAmount:           decimal.Zero,
+		ShippingFeeAmount:   decimal.Zero,
+	}, userID)
+	if err != nil {
+		t.Fatalf("catat faktur penuh untuk pemusnahan: %v", err)
+	}
 
 	baseInput := purchasingdomain.DestroyOnSiteInput{
 		SettlementScheme: "FINANCIAL_CREDIT",
@@ -269,7 +288,7 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 		Scan(&dnEvent, &dnDebitAcc, &dnCreditAcc, &dnDebit, &dnCredit); err != nil {
 		t.Fatalf("baca jurnal nota debit finansial: %v", err)
 	}
-	if dnEvent != "DEBIT_NOTE_ISSUE" || dnDebitAcc != "2100" || dnCreditAcc != "1102" || dnDebit != dnCredit || dnDebit == "0.0000" {
+	if dnEvent != "DEBIT_NOTE_ISSUE" || dnDebitAcc != "2000" || dnCreditAcc != "2100" || dnDebit != dnCredit || dnDebit != "150000.0000" {
 		t.Fatalf("jurnal nota debit finansial salah: %s %s/%s %s/%s", dnEvent, dnDebitAcc, dnDebit, dnCreditAcc, dnCredit)
 	}
 	var logCount int

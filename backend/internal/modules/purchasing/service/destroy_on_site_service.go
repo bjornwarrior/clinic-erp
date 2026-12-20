@@ -244,11 +244,15 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		&receipt.DestinationOutletID, strPtr(notes), nil, newValues); err != nil {
 		return result, err
 	}
-	itemAmounts := make(map[string]decimal.Decimal)
+	journalLines := make([]debitNoteJournalLine, 0, len(items))
 	for _, item := range items {
 		amount := round4(item.QuantityReturned.Mul(item.UnitPrice))
 		if amount.GreaterThan(decimal.Zero) {
-			itemAmounts[item.ItemType] = itemAmounts[item.ItemType].Add(amount)
+			journalLines = append(journalLines, debitNoteJournalLine{
+				ItemType: item.ItemType,
+				Amount:   amount,
+				Rejected: true,
+			})
 		}
 	}
 	if err := s.postDebitNoteJournal(ctx, tx, debitNoteJournalData{
@@ -258,7 +262,8 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		OutletID:         receipt.DestinationOutletID,
 		VendorID:         receipt.VendorID,
 		VendorBillID:     billID,
-		ItemAmounts:      itemAmounts,
+		GoodsReceiptID:   &receipt.ID,
+		Lines:            journalLines,
 		FallbackSubtotal: subtotal,
 		TransactionDate:  todayDate(),
 	}, actorID); err != nil {

@@ -320,16 +320,20 @@ func (s *Service) IssueDebitNote(ctx context.Context, id, actorID string) error 
 	if err := s.repo.SetDebitNoteStatus(ctx, tx, note.ID, "DRAFT", "ISSUED_TO_VENDOR"); err != nil {
 		return err
 	}
-	itemAmounts := make(map[string]decimal.Decimal)
+	journalLines := make([]debitNoteJournalLine, 0, len(note.Items))
 	for _, item := range note.Items {
 		amount := item.SubtotalAmount
 		if !amount.GreaterThan(decimal.Zero) {
 			amount = round4(item.QuantityReturned.Mul(item.UnitPrice))
 		}
-		if amount.GreaterThan(decimal.Zero) {
-			key := strings.ToUpper(strings.TrimSpace(item.ItemType))
-			itemAmounts[key] = itemAmounts[key].Add(amount)
+		if !amount.GreaterThan(decimal.Zero) {
+			continue
 		}
+		journalLines = append(journalLines, debitNoteJournalLine{
+			ItemType: item.ItemType,
+			Amount:   round4(amount),
+			Rejected: item.BatchID == nil || strings.TrimSpace(*item.BatchID) == "",
+		})
 	}
 	transactionDate := todayDate()
 	if !note.CreatedAt.IsZero() {
@@ -342,8 +346,9 @@ func (s *Service) IssueDebitNote(ctx context.Context, id, actorID string) error 
 		OutletID:        note.OutletID,
 		VendorID:        note.VendorID,
 		VendorBillID:    note.VendorBillID,
+		GoodsReceiptID:  note.GoodsReceiptID,
 		TaxAmount:       note.TaxAmount,
-		ItemAmounts:     itemAmounts,
+		Lines:           journalLines,
 		TransactionDate: transactionDate,
 	}, actorID); err != nil {
 		return err

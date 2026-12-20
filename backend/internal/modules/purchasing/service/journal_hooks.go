@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -207,6 +208,12 @@ func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX,
 	return nil
 }
 
+type debitNoteJournalLine struct {
+	ItemType string
+	Amount   decimal.Decimal
+	Rejected bool
+}
+
 type debitNoteJournalData struct {
 	ID               string
 	Number           string
@@ -214,43 +221,153 @@ type debitNoteJournalData struct {
 	OutletID         int
 	VendorID         int
 	VendorBillID     *string
+	GoodsReceiptID   *string
 	TaxAmount        decimal.Decimal
-	ItemAmounts      map[string]decimal.Decimal
+	Lines            []debitNoteJournalLine
 	FallbackSubtotal decimal.Decimal
 	TransactionDate  string
 }
 
-// postDebitNoteJournal records DEBIT_NOTE_ISSUE: AP vendor (or GR/IR when no
-// bill is linked) is debited, while inventory/fixed asset and VAT input are
-// credited for the returned value.
+// grirNetDebit returns the outstanding debit balance of GR/IR clearing for a
+// company and outlet. A full vendor bill debits GR/IR before rejected QC goods
+// are credited back, so the clearing account must carry enough debit balance
+// before a QC-rejected debit note may credit it.
+func (s *Service) grirNetDebit(ctx context.Context, tx repository.DBTX, companyID, outletID int) (decimal.Decimal, error) {
+	accountID, err := accountingsvc.ResolveAccount(ctx, tx, accountingdomain.MappingFilter{
+		CompanyID:  companyID,
+		MappingKey: "GRIR_CLEARING",
+	})
+	if err != nil {
+		return decimal.Zero, err
+	}
+	var raw string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(l.debit_amount - l.credit_amount), 0)::text
+		FROM accounting.journal_entry_lines l
+		JOIN accounting.journal_entries je ON je.id = l.journal_entry_id
+		WHERE je.company_id = $1
+		  AND je.status = 'POSTED'
+		  AND l.account_id = $2
+		  AND l.outlet_id = $3`, companyID, accountID, outletID).Scan(&raw); err != nil {
+		return decimal.Zero, fmt.Errorf("cek saldo debit GR/IR: %w", err)
+	}
+	balance, err := decimal.NewFromString(strings.TrimSpace(raw))
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("parse saldo debit GR/IR: %w", err)
+	}
+	return balance, nil
+}
+
+// grirChainNetDebit returns the net GR/IR debit posted for one receipt/bill
+// chain (GRN accepted value credited, full vendor bill debited, prior debit
+// notes credited). It makes the full-bill check independent from unrelated
+// clearing balances of the same company/outlet.
+func (s *Service) grirChainNetDebit(ctx context.Context, tx repository.DBTX, companyID, outletID int,
+	billID, receiptID string) (decimal.Decimal, error) {
+	accountID, err := accountingsvc.ResolveAccount(ctx, tx, accountingdomain.MappingFilter{
+		CompanyID:  companyID,
+		MappingKey: "GRIR_CLEARING",
+	})
+	if err != nil {
+		return decimal.Zero, err
+	}
+	var raw string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(l.debit_amount - l.credit_amount), 0)::text
+		FROM accounting.journal_entry_lines l
+		JOIN accounting.journal_entries je ON je.id = l.journal_entry_id
+		WHERE je.company_id = $1
+		  AND je.status = 'POSTED'
+		  AND l.account_id = $2
+		  AND l.outlet_id = $3
+		  AND (
+		    (je.source_document_type = 'VENDOR_BILL' AND je.source_document_id = $4::uuid
+		      AND je.event_type = 'VENDOR_BILL_POST')
+		    OR (je.source_document_type = 'GOODS_RECEIPT' AND je.source_document_id = $5::uuid
+		      AND je.event_type = 'GRN_POST')
+		    OR (je.source_document_type = 'DEBIT_NOTE' AND je.event_type = 'DEBIT_NOTE_ISSUE'
+		      AND je.source_document_id IN (
+		        SELECT id FROM purchasing.debit_notes WHERE goods_receipt_id = $5::uuid))
+		  )`, companyID, accountID, outletID, billID, receiptID).Scan(&raw); err != nil {
+		return decimal.Zero, fmt.Errorf("cek rantai saldo debit GR/IR: %w", err)
+	}
+	balance, err := decimal.NewFromString(strings.TrimSpace(raw))
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("parse rantai saldo debit GR/IR: %w", err)
+	}
+	return balance, nil
+}
+
+// postDebitNoteJournal records DEBIT_NOTE_ISSUE per line type:
+//   - active stock returns debit AP vendor (or GR/IR when no bill is linked)
+//     and credit inventory/fixed asset per item type;
+//   - QC-rejected lines (never entered stock) debit AP vendor and credit
+//     GR/IR clearing instead of inventory;
+//   - VAT input is credited on the credit side for both line types.
 func (s *Service) postDebitNoteJournal(ctx context.Context, tx repository.DBTX, data debitNoteJournalData, actorID string) error {
-	amounts := make(map[string]decimal.Decimal, len(data.ItemAmounts))
-	subtotal := decimal.Zero
-	for key, value := range data.ItemAmounts {
-		rounded := value.Round(4)
-		if !rounded.GreaterThan(decimal.Zero) {
+	stockAmounts := make(map[string]decimal.Decimal, len(data.Lines))
+	stockSubtotal := decimal.Zero
+	rejectedSubtotal := decimal.Zero
+	for _, line := range data.Lines {
+		amount := line.Amount.Round(4)
+		if !amount.GreaterThan(decimal.Zero) {
 			continue
 		}
-		amounts[strings.ToUpper(strings.TrimSpace(key))] = rounded
-		subtotal = subtotal.Add(rounded)
+		if line.Rejected {
+			rejectedSubtotal = rejectedSubtotal.Add(amount)
+			continue
+		}
+		key := strings.ToUpper(strings.TrimSpace(line.ItemType))
+		stockAmounts[key] = stockAmounts[key].Add(amount)
+		stockSubtotal = stockSubtotal.Add(amount)
 	}
-	if !subtotal.GreaterThan(decimal.Zero) && data.FallbackSubtotal.GreaterThan(decimal.Zero) {
+	if !stockSubtotal.GreaterThan(decimal.Zero) && !rejectedSubtotal.GreaterThan(decimal.Zero) && data.FallbackSubtotal.GreaterThan(decimal.Zero) {
 		fallback := data.FallbackSubtotal.Round(4)
-		amounts[""] = fallback
-		subtotal = fallback
+		stockAmounts[""] = fallback
+		stockSubtotal = fallback
 	}
 	tax := data.TaxAmount.Round(4)
 	if tax.LessThan(decimal.Zero) {
 		tax = decimal.Zero
 	}
+	subtotal := stockSubtotal.Add(rejectedSubtotal)
 	total := subtotal.Add(tax).Round(4)
 	if !total.GreaterThan(decimal.Zero) {
 		return nil
 	}
 	outletID := data.OutletID
 	vendorID := data.VendorID
+	hasBill := data.VendorBillID != nil && strings.TrimSpace(*data.VendorBillID) != ""
+	hasReceipt := data.GoodsReceiptID != nil && strings.TrimSpace(*data.GoodsReceiptID) != ""
+	if rejectedSubtotal.GreaterThan(decimal.Zero) {
+		if !hasBill {
+			return fmt.Errorf("%w: nota debit barang ditolak QC wajib terhubung faktur pemasok penuh", ErrInvalidInput)
+		}
+		if !hasReceipt {
+			return fmt.Errorf("%w: nota debit barang ditolak QC wajib merujuk penerimaan barang", ErrInvalidInput)
+		}
+		available, err := s.grirNetDebit(ctx, tx, data.CompanyID, outletID)
+		if err != nil {
+			if errors.Is(err, accountingsvc.ErrMappingNotFound) {
+				return wrapAccountingError(err)
+			}
+			return err
+		}
+		if available.LessThan(rejectedSubtotal) {
+			return fmt.Errorf("%w: saldo debit GR/IR (2100) tidak cukup untuk mengkredit barang ditolak QC; faktur pemasok penuh belum dicatat", ErrInvalidInput)
+		}
+		chainAvailable, err := s.grirChainNetDebit(ctx, tx, data.CompanyID, outletID,
+			strings.TrimSpace(*data.VendorBillID), strings.TrimSpace(*data.GoodsReceiptID))
+		if err != nil {
+			if errors.Is(err, accountingsvc.ErrMappingNotFound) {
+				return wrapAccountingError(err)
+			}
+			return err
+		}
+		if chainAvailable.LessThan(rejectedSubtotal) {
+			return fmt.Errorf("%w: saldo debit GR/IR (2100) rantai penerimaan-faktur tidak cukup untuk mengkredit barang ditolak QC; faktur pemasok penuh belum dicatat", ErrInvalidInput)
+		}
+	}
 	debitKey := "GRIR_CLEARING"
-	if data.VendorBillID != nil && strings.TrimSpace(*data.VendorBillID) != "" {
+	if hasBill {
 		debitKey = "AP_VENDOR"
 	}
 	lines := []accountingdomain.JournalLineInput{
@@ -265,8 +382,8 @@ func (s *Service) postDebitNoteJournal(ctx context.Context, tx repository.DBTX, 
 			VendorID:    &vendorID,
 		},
 	}
-	for _, key := range sortedAmountKeys(amounts) {
-		amount := amounts[key].Round(4)
+	for _, key := range sortedAmountKeys(stockAmounts) {
+		amount := stockAmounts[key].Round(4)
 		if !amount.GreaterThan(decimal.Zero) {
 			continue
 		}
@@ -288,6 +405,18 @@ func (s *Service) postDebitNoteJournal(ctx context.Context, tx repository.DBTX, 
 			Mapping:      filter,
 			OutletID:     &outletID,
 			CreditAmount: amount,
+			VendorID:     &vendorID,
+		})
+	}
+	if rejectedSubtotal.GreaterThan(decimal.Zero) {
+		lines = append(lines, accountingdomain.JournalLineInput{
+			MappingKey: "GRIR_CLEARING",
+			Mapping: &accountingdomain.MappingFilter{
+				CompanyID:  data.CompanyID,
+				MappingKey: "GRIR_CLEARING",
+			},
+			OutletID:     &outletID,
+			CreditAmount: rejectedSubtotal,
 			VendorID:     &vendorID,
 		})
 	}
