@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,6 +49,55 @@ func (s *Service) remainingShipmentAccrual(ctx context.Context, tx repository.DB
 		remaining = decimal.Zero
 	}
 	return remaining, nil
+}
+
+// accrualByOutletForShipment distributes a shipment's remaining 2110 accrual
+// across the originating allocation outlets. The amounts are scaled to target
+// so partial claims preserve the exact total while keeping branch balances
+// clearable independently.
+func (s *Service) accrualByOutletForShipment(ctx context.Context, tx repository.DBTX, companyID int, shipmentID string,
+	fallbackOutletID int, target decimal.Decimal) (map[int]decimal.Decimal, error) {
+	out := map[int]decimal.Decimal{}
+	target = target.Round(4)
+	if !target.GreaterThan(decimal.Zero) {
+		return out, nil
+	}
+	accountID, err := s.resolveFreightAccount(ctx, tx, companyID, "FREIGHT_ACCRUAL")
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.repo.FreightAccrualCreditByOutlet(ctx, tx, companyID, shipmentID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	weights := make(map[int]decimal.Decimal)
+	totalWeight := decimal.Zero
+	for outletID, value := range raw {
+		if value.GreaterThan(decimal.Zero) {
+			weights[outletID] = value
+			totalWeight = totalWeight.Add(value)
+		}
+	}
+	if totalWeight.LessThanOrEqual(decimal.Zero) {
+		out[fallbackOutletID] = target
+		return out, nil
+	}
+	outlets := make([]int, 0, len(weights))
+	for outletID := range weights {
+		outlets = append(outlets, outletID)
+	}
+	sort.Ints(outlets)
+	running := decimal.Zero
+	for idx, outletID := range outlets {
+		if idx == len(outlets)-1 {
+			out[outletID] = target.Sub(running).Round(4)
+			break
+		}
+		share := target.Mul(weights[outletID]).Div(totalWeight).Round(4)
+		out[outletID] = share
+		running = running.Add(share)
+	}
+	return out, nil
 }
 
 func normalizeShipmentIDs(raw []string) ([]string, error) {
@@ -157,6 +207,7 @@ func (s *Service) createFreightVendorBill(ctx context.Context, input domain.Vend
 	buyerWeights := make([]decimal.Decimal, 0, len(shipmentIDs))
 	totalAccrued := decimal.Zero
 	totalBuyer := decimal.Zero
+	accrualByOutlet := map[int]decimal.Decimal{}
 	companyID := input.BuyerCompanyID
 	for _, shipmentID := range shipmentIDs {
 		if err := s.repo.LockShipmentFreightClaims(ctx, tx, shipmentID); err != nil {
@@ -192,6 +243,13 @@ func (s *Service) createFreightVendorBill(ctx context.Context, input domain.Vend
 		remaining, err := s.remainingShipmentAccrual(ctx, tx, shp.CompanyID, shipmentID)
 		if err != nil {
 			return "", err
+		}
+		shipmentAccrualByOutlet, err := s.accrualByOutletForShipment(ctx, tx, shp.CompanyID, shipmentID, shp.OutletID, remaining)
+		if err != nil {
+			return "", err
+		}
+		for outletKey, amount := range shipmentAccrualByOutlet {
+			accrualByOutlet[outletKey] = accrualByOutlet[outletKey].Add(amount)
 		}
 		totalAccrued = totalAccrued.Add(remaining)
 		totalBuyer = totalBuyer.Add(shp.BuyerFreight)
@@ -234,7 +292,7 @@ func (s *Service) createFreightVendorBill(ctx context.Context, input domain.Vend
 	}
 	outletID := lines[0].shipment.OutletID
 	if err := s.postFreightVendorBillJournal(ctx, tx, id, number, input.BuyerCompanyID, outletID, input.VendorID,
-		input.BillDate, input.SubtotalAmount, input.TaxAmount, input.TotalAmount, totalAccrued, actorID); err != nil {
+		input.BillDate, input.SubtotalAmount, input.TaxAmount, input.TotalAmount, accrualByOutlet, actorID); err != nil {
 		return "", err
 	}
 	vendorName, err := s.repo.VendorNameByID(ctx, tx, input.VendorID)

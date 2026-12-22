@@ -109,6 +109,7 @@ func (r *Repository) ListPurchaseRequests(ctx context.Context, f domain.Purchase
 			UNION
 			SELECT ir2.item_request_number FROM inventory.item_requests ir2 WHERE ir2.id = pr.item_request_id
 		),
+		EXISTS (SELECT 1 FROM purchasing.purchase_orders po WHERE po.purchase_request_id = pr.id AND po.status <> 'CANCELLED'),
 		pr.created_at, pr.updated_at
 		` + purchaseRequestBase + " " + where + " ORDER BY " +
 		sortedClause(f.SortBy, f.SortDir, purchaseRequestSortColumns, "pr.created_at DESC") +
@@ -132,7 +133,7 @@ func (r *Repository) ListPurchaseRequests(ctx context.Context, f domain.Purchase
 			&expected, &row.Notes, &row.Status,
 			&l1ID, &l1Name, &row.ApprovalLevel1At,
 			&l2ID, &l2Name, &row.ApprovalLevel2At,
-			&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.CreatedAt, &row.UpdatedAt); err != nil {
+			&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.HasActivePO, &row.CreatedAt, &row.UpdatedAt); err != nil {
 			return nil, 0, nil, err
 		}
 		if expected != "" {
@@ -171,6 +172,7 @@ func (r *Repository) GetPurchaseRequest(ctx context.Context, exec DBTX, id strin
 			UNION
 			SELECT ir2.item_request_number FROM inventory.item_requests ir2 WHERE ir2.id = pr.item_request_id
 		),
+		EXISTS (SELECT 1 FROM purchasing.purchase_orders po WHERE po.purchase_request_id = pr.id AND po.status <> 'CANCELLED'),
 		pr.created_at, pr.updated_at
 		`+purchaseRequestBase+` WHERE pr.id = $1`, id).Scan(
 		&row.ID, &row.PurchaseRequestNumber, &row.RequestedByUserID, &row.RequesterName,
@@ -178,7 +180,7 @@ func (r *Repository) GetPurchaseRequest(ctx context.Context, exec DBTX, id strin
 		&row.BuyerCompanyID, &row.CompanyName, &row.Purpose, &row.Urgency, &row.Priority,
 		&expected, &row.Notes, &row.Status,
 		&l1ID, &l1Name, &row.ApprovalLevel1At, &l2ID, &l2Name, &row.ApprovalLevel2At,
-		&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.CreatedAt, &row.UpdatedAt)
+		&row.RejectionReason, &row.ItemCount, &totalReq, &totalOrd, &row.SourceItemRequestNumbers, &row.HasActivePO, &row.CreatedAt, &row.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -289,6 +291,16 @@ func (r *Repository) insertPurchaseRequestItems(ctx context.Context, exec DBTX, 
 		}
 	}
 	return nil
+}
+
+// HasActivePurchaseOrder reports whether a non-cancelled PO references the PR.
+func (r *Repository) HasActivePurchaseOrder(ctx context.Context, exec DBTX, id string) (bool, error) {
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM purchasing.purchase_orders
+		WHERE purchase_request_id = $1::uuid AND status <> 'CANCELLED')`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("cek pesanan pembelian aktif: %w", err)
+	}
+	return exists, nil
 }
 
 // UpdatePurchaseRequestStatus applies a guarded state transition.

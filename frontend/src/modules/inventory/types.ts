@@ -1039,7 +1039,15 @@ export interface TriageLineRow {
   unit_code: string
   quantity_requested: number
   quantity_remaining: number
+  quantity_transferred?: number
   quantity_delivered: number
+  quantity_processed?: number
+  quantity_unprocessed?: number
+  belum_diproses?: number
+  quantity_good?: number
+  quantity_damaged?: number
+  quantity_remaining_real?: number
+  sisa_kebutuhan?: number
   real_atp: number
   source_outlet_id: number | null
   default_source_outlet_id: number | null

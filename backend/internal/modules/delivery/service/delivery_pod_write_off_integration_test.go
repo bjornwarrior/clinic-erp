@@ -319,6 +319,46 @@ func TestDeliveryPodDamageCreatesWriteOff(t *testing.T) {
 		t.Fatalf("persetujuan pemusnahan harus menambah timbulan limbah (sebelum %s, sesudah %s)", wasteWeightBefore, wasteWeightAfter)
 	}
 
+	// Approving a transit/POD damaged-stock write-off must post exactly one
+	// atomic WRITE_OFF_APPROVE journal: debit expense 5100, credit inventory
+	// 1102 for the actual landed cost of the 3 damaged ingredient units.
+	var wofJournalCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM accounting.journal_entries
+		WHERE source_document_type = 'STOCK_WRITE_OFF' AND source_document_id = $1::uuid
+		  AND event_type = 'WRITE_OFF_APPROVE'`, wof.ID).Scan(&wofJournalCount); err != nil {
+		t.Fatalf("hitung jurnal pemusnahan pengiriman: %v", err)
+	}
+	if wofJournalCount != 1 {
+		t.Fatalf("pemusnahan barang rusak transit wajib menjurnal tepat 1 WRITE_OFF_APPROVE, dapat %d", wofJournalCount)
+	}
+	rows, err := pool.Query(ctx, `SELECT coa.account_code,
+		COALESCE(SUM(l.debit_amount), 0)::text, COALESCE(SUM(l.credit_amount), 0)::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines l ON l.journal_entry_id = je.id
+		JOIN master.chart_of_accounts coa ON coa.id = l.account_id
+		WHERE je.source_document_type = 'STOCK_WRITE_OFF' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'WRITE_OFF_APPROVE'
+		GROUP BY coa.account_code`, wof.ID)
+	if err != nil {
+		t.Fatalf("baca jurnal pemusnahan pengiriman: %v", err)
+	}
+	journalAmounts := map[string][2]decimal.Decimal{}
+	for rows.Next() {
+		var code, debit, credit string
+		if err := rows.Scan(&code, &debit, &credit); err != nil {
+			t.Fatalf("scan jurnal pemusnahan: %v", err)
+		}
+		journalAmounts[code] = [2]decimal.Decimal{decimal.RequireFromString(debit), decimal.RequireFromString(credit)}
+	}
+	rows.Close()
+	expectedLoss := decimal.NewFromInt(15000)
+	if got := journalAmounts["5100"]; !got[0].Equal(expectedLoss) || !got[1].IsZero() {
+		t.Fatalf("debit beban pemusnahan 5100 harus %s, dapat %+v", expectedLoss, got)
+	}
+	if got := journalAmounts["1102"]; !got[0].IsZero() || !got[1].Equal(expectedLoss) {
+		t.Fatalf("kredit persediaan bahan baku 1102 harus %s, dapat %+v", expectedLoss, got)
+	}
+
 	lineageSvc := lineageservice.New(lineagerepository.New(pool))
 	graph, err := lineageSvc.Lineage(ctx, lineagedomain.LineageFilter{DocumentType: "SHIPMENT", DocumentID: shipmentID})
 	if err != nil {

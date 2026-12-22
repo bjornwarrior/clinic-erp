@@ -500,7 +500,9 @@ function VendorBillsContent() {
                         <Button variant="secondary" onClick={() => setDetail(row)}>
                           Detail
                         </Button>
-                        {row.match_status === 'DISCREPANCY' && (
+                        {row.match_status === 'DISCREPANCY' &&
+                          row.payment_status !== 'CANCELLED' &&
+                          row.payment_status !== 'PAID' && (
                           <PermissionGuard permission="purchasing:bill:create">
                             <Button variant="primary" disabled={rematchMutation.isPending} onClick={() => setRematchTarget(row)}>
                               <RotateCcw className="h-3.5 w-3.5" />
@@ -653,7 +655,6 @@ function BillDetailModal({
 
   const totalPO = items.reduce((sum, item) => sum + toNumber(item.purchase_order_value), 0)
   const totalGRN = items.reduce((sum, item) => sum + toNumber(item.received_value), 0)
-  const totalBill = items.reduce((sum, item) => sum + toNumber(item.billed_value), 0)
   const totalVariance = items.reduce((sum, item) => sum + toNumber(item.value_variance), 0)
   const canRecordPayment = remainingAmount > 0 && data.payment_status !== 'CANCELLED'
   const canCancelBill =
@@ -690,7 +691,10 @@ function BillDetailModal({
               Catat Pembayaran
             </Button>
           </PermissionGuard>
-          {!isFreight && data.match_status === 'DISCREPANCY' && (
+          {!isFreight &&
+            data.match_status === 'DISCREPANCY' &&
+            data.payment_status !== 'CANCELLED' &&
+            data.payment_status !== 'PAID' && (
             <PermissionGuard permission="purchasing:bill:create">
               <Button variant="secondary" disabled={rematchMutation.isPending} onClick={() => setConfirmAction('rematch')}>
                 <RotateCcw className="h-4 w-4" />
@@ -698,7 +702,10 @@ function BillDetailModal({
               </Button>
             </PermissionGuard>
           )}
-          {!isFreight && data.match_status === 'DISCREPANCY' && (
+          {!isFreight &&
+            data.match_status === 'DISCREPANCY' &&
+            data.payment_status !== 'CANCELLED' &&
+            data.payment_status !== 'PAID' && (
             <PermissionGuard permission="purchasing:bill:force_approve">
               <Button variant="primary" onClick={() => setConfirmAction('force')}>
                 <ShieldCheck className="h-4 w-4" />
@@ -767,9 +774,14 @@ function BillDetailModal({
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <th className="px-3 py-2.5">Item</th>
-                  <th className="px-3 py-2.5 text-right">Pesanan PO</th>
-                  <th className="px-3 py-2.5 text-right">Penerimaan GRN</th>
-                  <th className="px-3 py-2.5 text-right">Faktur Vendor</th>
+                  <th className="px-3 py-2.5 text-right">Qty</th>
+                  <th className="px-3 py-2.5 text-right">Harga Satuan (Bruto)</th>
+                  <th className="px-3 py-2.5 text-right">Diskon</th>
+                  <th className="px-3 py-2.5 text-right">Subtotal (DPP)</th>
+                  <th className="px-3 py-2.5 text-right">Pajak</th>
+                  <th className="px-3 py-2.5 text-right">Total Baris</th>
+                  <th className="px-3 py-2.5 text-right">Nilai PO (Neto)</th>
+                  <th className="px-3 py-2.5 text-right">Nilai GRN</th>
                   <th className="px-3 py-2.5 text-right">Selisih</th>
                 </tr>
               </thead>
@@ -783,17 +795,38 @@ function BillDetailModal({
                       </p>
                     </td>
                     <td className="px-3 py-2.5 text-right text-xs">
-                      <p>{formatQty(item.quantity_ordered)} × {formatRupiah(toNumber(item.unit_price))}</p>
-                      <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.purchase_order_value))}</p>
+                      {formatQty(item.quantity_billed)} {item.unit_name}
+                      <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                        PO {formatQty(item.quantity_ordered)} · GRN {formatQty(item.quantity_accepted)}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.gross_unit_price ?? item.unit_price))}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      {toNumber(item.discount_amount) > 0 ? (
+                        <>
+                          <span>{formatRupiah(toNumber(item.discount_amount))}</span>
+                          {toNumber(item.discount_percent) > 0 && (
+                            <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">({toNumber(item.discount_percent)}%)</span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[var(--text-secondary)]">-</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs font-semibold">
+                      {formatRupiah(toNumber(item.line_subtotal ?? item.billed_value))}
                     </td>
                     <td className="px-3 py-2.5 text-right text-xs">
-                      <p>{formatQty(item.quantity_accepted)} {item.unit_name}</p>
-                      <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.received_value))}</p>
+                      {formatRupiah(toNumber(item.tax_amount))}
+                      {toNumber(item.tax_rate) > 0 && (
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">({toNumber(item.tax_rate)}%)</span>
+                      )}
                     </td>
-                    <td className="px-3 py-2.5 text-right text-xs">
-                      <p>{formatQty(item.quantity_billed)} {item.unit_name}</p>
-                      <p className="text-[10px] text-[var(--text-secondary)]">{formatRupiah(toNumber(item.billed_value))}</p>
+                    <td className="px-3 py-2.5 text-right text-xs font-semibold">
+                      {formatRupiah(toNumber(item.line_total ?? toNumber(item.line_subtotal ?? item.billed_value) + toNumber(item.tax_amount)))}
                     </td>
+                    <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.purchase_order_value))}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.received_value))}</td>
                     <td
                       className={`px-3 py-2.5 text-right text-xs font-semibold ${
                         toNumber(item.value_variance) === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
@@ -806,7 +839,7 @@ function BillDetailModal({
                 ))}
                 {items.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                    <td colSpan={10} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
                       Belum ada item yang dapat dibandingkan.
                     </td>
                   </tr>
@@ -815,37 +848,54 @@ function BillDetailModal({
               {items.length > 0 && (
                 <tfoot className="text-xs">
                   <tr className="border-t border-[var(--border-card)]">
-                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-secondary)]">Total Nilai Item</td>
-                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(totalPO)}</td>
-                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(totalGRN)}</td>
-                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">{formatRupiah(totalBill)}</td>
-                    <td
-                      className={`px-3 py-1.5 text-right font-semibold ${
-                        totalVariance === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {totalVariance > 0 ? '+' : ''}
-                      {formatRupiah(totalVariance)}
+                    <td colSpan={9} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Nilai PO (Neto) / Nilai GRN / Selisih
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(totalPO)} / {formatRupiah(totalGRN)} /{' '}
+                      <span className={totalVariance === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                        {totalVariance > 0 ? '+' : ''}
+                        {formatRupiah(totalVariance)}
+                      </span>
                     </td>
                   </tr>
                   <tr>
-                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                      Subtotal Faktur
+                    <td colSpan={9} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Bruto
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(
+                        toNumber(data.gross_amount) ||
+                          items.reduce((sum, item) => sum + toNumber(item.gross_unit_price) * toNumber(item.quantity_billed), 0),
+                      )}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={9} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Diskon
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(data.discount_amount))}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={9} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal / DPP
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(data.subtotal_amount))}
                     </td>
                   </tr>
                   <tr>
-                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                      Pajak
+                    <td colSpan={9} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total PPN
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(data.tax_amount))}
                     </td>
                   </tr>
                   <tr>
-                    <td colSpan={4} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                    <td colSpan={9} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
                       Ongkos Kirim
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
@@ -853,8 +903,8 @@ function BillDetailModal({
                     </td>
                   </tr>
                   <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
-                    <td colSpan={4} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
-                      Total Faktur
+                    <td colSpan={9} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Total Tagihan
                     </td>
                     <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(data.total_amount))}
@@ -1806,8 +1856,11 @@ function BillFormModal({
                           <th className="px-3 py-2">Item</th>
                           <th className="px-3 py-2 text-right">Dipesan</th>
                           <th className="px-3 py-2 text-right">Diterima</th>
-                          <th className="px-3 py-2 text-right">Harga Satuan</th>
-                          <th className="px-3 py-2 text-right">Subtotal</th>
+                          <th className="px-3 py-2 text-right">Harga Satuan (Bruto)</th>
+                          <th className="px-3 py-2 text-right">Diskon</th>
+                          <th className="px-3 py-2 text-right">Subtotal (DPP)</th>
+                          <th className="px-3 py-2 text-right">Pajak</th>
+                          <th className="px-3 py-2 text-right">Total Baris</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1818,12 +1871,48 @@ function BillFormModal({
                               <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
                             </td>
                             <td className="px-3 py-2 text-right">{formatQty(item.quantity_ordered)} {item.unit_code}</td>
-                            <td className="px-3 py-2 text-right">{formatQty(item.quantity_received)}</td>
+                            <td className="px-3 py-2 text-right">{formatQty(item.quantity_accepted ?? item.quantity_received)}</td>
                             <td className="px-3 py-2 text-right">{formatRupiah(toNumber(item.unit_price))}</td>
+                            <td className="px-3 py-2 text-right">
+                              {toNumber(item.discount_amount) > 0 ? (
+                                <>
+                                  {formatRupiah(toNumber(item.discount_amount))}
+                                  {toNumber(item.discount_percent) > 0 && (
+                                    <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">({toNumber(item.discount_percent)}%)</span>
+                                  )}
+                                </>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
                             <td className="px-3 py-2 text-right font-semibold">{formatRupiah(toNumber(item.subtotal_amount))}</td>
+                            <td className="px-3 py-2 text-right">
+                              {formatRupiah(toNumber(item.tax_amount))}
+                              {toNumber(item.tax_rate) > 0 && (
+                                <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">({toNumber(item.tax_rate)}%)</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right font-semibold">
+                              {formatRupiah(toNumber(item.line_total ?? toNumber(item.subtotal_amount) + toNumber(item.tax_amount)))}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
+                      <tfoot>
+                        <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40 text-xs font-semibold">
+                          <td className="px-3 py-2 text-right text-[var(--text-secondary)]">Total PO</td>
+                          <td className="px-3 py-2 text-right">
+                            {formatRupiah(orderItems.reduce((sum, item) => sum + toNumber(item.gross_amount ?? toNumber(item.quantity_ordered) * toNumber(item.unit_price)), 0))}
+                          </td>
+                          <td className="px-3 py-2 text-right text-[var(--text-secondary)]">Diskon</td>
+                          <td className="px-3 py-2 text-right">{formatRupiah(orderItems.reduce((sum, item) => sum + toNumber(item.discount_amount), 0))}</td>
+                          <td className="px-3 py-2 text-right">{formatRupiah(orderItems.reduce((sum, item) => sum + toNumber(item.subtotal_amount), 0))}</td>
+                          <td className="px-3 py-2 text-right">{formatRupiah(orderItems.reduce((sum, item) => sum + toNumber(item.tax_amount), 0))}</td>
+                          <td className="px-3 py-2 text-right" colSpan={2}>
+                            {formatRupiah(orderItems.reduce((sum, item) => sum + toNumber(item.line_total ?? toNumber(item.subtotal_amount) + toNumber(item.tax_amount)), 0))}
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 )}

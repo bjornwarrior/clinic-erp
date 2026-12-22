@@ -16,9 +16,11 @@ func (h *purchasingHarness) cleanupDebitNote(t *testing.T, noteID string) {
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movement_details
 		WHERE stock_movement_id IN (
 			SELECT id FROM inventory.stock_movements
-			WHERE movement_type = 'PURCHASE_RETURN' AND source_document_id = $1::uuid)`, noteID)
+			WHERE movement_type IN ('PURCHASE_RETURN', 'PURCHASE_RETURN_REVERSAL')
+			  AND source_document_id = $1::uuid)`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movements
-		WHERE movement_type = 'PURCHASE_RETURN' AND source_document_id = $1::uuid`, noteID)
+		WHERE movement_type IN ('PURCHASE_RETURN', 'PURCHASE_RETURN_REVERSAL')
+		  AND source_document_id = $1::uuid`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.debit_note_items WHERE debit_note_id = $1::uuid`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.debit_notes WHERE id = $1::uuid`, noteID)

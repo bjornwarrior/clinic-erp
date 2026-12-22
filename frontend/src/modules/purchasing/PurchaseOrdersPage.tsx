@@ -13,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -202,6 +202,8 @@ function PurchaseOrdersContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams] = useSearchParams()
+  const searchParam = searchParams.get('search') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>('')
@@ -209,7 +211,10 @@ function PurchaseOrdersContent() {
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(searchParam)
+  useEffect(() => {
+    if (searchParam) setSearch(searchParam)
+  }, [searchParam])
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -485,7 +490,7 @@ function PurchaseOrdersContent() {
                 {rows.map((row) => {
                   const prNumbers = row.purchase_request_numbers ?? []
                   const irNumbers = row.item_request_numbers ?? []
-                  const totalDiscount = toNumber(row.order_discount_amount) + toNumber(row.discount_amount)
+                  const totalDiscount = toNumber(row.discount_amount)
                   const sourceLabel =
                     prNumbers.length === 0
                       ? 'PO Langsung'
@@ -654,6 +659,31 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
   const order = detailQuery.data ?? row
   const items = order.items ?? []
   const currency = order.currency_code
+  const totalOrdered = toNumber(order.total_ordered_qty ?? order.total_quantity_ordered)
+  const totalReceived = toNumber(order.total_received_qty ?? order.total_quantity_received)
+  const totalRemaining = toNumber(
+    order.total_remaining_qty ?? Math.max(totalOrdered - totalReceived, 0),
+  )
+  const allReceived =
+    items.length > 0
+      ? totalRemaining <= 0
+      : totalOrdered > 0 && totalRemaining <= 0
+  const canCreateGRN =
+    order.status !== 'CLOSED' &&
+    order.status !== 'CANCELLED' &&
+    !order.has_active_grn &&
+    !allReceived &&
+    totalRemaining > 0
+  const itemDiscountTotal =
+    order.item_discount_amount !== undefined
+      ? toNumber(order.item_discount_amount)
+      : Math.max(toNumber(order.discount_amount) - toNumber(order.order_discount_amount), 0)
+  const orderDiscountTotal = toNumber(order.order_discount_amount)
+  const grossTotal =
+    order.gross_amount !== undefined
+      ? toNumber(order.gross_amount)
+      : toNumber(order.subtotal_amount) + toNumber(order.discount_amount)
+  const footerColSpan = 8
 
   return (
     <Modal
@@ -708,7 +738,7 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                       {shipment.received_by_name ? ` · Diterima ${shipment.received_by_name}` : ''}
                     </span>
                   </div>
-                  {shipment.status === 'DELIVERED' && (
+                  {shipment.status === 'DELIVERED' && canCreateGRN && (
                     <Link
                       to={`/purchasing/receipts?purchase_order_id=${order.id}&shipment_id=${shipment.id}`}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--primary)]/30 bg-[var(--primary-soft-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:border-[var(--primary)]"
@@ -716,6 +746,18 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                       <PackageCheck className="h-3.5 w-3.5" />
                       Lanjut Buat Penerimaan Barang (GRN)
                     </Link>
+                  )}
+                  {shipment.status === 'DELIVERED' && order.has_active_grn && order.grn_number && (
+                    <Link
+                      to={`/purchasing/receipts?search=${encodeURIComponent(order.grn_number)}`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                    >
+                      <Badge tone="success">GRN Tercatat</Badge>
+                      <span className="font-mono">{order.grn_number}</span>
+                    </Link>
+                  )}
+                  {shipment.status === 'DELIVERED' && allReceived && !order.has_active_grn && (
+                    <Badge tone="success">Semua Barang Diterima</Badge>
                   )}
                 </div>
               ))}
@@ -734,8 +776,11 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                   <th className="px-3 py-2.5">Satuan</th>
                   <th className="px-3 py-2.5 text-right">Dipesan</th>
                   <th className="px-3 py-2.5 text-right">Diterima</th>
-                  <th className="px-3 py-2.5 text-right">Harga Satuan</th>
-                  <th className="px-3 py-2.5 text-right">Subtotal</th>
+                  <th className="px-3 py-2.5 text-right">Harga Satuan (Bruto)</th>
+                  <th className="px-3 py-2.5 text-right">Diskon</th>
+                  <th className="px-3 py-2.5 text-right">Subtotal (DPP)</th>
+                  <th className="px-3 py-2.5 text-right">Pajak</th>
+                  <th className="px-3 py-2.5 text-right">Total Baris</th>
                 </tr>
               </thead>
               <tbody>
@@ -754,12 +799,35 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_ordered)}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_received)}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.unit_price), currency)}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      {toNumber(item.discount_amount) > 0 ? (
+                        <>
+                          <span>{formatRupiah(toNumber(item.discount_amount), currency)}</span>
+                          {toNumber(item.discount_percent) > 0 && (
+                            <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                              ({toNumber(item.discount_percent)}%)
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[var(--text-secondary)]">-</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatRupiah(toNumber(item.subtotal_amount), currency)}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      {formatRupiah(toNumber(item.tax_amount), currency)}
+                      {toNumber(item.tax_rate) > 0 && (
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">({toNumber(item.tax_rate)}%)</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs font-semibold">
+                      {formatRupiah(toNumber(item.line_total ?? toNumber(item.subtotal_amount) + toNumber(item.tax_amount)), currency)}
+                    </td>
                   </tr>
                 ))}
                 {items.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                    <td colSpan={9} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
                       Belum ada item pada pesanan ini.
                     </td>
                   </tr>
@@ -768,34 +836,56 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
               {items.length > 0 && (
                 <tfoot className="text-xs">
                   <tr className="border-t border-[var(--border-card)]">
-                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                      Subtotal
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Bruto
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(grossTotal, currency)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Diskon
+                      {itemDiscountTotal > 0 && orderDiscountTotal > 0 && (
+                        <span className="ml-1 text-[10px]">
+                          (Item {formatRupiah(itemDiscountTotal, currency)}
+                          {orderDiscountTotal > 0 ? ` · PO ${formatRupiah(orderDiscountTotal, currency)}` : ''})
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(order.discount_amount), currency)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal / DPP
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(order.subtotal_amount), currency)}
                     </td>
                   </tr>
-                  {toNumber(order.discount_amount) > 0 && (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                        Diskon
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
-                        {formatRupiah(toNumber(order.discount_amount), currency)}
-                      </td>
-                    </tr>
-                  )}
                   <tr>
-                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                      Pajak
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total PPN
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(order.tax_amount), currency)}
                     </td>
                   </tr>
+                  {toNumber(order.delivery_freight_total) > 0 && (
+                    <tr>
+                      <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                        Ongkos Kirim
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                        {formatRupiah(toNumber(order.delivery_freight_total), currency)}
+                      </td>
+                    </tr>
+                  )}
                   <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
-                    <td colSpan={5} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
-                      Total Pesanan
+                    <td colSpan={footerColSpan} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Grand Total
                     </td>
                     <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(order.total_amount), currency)}
@@ -809,11 +899,19 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
 
         {(order.receipts ?? []).length > 0 && (
           <div>
-            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Penerimaan Terkait</h3>
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Penerimaan Terkait
+              {allReceived && <span className="ml-2"><Badge tone="success">Semua Barang Diterima</Badge></span>}
+            </h3>
             <div className="divide-y divide-[var(--border-card)] rounded-xl border border-[var(--border-card)]">
               {(order.receipts ?? []).map((receipt) => (
-                <div key={receipt.id} className="flex items-center justify-between px-3 py-2 text-xs">
-                  <span className="font-mono font-semibold text-[var(--text-primary)]">{receipt.goods_receipt_number}</span>
+                <div key={receipt.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <Link
+                    to={`/purchasing/receipts?search=${encodeURIComponent(receipt.goods_receipt_number)}`}
+                    className="font-mono font-semibold text-[var(--primary)] hover:underline"
+                  >
+                    {receipt.goods_receipt_number}
+                  </Link>
                   <span className="text-[var(--text-secondary)]">{formatDateTime(receipt.received_at)}</span>
                   <Badge tone={receipt.status === 'RECEIVED' ? 'success' : 'neutral'}>{receipt.status === 'RECEIVED' ? 'Diterima' : 'Draf'}</Badge>
                 </div>

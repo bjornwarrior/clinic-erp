@@ -28,7 +28,11 @@ type DebitNoteRow struct {
 	TaxAmount      decimal.Decimal `json:"tax_amount"`
 	TotalAmount    decimal.Decimal `json:"total_amount"`
 
-	Notes           *string            `json:"notes"`
+	Notes           *string    `json:"notes"`
+	DisputeReason   *string    `json:"dispute_reason"`
+	DisputeAt       *time.Time `json:"dispute_at"`
+	RejectionReason *string    `json:"rejection_reason"`
+	RejectedAt      *time.Time `json:"rejected_at"`
 	CreatedByUserID string             `json:"created_by_user_id"`
 	CreatedByName   *string            `json:"created_by_name"`
 	ItemCount       int                `json:"item_count"`
@@ -110,4 +114,10 @@ type DebitNoteSummary struct {
 	AwaitingConfirmation int64           `json:"awaiting_vendor_confirmation"`
 	TotalReturnValue     decimal.Decimal `json:"total_return_value"`
 	BillCreditedCount    int64           `json:"bill_credited_count"`
+}
+
+// DebitNoteReasonInput is the mandatory reason payload for dispute/rejection
+// responses from the vendor.
+type DebitNoteReasonInput struct {
+	Reason string `json:"reason"`
 }

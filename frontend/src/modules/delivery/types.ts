@@ -231,6 +231,12 @@ export interface ShipmentRow {
   billing_status_label?: string
   freight_bill_id?: string | null
   freight_bill_number?: string | null
+  has_active_grn?: boolean
+  grn_id?: string | null
+  grn_number?: string | null
+  total_ordered_qty?: DecimalValue
+  total_received_qty?: DecimalValue
+  total_remaining_qty?: DecimalValue
   items?: ShipmentItemRow[]
   freight_costs?: FreightCostRow[]
   cost_allocations?: CostAllocationRow[]

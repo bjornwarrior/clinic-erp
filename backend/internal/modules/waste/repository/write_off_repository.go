@@ -580,15 +580,21 @@ func (r *Repository) DecreasePhysicalStock(ctx context.Context, exec DBTX, it do
 	return nil
 }
 
-// ConsumeWriteOffValuation consumes FIFO valuation layers for the batch and
-// returns the weighted unit cost and total loss.
-func (r *Repository) ConsumeWriteOffValuation(ctx context.Context, exec DBTX, it domain.StockWriteOffItem, outletID int) (decimal.Decimal, decimal.Decimal, error) {
+// ConsumeWriteOffValuation consumes valuation layers for the batch and returns
+// the weighted unit cost and total loss. Delivered-in-transit damage consumes
+// the newest layer first so capitalized freight on the latest transfer is used
+// before older stock layers; other write-offs continue FIFO.
+func (r *Repository) ConsumeWriteOffValuation(ctx context.Context, exec DBTX, it domain.StockWriteOffItem, outletID int, newestFirst bool) (decimal.Decimal, decimal.Decimal, error) {
+	orderBy := "received_at ASC NULLS LAST, created_at ASC"
+	if newestFirst {
+		orderBy = "received_at DESC NULLS LAST, created_at DESC"
+	}
 	rows, err := exec.Query(ctx, `SELECT id::text, quantity_remaining::text, unit_cost::text
 		FROM inventory.valuation_layers
 		WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
 		  AND ((item_type = 'PRODUCT' AND product_id = $3)
 		    OR (item_type = 'INGREDIENT' AND ingredient_id = $4))
-		ORDER BY received_at ASC NULLS LAST, created_at ASC
+		ORDER BY `+orderBy+`
 		FOR UPDATE`, outletID, it.BatchID, it.ProductID, it.IngredientID)
 	if err != nil {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("ambil lapisan valuasi pemusnahan: %w", err)
@@ -661,14 +667,25 @@ func (r *Repository) ConsumeWriteOffValuation(ctx context.Context, exec DBTX, it
 	return unitCost, roundValue(consumedValue, 4), nil
 }
 
-func (r *Repository) PreviewBatchUnitCost(ctx context.Context, exec DBTX, it domain.StockWriteOffItemInput, outletID int) (decimal.Decimal, error) {
+func (r *Repository) PreviewBatchUnitCost(ctx context.Context, exec DBTX, it domain.StockWriteOffItemInput, outletID int, newestFirst bool) (decimal.Decimal, error) {
 	var raw string
-	err := exec.QueryRow(ctx, `SELECT CASE WHEN SUM(quantity_remaining) > 0
-		THEN ROUND(SUM(quantity_remaining * unit_cost) / SUM(quantity_remaining), 4) ELSE 0 END::text
-		FROM inventory.valuation_layers
-		WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
-		  AND ((item_type = 'PRODUCT' AND product_id = $3) OR (item_type = 'INGREDIENT' AND ingredient_id = $4))`,
-		outletID, it.BatchID, it.ProductID, it.IngredientID).Scan(&raw)
+	var err error
+	if newestFirst {
+		err = exec.QueryRow(ctx, `SELECT COALESCE(unit_cost, 0)::text
+			FROM inventory.valuation_layers
+			WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
+			  AND ((item_type = 'PRODUCT' AND product_id = $3) OR (item_type = 'INGREDIENT' AND ingredient_id = $4))
+			ORDER BY received_at DESC NULLS LAST, created_at DESC
+			LIMIT 1`,
+			outletID, it.BatchID, it.ProductID, it.IngredientID).Scan(&raw)
+	} else {
+		err = exec.QueryRow(ctx, `SELECT CASE WHEN SUM(quantity_remaining) > 0
+			THEN ROUND(SUM(quantity_remaining * unit_cost) / SUM(quantity_remaining), 4) ELSE 0 END::text
+			FROM inventory.valuation_layers
+			WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
+			  AND ((item_type = 'PRODUCT' AND product_id = $3) OR (item_type = 'INGREDIENT' AND ingredient_id = $4))`,
+			outletID, it.BatchID, it.ProductID, it.IngredientID).Scan(&raw)
+	}
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("hitung HPP batch: %w", err)
 	}

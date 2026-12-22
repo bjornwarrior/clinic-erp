@@ -145,18 +145,26 @@ func (s *Service) postGoodsReceiptJournal(ctx context.Context, tx repository.DBT
 // first and books any difference to 5400, VAT input is debited, and AP vendor
 // is credited for the grand total.
 func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX, billID, number string,
-	companyID, outletID, vendorID int, billDate string, subtotal, shippingFee, tax, total, freightAccrual decimal.Decimal, actorID string) error {
+	companyID, outletID, vendorID int, billDate string, subtotal, shippingFee, tax, total decimal.Decimal,
+	freightAccrualByOutlet map[int]decimal.Decimal, actorID string) error {
 	total = total.Round(4)
 	if !total.GreaterThan(decimal.Zero) {
 		return nil
 	}
 	subtotal = subtotal.Round(4)
 	shippingFee = shippingFee.Round(4)
-	freightAccrual = freightAccrual.Round(4)
-	if freightAccrual.LessThan(decimal.Zero) {
-		freightAccrual = decimal.Zero
-	}
 	tax = tax.Round(4)
+	freightAccrual := decimal.Zero
+	outletKeys := make([]int, 0, len(freightAccrualByOutlet))
+	for key, value := range freightAccrualByOutlet {
+		value = value.Round(4)
+		if value.GreaterThan(decimal.Zero) {
+			freightAccrualByOutlet[key] = value
+			outletKeys = append(outletKeys, key)
+			freightAccrual = freightAccrual.Add(value)
+		}
+	}
+	sort.Ints(outletKeys)
 	lines := make([]accountingdomain.JournalLineInput, 0, 6)
 	if subtotal.GreaterThan(decimal.Zero) {
 		lines = append(lines, accountingdomain.JournalLineInput{
@@ -171,15 +179,16 @@ func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX,
 		})
 	}
 	if shippingFee.GreaterThan(decimal.Zero) || freightAccrual.GreaterThan(decimal.Zero) {
-		if freightAccrual.GreaterThan(decimal.Zero) {
+		for _, accrualOutletID := range outletKeys {
+			accrualOutlet := accrualOutletID
 			lines = append(lines, accountingdomain.JournalLineInput{
 				MappingKey: "FREIGHT_ACCRUAL",
 				Mapping: &accountingdomain.MappingFilter{
 					CompanyID:  companyID,
 					MappingKey: "FREIGHT_ACCRUAL",
 				},
-				OutletID:    &outletID,
-				DebitAmount: freightAccrual,
+				OutletID:    &accrualOutlet,
+				DebitAmount: freightAccrualByOutlet[accrualOutletID],
 				VendorID:    &vendorID,
 			})
 		}
@@ -238,27 +247,36 @@ func (s *Service) postVendorBillJournal(ctx context.Context, tx repository.DBTX,
 // the expedition invoice and the accrual goes to 5400, VAT input is debited and
 // AP vendor is credited for the total invoice amount.
 func (s *Service) postFreightVendorBillJournal(ctx context.Context, tx repository.DBTX, billID, number string,
-	companyID, outletID, vendorID int, billDate string, subtotal, tax, total, totalAccrued decimal.Decimal, actorID string) error {
+	companyID, outletID, vendorID int, billDate string, subtotal, tax, total decimal.Decimal,
+	totalAccruedByOutlet map[int]decimal.Decimal, actorID string) error {
 	total = total.Round(4)
 	if !total.GreaterThan(decimal.Zero) {
 		return nil
 	}
 	subtotal = subtotal.Round(4)
 	tax = tax.Round(4)
-	totalAccrued = totalAccrued.Round(4)
-	if totalAccrued.LessThan(decimal.Zero) {
-		totalAccrued = decimal.Zero
+	totalAccrued := decimal.Zero
+	outletKeys := make([]int, 0, len(totalAccruedByOutlet))
+	for key, value := range totalAccruedByOutlet {
+		value = value.Round(4)
+		if value.GreaterThan(decimal.Zero) {
+			totalAccruedByOutlet[key] = value
+			outletKeys = append(outletKeys, key)
+			totalAccrued = totalAccrued.Add(value)
+		}
 	}
-	lines := make([]accountingdomain.JournalLineInput, 0, 4)
-	if totalAccrued.GreaterThan(decimal.Zero) {
+	sort.Ints(outletKeys)
+	lines := make([]accountingdomain.JournalLineInput, 0, len(outletKeys)+4)
+	for _, accrualOutletID := range outletKeys {
+		accrualOutlet := accrualOutletID
 		lines = append(lines, accountingdomain.JournalLineInput{
 			MappingKey: "FREIGHT_ACCRUAL",
 			Mapping: &accountingdomain.MappingFilter{
 				CompanyID:  companyID,
 				MappingKey: "FREIGHT_ACCRUAL",
 			},
-			OutletID:    &outletID,
-			DebitAmount: totalAccrued,
+			OutletID:    &accrualOutlet,
+			DebitAmount: totalAccruedByOutlet[accrualOutletID],
 			VendorID:    &vendorID,
 		})
 	}

@@ -10,6 +10,7 @@ import (
 type GoodsReceiptRow struct {
 	ID                   string                 `json:"id"`
 	GoodsReceiptNumber   string                 `json:"goods_receipt_number"`
+	ShipmentID           *string                `json:"shipment_id"`
 	PurchaseOrderID      string                 `json:"purchase_order_id"`
 	PurchaseOrderNumber  string                 `json:"purchase_order_number"`
 	VendorID             int                    `json:"vendor_id"`
@@ -143,6 +144,7 @@ type GoodsReceiptItemInput struct {
 // GoodsReceiptInput is the draft create payload.
 type GoodsReceiptInput struct {
 	PurchaseOrderID      string                  `json:"purchase_order_id"`
+	ShipmentID           *string                 `json:"shipment_id"`
 	ReceiverCompanyID    int                     `json:"receiver_company_id"`
 	DestinationOutletID  int                     `json:"destination_outlet_id"`
 	CourierID            *int                    `json:"courier_id"`

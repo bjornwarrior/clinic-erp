@@ -404,6 +404,32 @@ func (r *Repository) TransferFreightPosted(ctx context.Context, exec DBTX, trans
 	return exists, nil
 }
 
+// TransferFreightByItemType sums capitalized freight adjustments per item type
+// for a transfer so STOCK_TRANSFER_COMPLETE moves landed cost with the goods.
+func (r *Repository) TransferFreightByItemType(ctx context.Context, exec DBTX, transferID string) (map[string]decimal.Decimal, error) {
+	rows, err := exec.Query(ctx, `SELECT item_type, COALESCE(SUM(amount), 0)::text
+		FROM inventory.cost_adjustments
+		WHERE source_document_type = 'STOCK_TRANSFER' AND source_document_id = $1::uuid
+		GROUP BY item_type`, transferID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil landed cost transfer per jenis item: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]decimal.Decimal{}
+	for rows.Next() {
+		var itemType, raw string
+		if err := rows.Scan(&itemType, &raw); err != nil {
+			return nil, err
+		}
+		value, parseErr := decimal.NewFromString(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parsing landed cost transfer: %w", parseErr)
+		}
+		out[strings.ToUpper(strings.TrimSpace(itemType))] = out[strings.ToUpper(strings.TrimSpace(itemType))].Add(value)
+	}
+	return out, rows.Err()
+}
+
 // InsertTransferFreightAdjustment stores one allocated freight cost row tied to
 // the source transfer document.
 func (r *Repository) InsertTransferFreightAdjustment(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int, outletID int, batchID *string, amount float64, notes, actorID, transferID string) (string, error) {

@@ -75,6 +75,8 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/returns", h.CreateDebitNote, mw.RequirePermission("purchasing:return:create"))
 	g.POST("/returns/:id/issue", h.IssueDebitNote, mw.RequirePermission("purchasing:return:approve"))
 	g.POST("/returns/:id/accept", h.AcceptDebitNote, mw.RequirePermission("purchasing:return:approve"))
+	g.POST("/returns/:id/dispute", h.DisputeDebitNote, mw.RequirePermission("purchasing:return:approve"))
+	g.POST("/returns/:id/reject", h.RejectDebitNote, mw.RequirePermission("purchasing:return:approve"))
 
 	// --- Audit trail ---------------------------------------------------------
 	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("purchasing:audit:read"))

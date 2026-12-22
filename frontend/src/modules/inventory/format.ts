@@ -15,6 +15,8 @@ export const MOVEMENT_TYPE_LABEL: Record<string, string> = {
   MAINTENANCE_OUT: 'Masuk Perawatan',
   MAINTENANCE_IN: 'Selesai Perawatan',
   ADJUSTMENT_IN: 'Penyesuaian Masuk',
+  PURCHASE_RETURN: 'Retur Pembelian',
+  PURCHASE_RETURN_REVERSAL: 'Pembalik Retur Pembelian',
 }
 
 export const EXPIRY_STATUS_LABEL: Record<string, string> = {

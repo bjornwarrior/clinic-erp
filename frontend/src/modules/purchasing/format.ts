@@ -102,6 +102,8 @@ const DEBIT_NOTE_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   DRAFT: { label: 'Draf Retur', tone: 'neutral' },
   ISSUED_TO_VENDOR: { label: 'Menunggu Konfirmasi Vendor', tone: 'warning' },
   ACCEPTED_BY_VENDOR: { label: 'Disetujui Vendor', tone: 'success' },
+  DISPUTED: { label: 'Sengketa', tone: 'warning' },
+  REJECTED_BY_VENDOR: { label: 'Ditolak Vendor', tone: 'danger' },
   REFUNDED: { label: 'Sudah Dikembalikan', tone: 'primary' },
   CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
 }

@@ -56,6 +56,20 @@ func (s *Service) postTransferCompleteJournal(ctx context.Context, tx repository
 		amounts[itemType] = amounts[itemType].Add(amount)
 		total = total.Add(amount)
 	}
+	// Include freight capitalized into the destination valuation layers so the
+	// inventory transfer journal moves the same landed cost as the stock ledger.
+	freightByType, err := s.repo.TransferFreightByItemType(ctx, tx, transfer.ID)
+	if err != nil {
+		return err
+	}
+	for itemType, freight := range freightByType {
+		freight = freight.Round(4)
+		if !freight.GreaterThan(decimal.Zero) {
+			continue
+		}
+		amounts[itemType] = amounts[itemType].Add(freight)
+		total = total.Add(freight)
+	}
 	if !total.GreaterThan(decimal.Zero) {
 		return nil
 	}
@@ -97,7 +111,7 @@ func (s *Service) postTransferCompleteJournal(ctx context.Context, tx repository
 	docType := "STOCK_TRANSFER"
 	docID := transfer.ID
 	docNumber := transfer.TransferNumber
-	_, err := accountingsvc.PostJournal(ctx, tx, accountingdomain.PostJournalInput{
+	_, err = accountingsvc.PostJournal(ctx, tx, accountingdomain.PostJournalInput{
 		CompanyID:            companyID,
 		TransactionDate:      transferJournalDate(),
 		PostingDate:          transferJournalDate(),

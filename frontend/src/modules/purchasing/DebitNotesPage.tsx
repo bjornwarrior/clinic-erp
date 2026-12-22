@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BadgeCheck, FileText, Plus, RotateCcw, Search, Send, Undo2 } from 'lucide-react'
+import { BadgeCheck, FileText, Plus, RotateCcw, Search, Send, ShieldAlert, Undo2, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
@@ -92,12 +93,16 @@ function returnableBillToOption(row: ReturnableBillOption): DocumentSelectOption
   }
 }
 
-type DebitNoteAction = 'issue' | 'accept'
+type DebitNoteAction = 'issue' | 'accept' | 'dispute' | 'reject'
 
 interface DebitNoteConfirmCopy {
   title: string
   description: string
   confirmLabel: string
+  withReason?: boolean
+  reasonRequired?: boolean
+  reasonLabel?: string
+  reasonPlaceholder?: string
 }
 
 function confirmCopy(action: DebitNoteAction, note: DebitNoteRow): DebitNoteConfirmCopy {
@@ -109,10 +114,35 @@ function confirmCopy(action: DebitNoteAction, note: DebitNoteRow): DebitNoteConf
       confirmLabel: 'Terbitkan Sekarang',
     }
   }
+  if (action === 'dispute') {
+    return {
+      title: `Tandai sengketa ${note.debit_note_number}?`,
+      description:
+        'Status nota debit berubah menjadi Sengketa. Jurnal pembalik belum dibuat dan sisa tagihan faktur belum dipulihkan sampai Anda mencatat persetujuan atau penolakan vendor. Alasan sengketa wajib diisi.',
+      confirmLabel: 'Tandai Sengketa',
+      withReason: true,
+      reasonRequired: true,
+      reasonLabel: 'Alasan Sengketa Vendor',
+      reasonPlaceholder: 'Contoh: vendor menyatakan barang retur tidak sesuai bukti atau menolak nilai klaim...',
+    }
+  }
+  if (action === 'reject') {
+    return {
+      title: `Catat penolakan vendor ${note.debit_note_number}?`,
+      description:
+        'Status nota debit menjadi Ditolak Vendor. Sistem membuat jurnal pembalik (REVERSAL) atas jurnal penerbitan nota debit, memulihkan saldo utang/PPN/persediaan, dan membuka kembali sisa tagihan faktur. Tindakan ini final dan tidak dapat dibatalkan. Alasan penolakan wajib diisi.',
+      confirmLabel: 'Catat Vendor Menolak',
+      withReason: true,
+      reasonRequired: true,
+      reasonLabel: 'Alasan Penolakan Vendor',
+      reasonPlaceholder: 'Contoh: vendor menolak retur karena barang sudah sesuai kesepakatan...',
+    }
+  }
   return {
     title: `Konfirmasi persetujuan vendor ${note.debit_note_number}?`,
-    description:
-      'Persetujuan vendor akan memotong nilai utang pada faktur pemasok terkait sebesar total nilai retur. Pastikan dokumen persetujuan vendor sudah diterima sebelum melanjutkan.',
+    description: note.status === 'DISPUTED'
+      ? 'Persetujuan vendor atas nota debit yang disengketakan akan memotong nilai utang pada faktur pemasok terkait sebesar total nilai retur. Pastikan konfirmasi vendor sudah diterima.'
+      : 'Persetujuan vendor akan memotong nilai utang pada faktur pemasok terkait sebesar total nilai retur. Pastikan dokumen persetujuan vendor sudah diterima sebelum melanjutkan.',
     confirmLabel: 'Konfirmasi Persetujuan',
   }
 }
@@ -129,6 +159,8 @@ function DebitNotesContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams] = useSearchParams()
+  const searchParam = searchParams.get('search') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
@@ -136,8 +168,8 @@ function DebitNotesContent() {
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [searchInput, setSearchInput] = useState('')
-  const [search, setSearch] = useState('')
+  const [searchInput, setSearchInput] = useState(searchParam)
+  const [search, setSearch] = useState(searchParam.trim())
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -152,6 +184,14 @@ function DebitNotesContent() {
     }, 300)
     return () => window.clearTimeout(timer)
   }, [searchInput])
+
+  useEffect(() => {
+    if (searchParam) {
+      setSearchInput(searchParam)
+      setSearch(searchParam.trim())
+      setPage(1)
+    }
+  }, [searchParam])
 
   useEffect(() => {
     setOutletFilter(activeOutletId ?? '')
@@ -185,14 +225,26 @@ function DebitNotesContent() {
   }
 
   const actionMutation = useMutation({
-    mutationFn: ({ action, row }: { action: DebitNoteAction; row: DebitNoteRow }) =>
-      action === 'issue' ? purchasingApi.issueReturn(row.id) : purchasingApi.acceptReturn(row.id),
+    mutationFn: ({ action, row, reason }: { action: DebitNoteAction; row: DebitNoteRow; reason?: string }) => {
+      switch (action) {
+        case 'issue':
+          return purchasingApi.issueReturn(row.id)
+        case 'accept':
+          return purchasingApi.acceptReturn(row.id)
+        case 'dispute':
+          return purchasingApi.disputeReturn(row.id, reason ?? '')
+        case 'reject':
+          return purchasingApi.rejectReturn(row.id, reason ?? '')
+      }
+    },
     onSuccess: (_res, variables) => {
-      toast.success(
-        variables.action === 'issue'
-          ? `Nota debit ${variables.row.debit_note_number} berhasil diterbitkan ke vendor dan stok telah disesuaikan.`
-          : `Persetujuan vendor untuk nota debit ${variables.row.debit_note_number} berhasil dicatat dan tagihan telah dipotong.`,
-      )
+      const messages: Record<DebitNoteAction, string> = {
+        issue: `Nota debit ${variables.row.debit_note_number} berhasil diterbitkan ke vendor dan stok telah disesuaikan.`,
+        accept: `Persetujuan vendor untuk nota debit ${variables.row.debit_note_number} berhasil dicatat dan tagihan telah dipotong.`,
+        dispute: `Nota debit ${variables.row.debit_note_number} ditandai sengketa. Sisa tagihan faktur belum berubah.`,
+        reject: `Penolakan vendor untuk nota debit ${variables.row.debit_note_number} dicatat. Jurnal pembalik dibuat dan sisa tagihan faktur dipulihkan.`,
+      }
+      toast.success(messages[variables.action])
       setConfirm(null)
       invalidate()
     },
@@ -325,7 +377,7 @@ function DebitNotesContent() {
                 }}
               >
                 <option value="">Semua status</option>
-                {['DRAFT', 'ISSUED_TO_VENDOR', 'ACCEPTED_BY_VENDOR', 'REFUNDED', 'CANCELLED'].map((value) => (
+                {['DRAFT', 'ISSUED_TO_VENDOR', 'DISPUTED', 'ACCEPTED_BY_VENDOR', 'REJECTED_BY_VENDOR', 'REFUNDED', 'CANCELLED'].map((value) => (
                   <option key={value} value={value}>
                     {debitNoteStatusLabel(value)}
                   </option>
@@ -453,11 +505,27 @@ function DebitNotesContent() {
                             </Button>
                           </PermissionGuard>
                         )}
-                        {row.status === 'ISSUED_TO_VENDOR' && (
+                        {(row.status === 'ISSUED_TO_VENDOR' || row.status === 'DISPUTED') && (
                           <PermissionGuard permission="purchasing:return:approve">
                             <Button variant="primary" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'accept', row })}>
                               <BadgeCheck className="h-3.5 w-3.5" />
-                              Konfirmasi Persetujuan Vendor
+                              {row.status === 'DISPUTED' ? 'Disetujui Vendor' : 'Konfirmasi Persetujuan Vendor'}
+                            </Button>
+                          </PermissionGuard>
+                        )}
+                        {row.status === 'ISSUED_TO_VENDOR' && (
+                          <PermissionGuard permission="purchasing:return:approve">
+                            <Button variant="secondary" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'dispute', row })}>
+                              <ShieldAlert className="h-3.5 w-3.5" />
+                              Tandai Sengketa
+                            </Button>
+                          </PermissionGuard>
+                        )}
+                        {(row.status === 'ISSUED_TO_VENDOR' || row.status === 'DISPUTED') && (
+                          <PermissionGuard permission="purchasing:return:approve">
+                            <Button variant="danger" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'reject', row })}>
+                              <XCircle className="h-3.5 w-3.5" />
+                              Vendor Menolak
                             </Button>
                           </PermissionGuard>
                         )}
@@ -491,10 +559,14 @@ function DebitNotesContent() {
           title={resolvedCopy.title}
           description={resolvedCopy.description}
           confirmLabel={resolvedCopy.confirmLabel}
-          tone={confirm.action === 'issue' ? 'warning' : 'primary'}
+          tone={confirm.action === 'issue' ? 'warning' : confirm.action === 'reject' ? 'danger' : confirm.action === 'dispute' ? 'warning' : 'primary'}
+          withReason={resolvedCopy.withReason}
+          reasonRequired={resolvedCopy.reasonRequired}
+          reasonLabel={resolvedCopy.reasonLabel}
+          reasonPlaceholder={resolvedCopy.reasonPlaceholder}
           loading={actionMutation.isPending}
           onCancel={() => setConfirm(null)}
-          onConfirm={() => actionMutation.mutate({ action: confirm.action, row: confirm.row })}
+          onConfirm={(actionReason) => actionMutation.mutate({ action: confirm.action, row: confirm.row, reason: actionReason })}
         />
       )}
     </div>
@@ -513,6 +585,9 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
     void queryClient.invalidateQueries({ queryKey: ['purchasing-returns'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-return', note.id] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
+    void queryClient.invalidateQueries({ queryKey: ['purchasing-bills'] })
+    void queryClient.invalidateQueries({ queryKey: ['accounting-journal-entries'] })
+    void queryClient.invalidateQueries({ queryKey: ['inventory-stock'] })
   }
 
   const issueMutation = useMutation({
@@ -533,6 +608,26 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
       refreshDetail()
     },
     onError: (err) => toast.error(extractErrorMessage(err, 'Gagal mencatat persetujuan vendor')),
+  })
+
+  const disputeMutation = useMutation({
+    mutationFn: (reason: string) => purchasingApi.disputeReturn(note.id, reason),
+    onSuccess: () => {
+      toast.success(`Nota debit ${data.debit_note_number} ditandai sengketa. Sisa tagihan faktur belum berubah.`)
+      setConfirmAction(null)
+      refreshDetail()
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal menandai sengketa nota debit')),
+  })
+
+  const rejectMutation = useMutation({
+    mutationFn: (reason: string) => purchasingApi.rejectReturn(note.id, reason),
+    onSuccess: () => {
+      toast.success(`Penolakan vendor untuk nota debit ${data.debit_note_number} dicatat. Jurnal pembalik dibuat dan tagihan dipulihkan.`)
+      setConfirmAction(null)
+      refreshDetail()
+    },
+    onError: (err) => toast.error(extractErrorMessage(err, 'Gagal mencatat penolakan vendor')),
   })
 
   const subtotalReturn = items.reduce((sum, item) => sum + toNumber(item.subtotal_amount), 0)
@@ -559,11 +654,39 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
               </Button>
             </PermissionGuard>
           )}
+          {(data.status === 'ISSUED_TO_VENDOR' || data.status === 'DISPUTED') && (
+            <PermissionGuard permission="purchasing:return:approve">
+              <Button
+                variant="primary"
+                disabled={acceptMutation.isPending || disputeMutation.isPending || rejectMutation.isPending}
+                onClick={() => setConfirmAction('accept')}
+              >
+                <BadgeCheck className="h-4 w-4" />
+                {data.status === 'DISPUTED' ? 'Disetujui Vendor' : 'Konfirmasi Persetujuan Vendor'}
+              </Button>
+            </PermissionGuard>
+          )}
           {data.status === 'ISSUED_TO_VENDOR' && (
             <PermissionGuard permission="purchasing:return:approve">
-              <Button variant="primary" disabled={acceptMutation.isPending} onClick={() => setConfirmAction('accept')}>
-                <BadgeCheck className="h-4 w-4" />
-                Konfirmasi Persetujuan Vendor
+              <Button
+                variant="secondary"
+                disabled={acceptMutation.isPending || disputeMutation.isPending || rejectMutation.isPending}
+                onClick={() => setConfirmAction('dispute')}
+              >
+                <ShieldAlert className="h-4 w-4" />
+                Tandai Sengketa
+              </Button>
+            </PermissionGuard>
+          )}
+          {(data.status === 'ISSUED_TO_VENDOR' || data.status === 'DISPUTED') && (
+            <PermissionGuard permission="purchasing:return:approve">
+              <Button
+                variant="danger"
+                disabled={acceptMutation.isPending || disputeMutation.isPending || rejectMutation.isPending}
+                onClick={() => setConfirmAction('reject')}
+              >
+                <XCircle className="h-4 w-4" />
+                Vendor Menolak
               </Button>
             </PermissionGuard>
           )}
@@ -589,6 +712,25 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             <span className="font-semibold text-[var(--text-primary)]">Catatan:</span> {data.notes}
           </p>
+        )}
+
+        {data.status === 'DISPUTED' && (
+          <Alert tone="warning">
+            <span className="font-semibold">Vendor mengajukan sengketa</span>
+            {data.dispute_at ? ` pada ${formatDateTime(data.dispute_at)}` : ''}.
+            {data.dispute_reason ? ` Alasan: ${data.dispute_reason}.` : ''} Jurnal nota debit belum dibalik dan sisa tagihan faktur
+            belum dipulihkan. Pilih <strong>Disetujui Vendor</strong> bila vendor akhirnya setuju, atau <strong>Vendor Menolak</strong> untuk
+            membalik jurnal dan memulihkan stok serta tagihan.
+          </Alert>
+        )}
+        {data.status === 'REJECTED_BY_VENDOR' && (
+          <Alert tone="warning">
+            <span className="font-semibold">Vendor menolak nota debit</span>
+            {data.rejected_at ? ` pada ${formatDateTime(data.rejected_at)}` : ''}.
+            {data.rejection_reason ? ` Alasan: ${data.rejection_reason}.` : ''} Jurnal pembalik (REVERSAL) otomatis telah dibuat dan sisa
+            tagihan faktur kembali terbuka. Untuk barang yang ditolak QC saat penerimaan, selesaikan klaim melalui akun 2100/utang usaha
+            sesuai kesepakatan pemasok. Untuk retur stok aktif, lakukan pemeriksaan fisik agar stok dan saldo persediaan kembali sesuai.
+          </Alert>
         )}
 
         {detailQuery.isLoading ? (
@@ -682,10 +824,37 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
           title={resolvedCopy.title}
           description={resolvedCopy.description}
           confirmLabel={resolvedCopy.confirmLabel}
-          tone={confirmAction === 'issue' ? 'warning' : 'primary'}
-          loading={issueMutation.isPending || acceptMutation.isPending}
+          tone={
+            confirmAction === 'issue'
+              ? 'warning'
+              : confirmAction === 'reject'
+                ? 'danger'
+                : confirmAction === 'dispute'
+                  ? 'warning'
+                  : 'primary'
+          }
+          withReason={resolvedCopy.withReason}
+          reasonRequired={resolvedCopy.reasonRequired}
+          reasonLabel={resolvedCopy.reasonLabel}
+          reasonPlaceholder={resolvedCopy.reasonPlaceholder}
+          loading={issueMutation.isPending || acceptMutation.isPending || disputeMutation.isPending || rejectMutation.isPending}
           onCancel={() => setConfirmAction(null)}
-          onConfirm={() => (confirmAction === 'issue' ? issueMutation.mutate() : acceptMutation.mutate())}
+          onConfirm={(actionReason) => {
+            switch (confirmAction) {
+              case 'issue':
+                issueMutation.mutate()
+                break
+              case 'accept':
+                acceptMutation.mutate()
+                break
+              case 'dispute':
+                disputeMutation.mutate(actionReason)
+                break
+              case 'reject':
+                rejectMutation.mutate(actionReason)
+                break
+            }
+          }}
         />
       )}
     </Modal>

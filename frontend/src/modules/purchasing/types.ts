@@ -95,6 +95,7 @@ export interface PurchaseRequestRow {
   total_quantity_requested: DecimalValue
   total_quantity_ordered: DecimalValue
   source_item_request_numbers: string[]
+  has_active_po?: boolean
   items?: PurchaseRequestItem[]
   created_at: string
   updated_at: string
@@ -159,11 +160,18 @@ export interface PurchaseOrderItem extends DeviceLineMeta {
   unit_name: string
   quantity_ordered: DecimalValue
   unit_price: DecimalValue
+  gross_amount: DecimalValue
   discount_amount: DecimalValue
+  discount_percent: DecimalValue
   tax_rate: DecimalValue
   tax_amount: DecimalValue
   subtotal_amount: DecimalValue
+  line_total: DecimalValue
   quantity_received: DecimalValue
+  quantity_accepted: DecimalValue
+  quantity_rejected: DecimalValue
+  rejected_settled_qty: DecimalValue
+  rejected_unsettled_qty: DecimalValue
   remaining_quantity: DecimalValue
   buyer_company_id: number
   weight_gram: DecimalValue
@@ -209,12 +217,21 @@ export interface PurchaseOrderRow {
   purchase_request_numbers: string[] | null
   currency_code: string
   exchange_rate: DecimalValue
+  gross_amount: DecimalValue
   subtotal_amount: DecimalValue
+  item_discount_amount: DecimalValue
   discount_amount: DecimalValue
   tax_amount: DecimalValue
   total_amount: DecimalValue
   status: string
   status_label?: string
+  total_ordered_qty?: DecimalValue
+  total_received_qty?: DecimalValue
+  total_remaining_qty?: DecimalValue
+  shipment_id?: string | null
+  has_active_grn?: boolean
+  grn_id?: string | null
+  grn_number?: string | null
   has_delivery_freight?: boolean
   delivery_freight_total?: DecimalValue
   linked_shipments?: LinkedDeliveryShipment[]
@@ -504,7 +521,14 @@ export interface VendorBillItemComparison extends DeviceLineMeta {
   unit_code: string
   unit_name: string
   unit_price: DecimalValue
+  gross_unit_price: DecimalValue
+  discount_amount: DecimalValue
+  discount_percent: DecimalValue
+  net_unit_price: DecimalValue
+  line_subtotal: DecimalValue
   tax_rate: DecimalValue
+  tax_amount: DecimalValue
+  line_total: DecimalValue
   quantity_ordered: DecimalValue
   quantity_accepted: DecimalValue
   quantity_billed: DecimalValue
@@ -551,6 +575,8 @@ export interface VendorBillRow {
   goods_receipt_number: string | null
   bill_date: string
   due_date: string
+  gross_amount: DecimalValue
+  discount_amount: DecimalValue
   subtotal_amount: DecimalValue
   tax_amount: DecimalValue
   shipping_fee_amount: DecimalValue
@@ -753,6 +779,10 @@ export interface DebitNoteRow {
   tax_amount: DecimalValue
   total_amount: DecimalValue
   notes: string | null
+  dispute_reason?: string | null
+  dispute_at?: string | null
+  rejection_reason?: string | null
+  rejected_at?: string | null
   created_by_user_id: string
   created_by_name: string | null
   item_count: number

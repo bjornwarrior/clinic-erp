@@ -78,6 +78,21 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsRece
 	if outletScope != nil && order.DestinationOutletID != *outletScope {
 		return "", ErrNotFound
 	}
+	if input.ShipmentID == nil || strings.TrimSpace(*input.ShipmentID) == "" {
+		input.ShipmentID = order.ShipmentID
+	} else {
+		trimmed := strings.TrimSpace(*input.ShipmentID)
+		input.ShipmentID = &trimmed
+	}
+	if input.ShipmentID != nil && *input.ShipmentID != "" {
+		if existing, err := s.repo.ActiveGoodsReceiptForShipment(ctx, tx, *input.ShipmentID); err != nil {
+			return "", err
+		} else if existing != "" {
+			return "", fmt.Errorf("%w: pengiriman ini sudah memiliki penerimaan barang aktif (%s)", ErrInvalidState, existing)
+		}
+	} else {
+		input.ShipmentID = nil
+	}
 	// Anti-dobel ongkos kirim: bila modul delivery sudah mencatat freight cost
 	// aktif pada PO ini, GRN wajib mengirim shipping_cost = 0 agar HPP tidak terbebani ganda.
 	if hasDeliveryFreight, deliveryFreightTotal, shipmentNumbers, err := s.repo.CheckPurchaseOrderDeliveryFreight(ctx, tx, order.ID); err != nil {
@@ -132,7 +147,7 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsRece
 			return "", fmt.Errorf("%w: kuantitas lolos + ditolak harus sama dengan kuantitas diterima", ErrInvalidInput)
 		}
 		if item.QuantityReceived.GreaterThan(ref.RemainingQuantity) {
-			return "", fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan %s", ErrInvalidInput, ref.ItemName)
+			return "", fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan %s (sisa %s)", ErrInvalidState, ref.ItemName, ref.RemainingQuantity.StringFixed(4))
 		}
 		if item.QuantityRejected.GreaterThan(decimal.Zero) && (item.RejectionReason == nil || strings.TrimSpace(*item.RejectionReason) == "") {
 			return "", fmt.Errorf("%w: alasan penolakan wajib diisi bila ada barang ditolak", ErrInvalidInput)
@@ -549,7 +564,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 				deviceLines = append(deviceLines, deviceLine{index: index, item: item, ref: ref, baseQty: baseQty, unitCost: unitCost})
 				deviceUnitsByItem[item.ID] = units
 			}
-			if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityReceived); err != nil {
+			if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityAccepted); err != nil {
 				return err
 			}
 			continue
@@ -618,7 +633,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 				BatchID: batchID,
 			})
 		}
-		if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityReceived); err != nil {
+		if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityAccepted); err != nil {
 			return err
 		}
 	}
@@ -711,10 +726,10 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 		}
 	}
 
-	if err := s.repo.UpdatePurchaseOrderReceiptStatus(ctx, tx, order.ID); err != nil {
+	if err := s.repo.SetGoodsReceiptPosted(ctx, tx, id); err != nil {
 		return err
 	}
-	if err := s.repo.SetGoodsReceiptPosted(ctx, tx, id); err != nil {
+	if err := s.repo.UpdatePurchaseOrderReceiptStatus(ctx, tx, order.ID); err != nil {
 		return err
 	}
 	if err := s.autoDraftItemRequestTransfers(ctx, tx, receipt, order, actorID); err != nil {

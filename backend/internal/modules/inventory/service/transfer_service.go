@@ -711,9 +711,10 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 	}
 
-	// Distribute the shipment shipping cost proportionally across the lines
-	// received in this transaction, then write the destination valuation layers
-	// with the freight uplift included in the unit cost.
+	// Distribute the shipment shipping cost proportionally across all lines
+	// received in this transaction, including damaged units. Both good and
+	// damaged valuation layers carry the freight uplift so the cost follows the
+	// physical goods into destination inventory and the auto write-off.
 	shippingCost := 0.0
 	if transfer.Shipment != nil {
 		shippingCost = transfer.Shipment.ShippingCost
@@ -721,8 +722,9 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 	if shippingCost < 0 {
 		shippingCost = 0
 	}
+	layerCount := len(receivedLayers) + len(damagedLayers)
 	freightPosted := false
-	if shippingCost > 0 && len(receivedLayers) > 0 {
+	if shippingCost > 0 && layerCount > 0 {
 		posted, err := s.repo.TransferFreightPosted(ctx, tx, id)
 		if err != nil {
 			return nil, err
@@ -730,9 +732,9 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		freightPosted = posted
 	}
 	shipCost := decimal.NewFromFloat(shippingCost)
-	allocations := make([]decimal.Decimal, len(receivedLayers))
-	if shippingCost > 0 && !freightPosted && len(receivedLayers) > 0 {
-		weights := make([]decimal.Decimal, len(receivedLayers))
+	allocations := make([]decimal.Decimal, layerCount)
+	if shippingCost > 0 && !freightPosted && layerCount > 0 {
+		weights := make([]decimal.Decimal, layerCount)
 		totalWeight := decimal.Zero
 		for i, l := range receivedLayers {
 			weight := decimal.NewFromFloat(l.quantity).Mul(decimal.NewFromFloat(l.unitCost))
@@ -742,10 +744,18 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 			weights[i] = weight
 			totalWeight = totalWeight.Add(weight)
 		}
+		for i, l := range damagedLayers {
+			weight := decimal.NewFromFloat(l.quantity).Mul(decimal.NewFromFloat(l.unitCost))
+			if weight.LessThanOrEqual(decimal.Zero) {
+				weight = decimal.NewFromFloat(l.quantity)
+			}
+			weights[len(receivedLayers)+i] = weight
+			totalWeight = totalWeight.Add(weight)
+		}
 		if totalWeight.GreaterThan(decimal.Zero) {
 			running := decimal.Zero
-			for i := range receivedLayers {
-				if i == len(receivedLayers)-1 {
+			for i := range weights {
+				if i == len(weights)-1 {
 					allocations[i] = shipCost.Sub(running)
 				} else {
 					allocated := shipCost.Mul(weights[i]).Div(totalWeight).Round(4)
@@ -756,39 +766,50 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 		}
 	}
 	receivedAt := time.Now()
+	applyFreight := func(layerItemType string, productID, ingredientID *int, batchID string, quantity, baseUnitCost, allocated float64) (float64, error) {
+		finalUnitCost := baseUnitCost
+		if shippingCost <= 0 || freightPosted || !decimal.NewFromFloat(allocated).GreaterThan(decimal.Zero) || quantity <= 0 {
+			return finalUnitCost, nil
+		}
+		allocatedDec := decimal.NewFromFloat(allocated)
+		perUnit := allocatedDec.Div(decimal.NewFromFloat(quantity)).InexactFloat64()
+		finalUnitCost = baseUnitCost + perUnit
+		freightNotes := "Ongkos kirim transfer " + transfer.TransferNumber
+		bid := batchID
+		adjustmentID, err := s.repo.InsertTransferFreightAdjustment(ctx, tx, layerItemType, productID, ingredientID,
+			transfer.TargetOutletID, &bid, allocated, freightNotes, actorID, id)
+		if err != nil {
+			return 0, err
+		}
+		freightItemName, freightItemCode := s.itemAuditIdentity(ctx, tx, layerItemType, productID, ingredientID)
+		freightBatchNumber := ""
+		if batch, err := s.repo.GetBatch(ctx, tx, batchID); err == nil && batch != nil {
+			freightBatchNumber = batch.BatchNumber
+		}
+		freightValues := auditIdentity(map[string]any{
+			"item_type":            layerItemType,
+			"batch_id":             batchID,
+			"batch_number":         freightBatchNumber,
+			"amount":               allocated,
+			"per_unit":             perUnit,
+			"source_document_type": "STOCK_TRANSFER",
+			"transfer_number":      transfer.TransferNumber,
+		}, transfer.TransferNumber, freightBatchNumber, freightItemName, freightItemCode)
+		if err := s.repo.InsertAudit(ctx, tx, "COST_ADJUSTMENT", adjustmentID, "POSTED", &transfer.TargetOutletID, actorID, &freightNotes,
+			nil, freightValues); err != nil {
+			return 0, err
+		}
+		return finalUnitCost, nil
+	}
 	for i, layer := range receivedLayers {
-		finalUnitCost := layer.unitCost
-		if shippingCost > 0 && !freightPosted {
-			allocated := allocations[i]
-			if allocated.GreaterThan(decimal.Zero) && layer.quantity > 0 {
-				perUnit := allocated.Div(decimal.NewFromFloat(layer.quantity)).InexactFloat64()
-				finalUnitCost = layer.unitCost + perUnit
-				freightNotes := "Ongkos kirim transfer " + transfer.TransferNumber
-				batchID := layer.batchID
-				adjustmentID, err := s.repo.InsertTransferFreightAdjustment(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
-					transfer.TargetOutletID, &batchID, allocated.InexactFloat64(), freightNotes, actorID, id)
-				if err != nil {
-					return nil, err
-				}
-				freightItemName, freightItemCode := s.itemAuditIdentity(ctx, tx, layer.itemType, layer.productID, layer.ingredientID)
-				freightBatchNumber := ""
-				if batch, err := s.repo.GetBatch(ctx, tx, layer.batchID); err == nil && batch != nil {
-					freightBatchNumber = batch.BatchNumber
-				}
-				freightValues := auditIdentity(map[string]any{
-					"item_type":            layer.itemType,
-					"batch_id":             layer.batchID,
-					"batch_number":         freightBatchNumber,
-					"amount":               allocated.InexactFloat64(),
-					"per_unit":             perUnit,
-					"source_document_type": "STOCK_TRANSFER",
-					"transfer_number":      transfer.TransferNumber,
-				}, transfer.TransferNumber, freightBatchNumber, freightItemName, freightItemCode)
-				if err := s.repo.InsertAudit(ctx, tx, "COST_ADJUSTMENT", adjustmentID, "POSTED", &transfer.TargetOutletID, actorID, &freightNotes,
-					nil, freightValues); err != nil {
-					return nil, err
-				}
-			}
+		allocated := 0.0
+		if i < len(allocations) {
+			allocated = allocations[i].InexactFloat64()
+		}
+		finalUnitCost, err := applyFreight(layer.itemType, layer.productID, layer.ingredientID, layer.batchID,
+			layer.quantity, layer.unitCost, allocated)
+		if err != nil {
+			return nil, err
 		}
 		if err := s.repo.InsertValuationLayer(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
 			transfer.TargetOutletID, &layer.batchID, layer.quantity, finalUnitCost, "FIFO", &receivedAt); err != nil {
@@ -798,10 +819,22 @@ func (s *Service) ReceiveTransfer(ctx context.Context, id string, req domain.Tra
 
 	// Damaged units receive their own valuation layers so the auto write-off can
 	// consume the correct cost when it is approved.
-	for _, layer := range damagedLayers {
+	for i := range damagedLayers {
+		layer := damagedLayers[i]
+		allocated := 0.0
+		idx := len(receivedLayers) + i
+		if idx < len(allocations) {
+			allocated = allocations[idx].InexactFloat64()
+		}
+		finalUnitCost, err := applyFreight(layer.itemType, layer.productID, layer.ingredientID, layer.batchID,
+			layer.quantity, layer.unitCost, allocated)
+		if err != nil {
+			return nil, err
+		}
+		damagedLayers[i].unitCost = finalUnitCost
 		batchID := layer.batchID
 		if err := s.repo.InsertValuationLayer(ctx, tx, layer.itemType, layer.productID, layer.ingredientID,
-			transfer.TargetOutletID, &batchID, layer.quantity, layer.unitCost, "FIFO", &receivedAt); err != nil {
+			transfer.TargetOutletID, &batchID, layer.quantity, finalUnitCost, "FIFO", &receivedAt); err != nil {
 			return nil, err
 		}
 	}

@@ -198,6 +198,10 @@ func (s *Service) RejectPurchaseRequest(ctx context.Context, id, actorID string,
 }
 
 func (s *Service) CancelPurchaseRequest(ctx context.Context, id, actorID string, reason *string) error {
+	trimmed, err := validateReason(reason, "alasan pembatalan")
+	if err != nil {
+		return err
+	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
 		return err
@@ -207,15 +211,28 @@ func (s *Service) CancelPurchaseRequest(ctx context.Context, id, actorID string,
 	if err != nil {
 		return err
 	}
-	if err := s.repo.UpdatePurchaseRequestStatus(ctx, tx, id, []string{"DRAFT", "SUBMITTED"}, "CANCELLED"); err != nil {
+	allowed := map[string]bool{"DRAFT": true, "SUBMITTED": true, "APPROVED": true}
+	if !allowed[request.Status] {
+		return fmt.Errorf("%w: permintaan pembelian dengan status %s tidak dapat dibatalkan", ErrInvalidState, request.Status)
+	}
+	if request.Status == "APPROVED" {
+		hasPO, err := s.repo.HasActivePurchaseOrder(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if hasPO {
+			return fmt.Errorf("%w: permintaan pembelian sudah diproses menjadi PO aktif; batalkan PO terkait terlebih dahulu", ErrInvalidState)
+		}
+	}
+	if err := s.repo.UpdatePurchaseRequestStatus(ctx, tx, id, []string{request.Status}, "CANCELLED"); err != nil {
 		return err
 	}
 	if _, err := s.repo.RollbackPurchaseRequestLinks(ctx, tx, id, "CANCELLED"); err != nil {
 		return err
 	}
 	oldValues := map[string]any{"status": request.Status}
-	newValues := auditIdentity(map[string]any{"status": "CANCELLED"}, request.PurchaseRequestNumber, "", "", "")
-	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_REQUEST", id, "CANCELLED", actorID, &request.DestinationOutletID, reason, oldValues, newValues); err != nil {
+	newValues := auditIdentity(map[string]any{"status": "CANCELLED", "cancellation_reason": trimmed}, request.PurchaseRequestNumber, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_REQUEST", id, "CANCELLED", actorID, &request.DestinationOutletID, &trimmed, oldValues, newValues); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

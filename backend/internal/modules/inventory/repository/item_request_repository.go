@@ -735,14 +735,59 @@ type TriageLineRow struct {
 	UnitID                 int             `json:"unit_id"`
 	UnitCode               string          `json:"unit_code"`
 	QuantityRequested      decimal.Decimal `json:"quantity_requested"`
+	QuantityTransferred    decimal.Decimal `json:"quantity_transferred"`
+	QuantityPurchased      decimal.Decimal `json:"quantity_purchased"`
+	QuantityProcessed      decimal.Decimal `json:"quantity_processed"`
 	QuantityRemaining      decimal.Decimal `json:"quantity_remaining"`
+	QuantityUnprocessed    decimal.Decimal `json:"quantity_unprocessed"`
+	BelumDiproses          decimal.Decimal `json:"belum_diproses"`
 	QuantityDelivered      decimal.Decimal `json:"quantity_delivered"`
+	QuantityGood           decimal.Decimal `json:"quantity_good"`
+	QuantityDamaged        decimal.Decimal `json:"quantity_damaged"`
+	QuantityRemainingReal  decimal.Decimal `json:"quantity_remaining_real"`
+	SisaKebutuhan          decimal.Decimal `json:"sisa_kebutuhan"`
 	RealATP                decimal.Decimal `json:"real_atp"`
 	SourceOutletID         *int            `json:"source_outlet_id"`
 	DefaultSourceOutletID  *int            `json:"default_source_outlet_id"`
 	Status                 string          `json:"status"`
 	CreatedAt              time.Time       `json:"created_at"`
 }
+
+func fillTriageDerivedFields(it *TriageLineRow) {
+	// "Diproses" adalah kuantitas yang sudah diproses IT melalui transfer stok;
+	// alokasi PR pembelian belum dianggap diproses sampai barang benar-benar
+	// diterima, sehingga sisa kebutuhan riil = diminta - diterima baik.
+	processed := it.QuantityTransferred
+	unprocessed := it.QuantityRequested.Sub(processed)
+	if unprocessed.LessThan(decimal.Zero) {
+		unprocessed = decimal.Zero
+	}
+	remainingReal := it.QuantityRequested.Sub(it.QuantityDelivered)
+	if remainingReal.LessThan(decimal.Zero) {
+		remainingReal = decimal.Zero
+	}
+	it.QuantityProcessed = processed
+	it.QuantityUnprocessed = unprocessed
+	it.BelumDiproses = unprocessed
+	it.QuantityGood = it.QuantityDelivered
+	it.QuantityRemainingReal = remainingReal
+	it.SisaKebutuhan = remainingReal
+}
+
+// triageDamagedExpr sums transit damage recorded on stock-transfer items linked
+// to one item-request line, either through item_request_fulfillments or the
+// DEVICE transfer-link table.
+const triageDamagedExpr = `COALESCE((
+	SELECT SUM(sti.quantity_damaged)
+	FROM inventory.stock_transfer_items sti
+	WHERE sti.id IN (
+		SELECT f.stock_transfer_item_id FROM inventory.item_request_fulfillments f
+		WHERE f.item_request_item_id = iri.id AND f.stock_transfer_item_id IS NOT NULL
+		UNION
+		SELECT l.stock_transfer_item_id FROM inventory.item_request_transfer_links l
+		WHERE l.item_request_item_id = iri.id AND l.stock_transfer_item_id IS NOT NULL
+	)
+), 0)::text`
 
 type TriageSummary struct {
 	PendingLines      int64           `json:"pending_lines"`
@@ -754,7 +799,7 @@ type TriageSummary struct {
 func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter) ([]TriageLineRow, int64, *TriageSummary, error) {
 	conditions := []string{
 		"ir.status IN ('APPROVED', 'PROCESSING', 'PARTIALLY_FULFILLED')",
-		"(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased) > 0",
+		"(iri.quantity_requested - iri.quantity_delivered) > 0",
 	}
 	args := []any{}
 	idx := 1
@@ -809,9 +854,9 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 	summary := &TriageSummary{}
 	var requested, available, shortage string
 	if err := r.db.QueryRow(ctx, `SELECT COUNT(*),
-		COALESCE(SUM(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased), 0)::text,
+		COALESCE(SUM(GREATEST(iri.quantity_requested - iri.quantity_delivered, 0)), 0)::text,
 		COALESCE(SUM(`+atpExpr+`), 0)::text,
-		COALESCE(SUM(GREATEST((iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased) - `+atpExpr+`, 0)), 0)::text`+base+where, args...).
+		COALESCE(SUM(GREATEST(GREATEST(iri.quantity_requested - iri.quantity_delivered, 0) - `+atpExpr+`, 0)), 0)::text`+base+where, args...).
 		Scan(&summary.PendingLines, &requested, &available, &shortage); err != nil {
 		return nil, 0, nil, fmt.Errorf("ringkasan triage: %w", err)
 	}
@@ -835,9 +880,9 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 		iri.device_type, iri.device_name, iri.device_brand, iri.device_model, iri.reference_device_id,
 		COALESCE(p.sku, i.code, CASE WHEN iri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
 		COALESCE(p.name, i.name, iri.device_name), iri.unit_id, u.code,
-		iri.quantity_requested::text,
+		iri.quantity_requested::text, iri.quantity_transferred::text, iri.quantity_purchased::text,
+		iri.quantity_delivered::text, ` + triageDamagedExpr + `,
 		(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased)::text,
-		iri.quantity_delivered::text,
 		` + atpExpr + `::text,
 		` + sourceExpr + `, ir.status, ir.created_at` + base + where + orderBy +
 		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
@@ -849,19 +894,23 @@ func (r *Repository) ListTriageLines(ctx context.Context, f domain.TriageFilter)
 	out := make([]TriageLineRow, 0)
 	for rows.Next() {
 		var it TriageLineRow
-		var requested, remaining, delivered, atp string
+		var requested, transferred, purchased, remaining, delivered, damaged, atp string
 		if err := rows.Scan(&it.ID, &it.ItemRequestID, &it.ItemRequestNumber, &it.RequestingOutletID, &it.RequestingOutletName,
 			&it.RequestingDepartmentID, &it.DepartmentName, &it.Urgency, &it.NeededByDate, &it.ItemType, &it.ProductID, &it.IngredientID,
 			&it.DeviceType, &it.DeviceName, &it.DeviceBrand, &it.DeviceModel, &it.ReferenceDeviceID,
-			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &remaining, &delivered, &atp,
-			&it.DefaultSourceOutletID, &it.Status, &it.CreatedAt); err != nil {
+			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &transferred, &purchased, &delivered, &damaged,
+			&remaining, &atp, &it.DefaultSourceOutletID, &it.Status, &it.CreatedAt); err != nil {
 			return nil, 0, nil, err
 		}
 		it.QuantityRequested = irDecimal(requested)
+		it.QuantityTransferred = irDecimal(transferred)
+		it.QuantityPurchased = irDecimal(purchased)
 		it.QuantityRemaining = irDecimal(remaining)
 		it.QuantityDelivered = irDecimal(delivered)
+		it.QuantityDamaged = irDecimal(damaged)
 		it.RealATP = irDecimal(atp)
 		it.SourceOutletID = it.DefaultSourceOutletID
+		fillTriageDerivedFields(&it)
 		out = append(out, it)
 	}
 	return out, total, summary, rows.Err()

@@ -35,6 +35,7 @@ const debitNoteHeaderColumns = `SELECT dn.id::text, dn.debit_note_number,
 	dn.goods_receipt_id::text, gr.goods_receipt_number,
 	dn.vendor_bill_id::text, vb.vendor_bill_number,
 	dn.return_reason, dn.status, dn.total_amount::text, dn.tax_amount::text, dn.notes,
+	dn.dispute_reason, dn.dispute_at, dn.rejection_reason, dn.rejected_at,
 	dn.created_by_user_id::text, cu.full_name,
 	(SELECT COUNT(*)::int FROM purchasing.debit_note_items dn_i WHERE dn_i.debit_note_id = dn.id),
 	dn.created_at, dn.updated_at
@@ -137,6 +138,7 @@ func scanDebitNoteHeader(row rowScanner) (*domain.DebitNoteRow, error) {
 		&out.BuyerCompanyID, &out.CompanyName, &out.OutletID, &out.OutletName,
 		&out.GoodsReceiptID, &out.GoodsReceiptNumber, &out.VendorBillID, &out.VendorBillNumber,
 		&out.ReturnReason, &out.Status, &totalAmount, &taxAmount, &out.Notes,
+		&out.DisputeReason, &out.DisputeAt, &out.RejectionReason, &out.RejectedAt,
 		&out.CreatedByUserID, &out.CreatedByName, &out.ItemCount, &out.CreatedAt, &out.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -275,6 +277,32 @@ func (r *Repository) SetDebitNoteStatus(ctx context.Context, exec DBTX, id, from
 		WHERE id = $1 AND status = $2`, id, fromStatus, toStatus)
 	if err != nil {
 		return fmt.Errorf("ubah status nota debit: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
+	}
+	return nil
+}
+
+func (r *Repository) MarkDebitNoteDisputed(ctx context.Context, exec DBTX, id, fromStatus, reason string) error {
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.debit_notes
+		SET status = 'DISPUTED', dispute_reason = $3, dispute_at = NOW(), updated_at = NOW()
+		WHERE id = $1 AND status = $2`, id, fromStatus, reason)
+	if err != nil {
+		return fmt.Errorf("tandai sengketa nota debit: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidState
+	}
+	return nil
+}
+
+func (r *Repository) MarkDebitNoteRejected(ctx context.Context, exec DBTX, id, fromStatus, reason string) error {
+	tag, err := exec.Exec(ctx, `UPDATE purchasing.debit_notes
+		SET status = 'REJECTED_BY_VENDOR', rejection_reason = $3, rejected_at = NOW(), updated_at = NOW()
+		WHERE id = $1 AND status = $2`, id, fromStatus, reason)
+	if err != nil {
+		return fmt.Errorf("catat penolakan vendor nota debit: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrInvalidState
@@ -438,31 +466,189 @@ func (r *Repository) MarkGoodsReceiptReturnedPartial(ctx context.Context, exec D
 }
 
 // CreditVendorBill atomically increases the credited amount of a bill. The
-// credited amount may never exceed the bill total; the bill is marked PAID when
-// the remaining net debt reaches zero.
+// credited amount may never exceed the bill total; the bill is marked PAID only
+// when paid_amount + credited_amount covers the total.
 func (r *Repository) CreditVendorBill(ctx context.Context, exec DBTX, billID string, amount decimal.Decimal) error {
-	var totalRaw, creditedRaw string
-	if err := exec.QueryRow(ctx, `SELECT total_amount::text, credited_amount::text
-		FROM purchasing.vendor_bills WHERE id = $1 FOR UPDATE`, billID).Scan(&totalRaw, &creditedRaw); err != nil {
+	return r.adjustVendorBillCredit(ctx, exec, billID, amount)
+}
+
+// RestoreVendorBillCredit reopens a bill's payable balance after a debit note
+// is rejected by the vendor. Only amounts actually credited are restored; the
+// payment status is recomputed to avoid a stale PAID flag.
+func (r *Repository) RestoreVendorBillCredit(ctx context.Context, exec DBTX, billID string, amount decimal.Decimal) (decimal.Decimal, error) {
+	return r.adjustVendorBillCreditAmount(ctx, exec, billID, amount)
+}
+
+// RecomputeVendorBillStatus recalculates payment_status from the persisted
+// total, credited, and paid amounts without changing any amounts.
+func (r *Repository) RecomputeVendorBillStatus(ctx context.Context, exec DBTX, billID string) error {
+	_, err := r.adjustVendorBillCreditAmount(ctx, exec, billID, decimal.Zero)
+	return err
+}
+
+func (r *Repository) adjustVendorBillCredit(ctx context.Context, exec DBTX, billID string, delta decimal.Decimal) error {
+	_, err := r.adjustVendorBillCreditAmount(ctx, exec, billID, delta)
+	return err
+}
+
+func (r *Repository) adjustVendorBillCreditAmount(ctx context.Context, exec DBTX, billID string, delta decimal.Decimal) (decimal.Decimal, error) {
+	var totalRaw, creditedRaw, paidRaw, currentStatus string
+	if err := exec.QueryRow(ctx, `SELECT total_amount::text, credited_amount::text, paid_amount::text, payment_status
+		FROM purchasing.vendor_bills WHERE id = $1 FOR UPDATE`, billID).
+		Scan(&totalRaw, &creditedRaw, &paidRaw, &currentStatus); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: faktur pemasok tidak ditemukan", ErrInvalidInput)
+			return decimal.Zero, fmt.Errorf("%w: faktur pemasok tidak ditemukan", ErrInvalidInput)
 		}
-		return fmt.Errorf("kunci faktur pemasok: %w", err)
+		return decimal.Zero, fmt.Errorf("kunci faktur pemasok: %w", err)
 	}
 	total := dec(totalRaw)
 	credited := dec(creditedRaw)
-	if credited.Add(amount).GreaterThan(total) {
-		return fmt.Errorf("%w: nilai retur melebihi sisa nilai faktur yang dapat dikreditkan", ErrInvalidInput)
+	paid := dec(paidRaw)
+	if delta.GreaterThan(decimal.Zero) && credited.Add(delta).GreaterThan(total) {
+		return decimal.Zero, fmt.Errorf("%w: nilai retur melebihi sisa nilai faktur yang dapat dikreditkan", ErrInvalidInput)
 	}
-	next := roundValue(credited.Add(amount), 4)
-	status := "payment_status"
-	if next.GreaterThanOrEqual(total) {
-		status = "'PAID'"
+	next := roundValue(credited.Add(delta), 4)
+	if next.LessThan(decimal.Zero) {
+		next = decimal.Zero
+	}
+	if next.GreaterThan(total) {
+		next = total
+	}
+	if currentStatus == "CANCELLED" {
+		if _, err := exec.Exec(ctx, `UPDATE purchasing.vendor_bills
+			SET credited_amount = $2, updated_at = NOW() WHERE id = $1`, billID, next); err != nil {
+			return decimal.Zero, fmt.Errorf("perbarui kredit faktur pemasok: %w", err)
+		}
+		return next, nil
+	}
+	status := "UNPAID"
+	if paid.Add(next).GreaterThanOrEqual(total) && total.GreaterThan(decimal.Zero) {
+		status = "PAID"
+	} else if paid.GreaterThan(decimal.Zero) {
+		status = "PARTIALLY_PAID"
+	}
+	if total.IsZero() {
+		status = "PAID"
 	}
 	if _, err := exec.Exec(ctx, `UPDATE purchasing.vendor_bills
-		SET credited_amount = $2, payment_status = `+status+`, updated_at = NOW()
-		WHERE id = $1`, billID, next); err != nil {
-		return fmt.Errorf("kreditkan faktur pemasok: %w", err)
+		SET credited_amount = $2, payment_status = $3, updated_at = NOW()
+		WHERE id = $1`, billID, next, status); err != nil {
+		return decimal.Zero, fmt.Errorf("kreditkan faktur pemasok: %w", err)
+	}
+	return next, nil
+}
+
+// ReturnMovementDetails lists the physical lines recorded when a debit note
+// was issued so a rejection can restore stock, valuation, and append a
+// reversal movement with the exact quantities and costs.
+type ReturnMovementDetail struct {
+	ItemType     string
+	ProductID    *int
+	IngredientID *int
+	Quantity     decimal.Decimal
+	UnitCost     decimal.Decimal
+	BatchID      *string
+}
+
+func (r *Repository) ReturnMovementDetails(ctx context.Context, exec DBTX, debitNoteID string) ([]ReturnMovementDetail, error) {
+	rows, err := exec.Query(ctx, `SELECT d.item_type, d.product_id, d.ingredient_id, d.quantity::text,
+		COALESCE(d.unit_cost, 0)::text, d.batch_id::text
+		FROM inventory.stock_movements sm
+		JOIN inventory.stock_movement_details d ON d.stock_movement_id = sm.id
+		WHERE sm.source_document_type = 'DEBIT_NOTE' AND sm.source_document_id = $1::uuid
+		  AND sm.movement_type = 'PURCHASE_RETURN'
+		ORDER BY d.created_at, d.id`, debitNoteID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil mutasi retur nota debit: %w", err)
+	}
+	defer rows.Close()
+	out := make([]ReturnMovementDetail, 0)
+	for rows.Next() {
+		var line ReturnMovementDetail
+		var qty, cost string
+		if err := rows.Scan(&line.ItemType, &line.ProductID, &line.IngredientID, &qty, &cost, &line.BatchID); err != nil {
+			return nil, err
+		}
+		line.Quantity = dec(qty)
+		line.UnitCost = dec(cost)
+		out = append(out, line)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) IncreaseBatchStock(ctx context.Context, exec DBTX, batchID string, outletID int, quantity decimal.Decimal) error {
+	tag, err := exec.Exec(ctx, `UPDATE inventory.batch_stocks
+		SET quantity = quantity + $3, updated_at = NOW()
+		WHERE batch_id = $1::uuid AND outlet_id = $2`, batchID, outletID, quantity)
+	if err != nil {
+		return fmt.Errorf("pulihkan saldo batch: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: saldo batch untuk pemulihan tidak ditemukan", ErrInvalidState)
+	}
+	return nil
+}
+
+func (r *Repository) IncreaseProductStock(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int,
+	outletID int, quantity decimal.Decimal) error {
+	var tag interface{ RowsAffected() int64 }
+	var err error
+	if itemType == "PRODUCT" {
+		t, e := exec.Exec(ctx, `UPDATE inventory.product_stocks
+			SET quantity = quantity + $1, updated_at = NOW()
+			WHERE product_id = $2 AND outlet_id = $3 AND location_code = 'MAIN'`,
+			quantity, *productID, outletID)
+		tag, err = t, e
+	} else {
+		t, e := exec.Exec(ctx, `UPDATE inventory.product_stocks
+			SET quantity = quantity + $1, updated_at = NOW()
+			WHERE ingredient_id = $2 AND outlet_id = $3 AND location_code = 'MAIN'`,
+			quantity, *ingredientID, outletID)
+		tag, err = t, e
+	}
+	if err != nil {
+		return fmt.Errorf("pulihkan saldo stok cabang: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: saldo stok cabang untuk pemulihan tidak ditemukan", ErrInvalidState)
+	}
+	return nil
+}
+
+func (r *Repository) RestoreValuationLayer(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int,
+	outletID int, batchID string, quantity, unitCost decimal.Decimal) error {
+	if !quantity.GreaterThan(decimal.Zero) {
+		return nil
+	}
+	if _, err := exec.Exec(ctx, `INSERT INTO inventory.valuation_layers
+		(item_type, product_id, ingredient_id, outlet_id, batch_id, quantity_remaining, unit_cost, valuation_method, received_at)
+		VALUES ($1, $2, $3, $4, $5::uuid, $6, $7, 'FIFO', NOW())`,
+		itemType, productID, ingredientID, outletID, batchID, quantity, unitCost); err != nil {
+		return fmt.Errorf("pulihkan lapisan valuasi retur: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) InsertReturnReversalStockMovement(ctx context.Context, exec DBTX, number, idempotencyKey string,
+	outletID int, debitNoteID, referenceNumber, actorID string, notes *string) (string, error) {
+	var id string
+	if err := exec.QueryRow(ctx, `INSERT INTO inventory.stock_movements
+		(movement_number, idempotency_key, outlet_id, movement_type, source_document_type, source_document_id,
+		 reference_number, created_by_user_id, notes)
+		VALUES ($1, NULLIF($2, ''), $3, 'PURCHASE_RETURN_REVERSAL', 'DEBIT_NOTE', $4::uuid, $5, $6::uuid, $7)
+		RETURNING id::text`, number, idempotencyKey, outletID, debitNoteID, referenceNumber, actorID, notes).Scan(&id); err != nil {
+		return "", fmt.Errorf("catat mutasi pembalikan retur pembelian: %w", err)
+	}
+	return id, nil
+}
+
+// ReleaseRejectedResolvedQuantity returns consumed rejected quantities back to
+// a goods receipt item after its debit note is rejected or cancelled.
+func (r *Repository) ReleaseRejectedResolvedQuantity(ctx context.Context, exec DBTX, receiptItemID string, quantity decimal.Decimal) error {
+	if _, err := exec.Exec(ctx, `UPDATE purchasing.goods_receipt_items
+		SET rejected_resolved_quantity = GREATEST(rejected_resolved_quantity - $2, 0)
+		WHERE id = $1::uuid`, receiptItemID, quantity); err != nil {
+		return fmt.Errorf("pulihkan kuantitas ditolak GRN: %w", err)
 	}
 	return nil
 }

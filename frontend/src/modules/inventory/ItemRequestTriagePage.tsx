@@ -291,7 +291,7 @@ function ItemRequestTriageContent() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1280px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <th className="w-10 px-3 py-3">
@@ -308,7 +308,11 @@ function ItemRequestTriageContent() {
                   <th className="px-3 py-3">Cabang Peminta</th>
                   <th className="px-3 py-3">Urgensi</th>
                   <th className="px-3 py-3 text-right">Diminta</th>
-                  <th className="px-3 py-3 text-right">Sisa</th>
+                  <th className="px-3 py-3 text-right">Diproses</th>
+                  <th className="px-3 py-3 text-right">Diterima Baik</th>
+                  <th className="px-3 py-3 text-right">Rusak / Hilang</th>
+                  <th className="px-3 py-3 text-right">Belum Diproses</th>
+                  <th className="px-3 py-3 text-right">Sisa Kebutuhan Riil</th>
                   <th className="px-3 py-3 text-right">Real ATP Pusat</th>
                   <th className="px-3 py-3">Status</th>
                   <th className="px-3 py-3 text-right">Aksi</th>
@@ -317,6 +321,11 @@ function ItemRequestTriageContent() {
               <tbody>
                 {rows.map((row) => {
                   const shortage = Math.max(0, row.quantity_remaining - row.real_atp)
+                  const processed = row.quantity_processed ?? row.quantity_transferred ?? 0
+                  const good = row.quantity_good ?? row.quantity_delivered ?? 0
+                  const damaged = row.quantity_damaged ?? 0
+                  const unprocessed = row.belum_diproses ?? Math.max(0, row.quantity_requested - processed)
+                  const remainingReal = row.sisa_kebutuhan ?? Math.max(0, row.quantity_requested - good)
                   return (
                     <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
                       <td className="px-3 py-3">
@@ -351,7 +360,22 @@ function ItemRequestTriageContent() {
                         </Badge>
                       </td>
                       <td className="px-3 py-3 text-right text-xs">{formatNumber(row.quantity_requested)} {row.unit_code}</td>
-                      <td className="px-3 py-3 text-right text-xs font-semibold">{formatNumber(row.quantity_remaining)}</td>
+                      <td className="px-3 py-3 text-right text-xs">{formatNumber(processed)}</td>
+                      <td className="px-3 py-3 text-right text-xs font-semibold text-emerald-600 dark:text-emerald-400">{formatNumber(good)}</td>
+                      <td className="px-3 py-3 text-right text-xs">
+                        <span className={damaged > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-[var(--text-secondary)]'}>
+                          {formatNumber(damaged)}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right text-xs font-semibold">{formatNumber(unprocessed)}</td>
+                      <td className="px-3 py-3 text-right text-xs">
+                        <span className="font-semibold text-[var(--text-primary)]">{formatNumber(remainingReal)}</span>
+                        {damaged > 0 && (
+                          <span className="mt-0.5 block text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                            +{formatNumber(damaged)} Defisit Transit
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-3 text-right text-xs">
                         <span className={row.real_atp > 0 ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-secondary)]'}>
                           {formatNumber(row.real_atp)}
@@ -750,7 +774,15 @@ function FulfillModal({
       <div className="space-y-4">
         <MetaList>
           <MetaItem label="Item Diminta" value={`${line.item_name} (${line.item_code})`} />
-          <MetaItem label="Diminta" value={`${formatNumber(line.quantity_remaining)} ${line.unit_code}`} />
+          <MetaItem label="Diminta" value={`${formatNumber(line.quantity_requested)} ${line.unit_code}`} />
+          <MetaItem label="Diproses" value={formatNumber(line.quantity_processed ?? line.quantity_transferred ?? 0)} />
+          <MetaItem label="Diterima Baik" value={formatNumber(line.quantity_good ?? line.quantity_delivered ?? 0)} />
+          <MetaItem label="Rusak / Hilang" value={formatNumber(line.quantity_damaged ?? 0)} />
+          <MetaItem label="Belum Diproses" value={formatNumber(line.belum_diproses ?? 0)} />
+          <MetaItem
+            label="Sisa Kebutuhan Riil"
+            value={`${formatNumber(line.sisa_kebutuhan ?? 0)}${(line.quantity_damaged ?? 0) > 0 ? ` (+${formatNumber(line.quantity_damaged ?? 0)} Defisit Transit)` : ''}`}
+          />
           <MetaItem label="Real ATP Pusat" value={formatNumber(line.real_atp)} />
           <MetaItem label="Status" value={itemRequestStatusLabel(line.status)} />
         </MetaList>

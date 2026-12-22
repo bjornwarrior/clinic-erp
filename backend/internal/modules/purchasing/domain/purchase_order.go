@@ -20,8 +20,10 @@ type PurchaseOrderRow struct {
 	PurchaseRequestNumbers         []string                 `json:"purchase_request_numbers"`
 	CurrencyCode                   string                   `json:"currency_code"`
 	ExchangeRate                   decimal.Decimal          `json:"exchange_rate"`
+	GrossAmount                    decimal.Decimal          `json:"gross_amount"`
 	SubtotalAmount                 decimal.Decimal          `json:"subtotal_amount"`
 	DiscountAmount                 decimal.Decimal          `json:"discount_amount"`
+	ItemDiscountAmount             decimal.Decimal          `json:"item_discount_amount"`
 	TaxAmount                      decimal.Decimal          `json:"tax_amount"`
 	TotalAmount                    decimal.Decimal          `json:"total_amount"`
 	Status                         string                   `json:"status"`
@@ -49,6 +51,13 @@ type PurchaseOrderRow struct {
 	ItemCount                      int                      `json:"item_count"`
 	TotalQuantityOrdered           decimal.Decimal          `json:"total_quantity_ordered"`
 	TotalQuantityReceived          decimal.Decimal          `json:"total_quantity_received"`
+	TotalOrderedQty                decimal.Decimal          `json:"total_ordered_qty"`
+	TotalReceivedQty               decimal.Decimal          `json:"total_received_qty"`
+	TotalRemainingQty              decimal.Decimal          `json:"total_remaining_qty"`
+	ShipmentID                     *string                  `json:"shipment_id"`
+	HasActiveGRN                   bool                     `json:"has_active_grn"`
+	GRNID                          *string                  `json:"grn_id"`
+	GRNNumber                      *string                  `json:"grn_number"`
 	StatusLabel                    string                   `json:"status_label,omitempty"`
 	HasDeliveryFreight             bool                     `json:"has_delivery_freight"`
 	DeliveryFreightTotal           decimal.Decimal          `json:"delivery_freight_total"`
@@ -108,11 +117,18 @@ type PurchaseOrderItemRow struct {
 	UnitName              string          `json:"unit_name"`
 	QuantityOrdered       decimal.Decimal `json:"quantity_ordered"`
 	UnitPrice             decimal.Decimal `json:"unit_price"`
+	GrossAmount           decimal.Decimal `json:"gross_amount"`
 	DiscountAmount        decimal.Decimal `json:"discount_amount"`
+	DiscountPercent       decimal.Decimal `json:"discount_percent"`
 	TaxRate               decimal.Decimal `json:"tax_rate"`
 	TaxAmount             decimal.Decimal `json:"tax_amount"`
 	SubtotalAmount        decimal.Decimal `json:"subtotal_amount"`
+	LineTotal             decimal.Decimal `json:"line_total"`
 	QuantityReceived      decimal.Decimal `json:"quantity_received"`
+	QuantityAccepted      decimal.Decimal `json:"quantity_accepted"`
+	QuantityRejected      decimal.Decimal `json:"quantity_rejected"`
+	RejectedSettledQty    decimal.Decimal `json:"rejected_settled_qty"`
+	RejectedUnsettledQty  decimal.Decimal `json:"rejected_unsettled_qty"`
 	RemainingQuantity     decimal.Decimal `json:"remaining_quantity"`
 	BuyerCompanyID        int             `json:"buyer_company_id"`
 	WeightGram            decimal.Decimal `json:"weight_gram"`
@@ -135,10 +151,13 @@ type PurchaseOrderItemInput struct {
 	UnitID                int             `json:"unit_id"`
 	QuantityOrdered       decimal.Decimal `json:"quantity_ordered"`
 	UnitPrice             decimal.Decimal `json:"unit_price"`
+	GrossAmount           decimal.Decimal `json:"gross_amount"`
 	DiscountAmount        decimal.Decimal `json:"discount_amount"`
+	DiscountPercent       decimal.Decimal `json:"discount_percent"`
 	TaxRate               decimal.Decimal `json:"tax_rate"`
 	TaxAmount             decimal.Decimal `json:"tax_amount"`
 	SubtotalAmount        decimal.Decimal `json:"subtotal_amount"`
+	LineTotal             decimal.Decimal `json:"line_total"`
 	BuyerCompanyID        int             `json:"buyer_company_id"`
 }
 

@@ -32,11 +32,14 @@ func mapJournalError(err error) error {
 }
 
 // postWriteOffJournal records WRITE_OFF_APPROVE when an approved write-off
-// deducts inventory: write-off expense is debited and inventory/fixed asset is
-// credited per item type inside the caller's transaction.
+// deducts inventory, or when a delivered-in-transit device (DELIVERY_POD) is
+// retired from the fixed-asset register. GRN QC rejection destroy-on-site stays
+// journal-free because goods never entered inventory. Write-off expense is
+// debited and inventory/fixed asset is credited per item type inside the
+// caller's transaction.
 func (s *Service) postWriteOffJournal(ctx context.Context, tx repository.DBTX, row *domain.StockWriteOffRow,
 	lossByType map[string]decimal.Decimal, totalLoss decimal.Decimal, actorID string) error {
-	if !row.DeductsInventory {
+	if !row.DeductsInventory && row.SourceType != "DELIVERY_POD" {
 		return nil
 	}
 	totalLoss = totalLoss.Round(4)

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ClipboardList, FileCheck2, Pencil, Plus, Search, Send, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -102,7 +103,9 @@ function confirmCopy(action: RequestAction, row: PurchaseRequestRow): ConfirmCop
       return {
         title: `Batalkan ${number}?`,
         description:
-          'Dokumen akan dibatalkan dan keluar dari alur persetujuan. Tindakan ini tidak menghapus riwayat, namun permintaan tidak dapat diproses kembali.',
+          row.status === 'APPROVED'
+            ? 'Permintaan yang sudah disetujui namun belum memiliki PO aktif dapat dibatalkan. Alokasi ke Triage Item Request akan dilepas kembali sehingga kuantitas dapat diproses ulang. Alasan pembatalan wajib diisi.'
+            : 'Dokumen akan dibatalkan dan keluar dari alur persetujuan. Tindakan ini tidak menghapus riwayat, namun permintaan tidak dapat diproses kembali.',
         confirmLabel: 'Batalkan Permintaan',
         tone: 'danger',
         withReason: true,
@@ -162,6 +165,8 @@ function PurchaseRequestsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams] = useSearchParams()
+  const searchParam = searchParams.get('search') ?? ''
 
   const [departmentId, setDepartmentId] = useState<number | ''>('')
   const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
@@ -169,7 +174,10 @@ function PurchaseRequestsContent() {
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(searchParam)
+  useEffect(() => {
+    if (searchParam) setSearch(searchParam)
+  }, [searchParam])
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -210,6 +218,8 @@ function PurchaseRequestsContent() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-requests'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
+    void queryClient.invalidateQueries({ queryKey: ['item-request-triage'] })
+    void queryClient.invalidateQueries({ queryKey: ['item-requests'] })
   }
 
   const actionMutation = useMutation({
@@ -567,13 +577,18 @@ function PurchaseRequestsContent() {
                             </Button>
                           </PermissionGuard>
                         )}
-                        {(row.status === 'DRAFT' || row.status === 'SUBMITTED') && (
+                        {(row.status === 'DRAFT' || row.status === 'SUBMITTED' || (row.status === 'APPROVED' && !row.has_active_po)) && (
                           <PermissionGuard permission="purchasing:request:create">
                             <Button variant="ghost" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
                               <Trash2 className="h-3.5 w-3.5" />
-                              Batalkan
+                              Batalkan PR
                             </Button>
                           </PermissionGuard>
+                        )}
+                        {row.has_active_po && row.status !== 'CANCELLED' && (
+                          <span className="max-w-[210px] text-right text-[10px] leading-snug text-[var(--text-secondary)]">
+                            Sudah diproses menjadi PO — batalkan PO terkait terlebih dahulu.
+                          </span>
                         )}
                       </div>
                     </td>

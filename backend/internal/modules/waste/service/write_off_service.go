@@ -123,7 +123,7 @@ func (s *Service) prepareWriteOff(ctx context.Context, exec repository.DBTX, inp
 		resolvedWasteTypeID := wasteTypeID
 		preparedItem.WasteTypeID = &resolvedWasteTypeID
 
-		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, exec, preparedItem, input.OutletID)
+		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, exec, preparedItem, input.OutletID, false)
 		if err != nil {
 			return nil, err
 		}
@@ -364,7 +364,7 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 						return err
 					}
 				}
-				unitCost, loss, err := s.repo.ConsumeWriteOffValuation(ctx, tx, it, row.OutletID)
+				unitCost, loss, err := s.repo.ConsumeWriteOffValuation(ctx, tx, it, row.OutletID, row.SourceType == "DELIVERY_POD")
 				if err != nil {
 					return err
 				}
@@ -400,7 +400,10 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 						return err
 					}
 				}
-				totalLoss = totalLoss.Add(it.TotalLoss)
+				loss := it.TotalLoss
+				totalLoss = totalLoss.Add(loss)
+				itemTypeKey := strings.ToUpper(strings.TrimSpace(it.ItemType))
+				lossByType[itemTypeKey] = lossByType[itemTypeKey].Add(loss)
 				totalWeight = totalWeight.Add(it.EstimatedWeight)
 				if firstItemName == "" {
 					firstItemName = it.ItemName
@@ -659,7 +662,7 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		}
 		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, tx, domain.StockWriteOffItemInput{
 			ItemType: itemType, ProductID: batch.ProductID, IngredientID: batch.IngredientID, BatchID: batch.BatchID,
-		}, input.OutletID)
+		}, input.OutletID, input.SourceType == "DELIVERY_POD")
 		if err != nil {
 			return nil, err
 		}

@@ -57,6 +57,7 @@ LEFT JOIN master.vendors v ON v.id = s.vendor_id
 LEFT JOIN iam.users cu ON cu.id = s.created_by_user_id
 LEFT JOIN inventory.stock_transfers st ON s.reference_type = 'STOCK_TRANSFER' AND st.id = s.reference_id
 LEFT JOIN purchasing.purchase_orders po ON s.reference_type = 'PURCHASE_ORDER' AND po.id = s.reference_id
+LEFT JOIN purchasing.purchase_orders po_ship ON po_ship.shipment_id = s.id
 LEFT JOIN purchasing.goods_receipts gr ON s.reference_type = 'GOODS_RECEIPT' AND gr.id = s.reference_id
 LEFT JOIN purchasing.debit_notes dn ON s.reference_type = 'DEBIT_NOTE' AND dn.id = s.reference_id`
 
@@ -87,6 +88,49 @@ const shipmentBillingBillNumberExpr = `(SELECT vb.vendor_bill_number FROM purcha
 	WHERE vbs.shipment_id = s.id AND vbs.is_active = TRUE AND vb.payment_status <> 'CANCELLED'
 	ORDER BY vbs.created_at DESC LIMIT 1)`
 
+const shipmentActiveGRNIDExpr = `(SELECT gr2.id::text FROM purchasing.goods_receipts gr2
+	WHERE gr2.shipment_id = s.id AND gr2.status <> 'CANCELLED'
+	ORDER BY gr2.created_at DESC LIMIT 1)`
+
+const shipmentActiveGRNNumberExpr = `(SELECT gr2.goods_receipt_number FROM purchasing.goods_receipts gr2
+	WHERE gr2.shipment_id = s.id AND gr2.status <> 'CANCELLED'
+	ORDER BY gr2.created_at DESC LIMIT 1)`
+
+const shipmentActiveGRNExistExpr = `EXISTS (SELECT 1 FROM purchasing.goods_receipts gr2
+	WHERE gr2.shipment_id = s.id AND gr2.status <> 'CANCELLED')`
+
+const shipmentRelatedPOIDExpr = `COALESCE(po.id, po_ship.id)`
+
+const shipmentPOOrderedQtyExpr = `COALESCE((SELECT SUM(poi.quantity_ordered)
+	FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = ` + shipmentRelatedPOIDExpr + `), 0)`
+
+const shipmentPOReceivedQtyExpr = `COALESCE((SELECT SUM(COALESCE((
+	SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri
+	JOIN purchasing.goods_receipts grx ON grx.id = gri.goods_receipt_id
+	WHERE gri.purchase_order_item_id = poi.id AND grx.status NOT IN ('DRAFT', 'CANCELLED')), 0))
+	FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = ` + shipmentRelatedPOIDExpr + `), 0)`
+
+const shipmentPORemainingQtyExpr = `COALESCE((SELECT SUM(GREATEST(
+	poi.quantity_ordered
+	- COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri
+		JOIN purchasing.goods_receipts grx ON grx.id = gri.goods_receipt_id
+		WHERE gri.purchase_order_item_id = poi.id AND grx.status NOT IN ('DRAFT', 'CANCELLED')), 0)
+	- LEAST(
+		COALESCE((SELECT SUM(dni.quantity_returned) FROM purchasing.debit_note_items dni
+			JOIN purchasing.debit_notes dnx ON dnx.id = dni.debit_note_id
+			JOIN purchasing.goods_receipts grx ON grx.id = dnx.goods_receipt_id
+			WHERE grx.purchase_order_id = ` + shipmentRelatedPOIDExpr + ` AND grx.status <> 'CANCELLED'
+			  AND dnx.status NOT IN ('DRAFT', 'REJECTED_BY_VENDOR', 'CANCELLED') AND dni.batch_id IS NULL
+			  AND dni.item_type = poi.item_type
+			  AND COALESCE(dni.product_id, 0) = COALESCE(poi.product_id, 0)
+			  AND COALESCE(dni.ingredient_id, 0) = COALESCE(poi.ingredient_id, 0)), 0),
+		COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri
+			JOIN purchasing.goods_receipts grx ON grx.id = gri.goods_receipt_id
+			WHERE gri.purchase_order_item_id = poi.id AND grx.status NOT IN ('DRAFT', 'CANCELLED')), 0)
+	),
+	0))
+	FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = ` + shipmentRelatedPOIDExpr + `), 0)`
+
 const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number, s.company_id, c.name,
 	s.reference_type, s.reference_id::text, ` + shipmentReferenceExpr + `, s.shipment_scope,
 	s.courier_id, cr.name, cr.courier_type, s.driver_name, s.driver_phone, s.vehicle_plate_number, s.vehicle_type,
@@ -98,7 +142,9 @@ const shipmentSelect = `SELECT s.id::text, s.shipment_number, s.tracking_number,
 	s.notes, s.created_by_user_id::text, cu.full_name, s.created_at, s.updated_at,
 	` + shipmentFreightExpr + `,
 	(SELECT COUNT(*)::int FROM delivery.shipment_items si WHERE si.shipment_id = s.id),
-	` + shipmentActiveClaimExpr + `, ` + shipmentBillingBillIDExpr + `, ` + shipmentBillingBillNumberExpr + `
+	` + shipmentActiveClaimExpr + `, ` + shipmentBillingBillIDExpr + `, ` + shipmentBillingBillNumberExpr + `,
+	` + shipmentActiveGRNExistExpr + `, ` + shipmentActiveGRNIDExpr + `, ` + shipmentActiveGRNNumberExpr + `,
+	` + shipmentPOOrderedQtyExpr + `::text, ` + shipmentPOReceivedQtyExpr + `::text, ` + shipmentPORemainingQtyExpr + `::text
 	` + shipmentBase
 
 var shipmentSortColumns = map[string]string{
@@ -203,6 +249,7 @@ func scanShipment(row pgx.Row) (*domain.ShipmentRow, error) {
 	var s domain.ShipmentRow
 	var weight, volume, freight string
 	var billed bool
+	var orderedQty, receivedQty, remainingQty string
 	if err := row.Scan(&s.ID, &s.ShipmentNumber, &s.TrackingNumber, &s.CompanyID, &s.CompanyName,
 		&s.ReferenceType, &s.ReferenceID, &s.ReferenceNumber, &s.ShipmentScope,
 		&s.CourierID, &s.CourierName, &s.CourierType, &s.DriverName, &s.DriverPhone, &s.VehiclePlateNumber, &s.VehicleType,
@@ -212,12 +259,17 @@ func scanShipment(row pgx.Row) (*domain.ShipmentRow, error) {
 		&s.Status, &s.ShippedAt, &s.EstimatedArrivalAt, &s.DeliveredAt,
 		&weight, &volume, &s.TotalPackages, &s.Notes, &s.CreatedByUserID, &s.CreatedByName,
 		&s.CreatedAt, &s.UpdatedAt, &freight, &s.ItemCount,
-		&billed, &s.FreightBillID, &s.FreightBillNumber); err != nil {
+		&billed, &s.FreightBillID, &s.FreightBillNumber,
+		&s.HasActiveGRN, &s.GRNID, &s.GRNNumber,
+		&orderedQty, &receivedQty, &remainingQty); err != nil {
 		return nil, err
 	}
 	s.TotalWeightGram = dec(weight)
 	s.TotalVolumeCubicCentimeter = dec(volume)
 	s.TotalShippingCost = dec(freight)
+	s.TotalOrderedQty = dec(orderedQty)
+	s.TotalReceivedQty = dec(receivedQty)
+	s.TotalRemainingQty = dec(remainingQty)
 	if billed {
 		s.BillingStatus = "BILLED"
 		s.BillingStatusLabel = "Sudah Ditagih"
@@ -1058,9 +1110,33 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 			` + fmt.Sprintf(deviceNameExpr, "poi", "poi") + `,
 			poi.unit_id, COALESCE(u.code, ''),
 			NULL::text, NULL::varchar, NULL::text,
-			poi.quantity_ordered::float8, poi.quantity_received::float8,
-			GREATEST(poi.quantity_ordered - poi.quantity_received, 0)::float8,
-			poi.unit_price::float8,
+			poi.quantity_ordered::float8,
+			COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri
+				JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id
+				WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)::float8,
+			GREATEST(
+				poi.quantity_ordered
+				- COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri
+					JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id
+					WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)
+				- LEAST(
+					COALESCE((SELECT SUM(dni.quantity_returned) FROM purchasing.debit_note_items dni
+						JOIN purchasing.debit_notes dn ON dn.id = dni.debit_note_id
+						JOIN purchasing.goods_receipts gr ON gr.id = dn.goods_receipt_id
+						WHERE gr.purchase_order_id = poi.purchase_order_id AND gr.status <> 'CANCELLED'
+						  AND dn.status NOT IN ('DRAFT', 'REJECTED_BY_VENDOR', 'CANCELLED') AND dni.batch_id IS NULL
+						  AND dni.item_type = poi.item_type
+						  AND COALESCE(dni.product_id, 0) = COALESCE(poi.product_id, 0)
+						  AND COALESCE(dni.ingredient_id, 0) = COALESCE(poi.ingredient_id, 0)), 0),
+					COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri
+						JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id
+						WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)
+				),
+				0
+			)::float8,
+			(CASE WHEN poi.quantity_ordered > 0
+				THEN GREATEST(poi.quantity_ordered * poi.unit_price - poi.discount_amount, 0) / poi.quantity_ordered
+				ELSE poi.unit_price END)::float8,
 			COALESCE(p.weight_gram, i.weight_gram, 0)::float8,
 			COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::float8
 			FROM purchasing.purchase_order_items poi
@@ -1102,7 +1178,9 @@ func (r *Repository) GetReferenceDetail(ctx context.Context, referenceType, refe
 			gri.batch_id::text, gri.batch_number, gri.expiry_date::text,
 			gri.quantity_received::float8, gri.quantity_accepted::float8,
 			GREATEST(gri.quantity_received - gri.quantity_accepted, 0)::float8,
-			COALESCE(poi.unit_price, 0)::float8,
+			(CASE WHEN poi.quantity_ordered > 0
+				THEN GREATEST(poi.quantity_ordered * poi.unit_price - poi.discount_amount, 0) / poi.quantity_ordered
+				ELSE COALESCE(poi.unit_price, 0) END)::float8,
 			COALESCE(p.weight_gram, i.weight_gram, 0)::float8,
 			COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::float8
 			FROM purchasing.goods_receipt_items gri

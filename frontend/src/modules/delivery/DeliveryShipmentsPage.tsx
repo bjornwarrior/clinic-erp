@@ -64,6 +64,8 @@ import type {
   ShipmentInput,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { EvidencePhotoUploader } from '../../components/ui/EvidencePhotoUploader'
+import { fileUrl } from '../hr/utils/fileUrl'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
@@ -588,13 +590,22 @@ function ShipmentDetailModal({
       footer={
         <div className="flex flex-wrap justify-end gap-2">
           <LineageLinkButton documentType="SHIPMENT" documentId={shipment.id} />
-          {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && (
+          {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && !shipment.has_active_grn && (
             <Link
               to={`/purchasing/receipts?purchase_order_id=${shipment.reference_id}&shipment_id=${shipment.id}`}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--primary)]/30 bg-[var(--primary-soft-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:border-[var(--primary)]"
             >
               <PackageCheck className="h-4 w-4" />
               Lanjut Buat Penerimaan Barang (GRN)
+            </Link>
+          )}
+          {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && shipment.has_active_grn && (
+            <Link
+              to={`/purchasing/receipts?search=${encodeURIComponent(shipment.grn_number ?? '')}`}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+            >
+              <Badge tone="success">GRN Tercatat</Badge>
+              <span className="font-mono">{shipment.grn_number ?? 'Lihat GRN'}</span>
             </Link>
           )}
           {shipment.courier_type === 'EXTERNAL' && shipment.status !== 'CANCELLED' && (shipment.billing_status ?? 'UNBILLED') !== 'BILLED' && freightTotal > 0 && (
@@ -607,6 +618,15 @@ function ShipmentDetailModal({
                 Buat Faktur Ekspedisi
               </Button>
             </PermissionGuard>
+          )}
+          {shipment.courier_type === 'EXTERNAL' && (shipment.billing_status ?? 'UNBILLED') === 'BILLED' && shipment.freight_bill_number && (
+            <Link
+              to={`/purchasing/bills?search=${encodeURIComponent(shipment.freight_bill_number)}`}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-card)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--primary)]"
+            >
+              <Badge tone="success">Ditagih</Badge>
+              <span className="font-mono">{shipment.freight_bill_number}</span>
+            </Link>
           )}
           {canManifest && (
             <Button variant="secondary" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate({ action: 'manifest' })}>
@@ -645,6 +665,50 @@ function ShipmentDetailModal({
       }
     >
       <div className="space-y-4">
+        <section
+          aria-label="Dokumen Terkait"
+          className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/20 px-4 py-3"
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Dokumen Terkait</h3>
+            <Link
+              to={`/supply-chain/lineage?type=SHIPMENT&id=${shipment.id}`}
+              className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+            >
+              Lihat Alur Dokumen
+            </Link>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {shipment.reference_type === 'PURCHASE_ORDER' && shipment.reference_number && (
+              <Link
+                to={`/purchasing/orders?search=${encodeURIComponent(shipment.reference_number)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--primary)]"
+              >
+                {shipment.reference_number}
+              </Link>
+            )}
+            {shipment.has_active_grn && shipment.grn_number && (
+              <Link
+                to={`/purchasing/receipts?search=${encodeURIComponent(shipment.grn_number)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                {shipment.grn_number}
+              </Link>
+            )}
+            {shipment.freight_bill_number && (
+              <Link
+                to={`/purchasing/bills?search=${encodeURIComponent(shipment.freight_bill_number)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+              >
+                {shipment.freight_bill_number}
+              </Link>
+            )}
+            {!shipment.grn_number && !shipment.freight_bill_number && shipment.reference_type !== 'PURCHASE_ORDER' && (
+              <span className="text-[11px] text-[var(--text-secondary)]">Belum ada dokumen turunan yang tertaut.</span>
+            )}
+          </div>
+        </section>
+
         <MetaList>
           <MetaItem label="Cakupan" value={labelOf(SHIPMENT_SCOPE_LABELS, shipment.shipment_scope)} />
           <MetaItem label="Referensi" value={`${labelOf(REFERENCE_TYPE_LABELS, shipment.reference_type)} · ${shipment.reference_number}`} />
@@ -695,7 +759,8 @@ function ShipmentDetailModal({
                   <th className="px-3 py-2 text-right">Dikirim</th>
                   <th className="px-3 py-2 text-right">Diterima</th>
                   <th className="px-3 py-2 text-right">Rusak</th>
-                  <th className="px-3 py-2 text-right">Nilai Satuan</th>
+                  <th className="px-3 py-2 text-right">Nilai Satuan (Neto)</th>
+                  <th className="px-3 py-2 text-right">Nilai Barang (Neto)</th>
                 </tr>
               </thead>
               <tbody>
@@ -715,10 +780,29 @@ function ShipmentDetailModal({
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_shipped)} {item.unit_code}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_received)}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_damaged)}</td>
-                    <td className="px-3 py-2 text-right">{formatRupiah(item.unit_value_amount)}</td>
+                    <td className="px-3 py-2 text-right">
+                      {formatRupiah(item.unit_value_amount)}
+                      <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">Setelah diskon PO (tanpa PPN)</span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold">
+                      {formatRupiah(toNumber(item.unit_value_amount) * toNumber(item.quantity_shipped))}
+                    </td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40 text-xs font-semibold">
+                  <td colSpan={6} className="px-3 py-2 text-right text-[var(--text-secondary)]">Total Nilai Barang (Neto)</td>
+                  <td className="px-3 py-2 text-right">
+                    {formatRupiah(
+                      (shipment.items ?? []).reduce(
+                        (sum, item) => sum + toNumber(item.unit_value_amount) * toNumber(item.quantity_shipped),
+                        0,
+                      ),
+                    )}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </section>
@@ -805,14 +889,11 @@ function ShipmentDetailModal({
             {shipment.proof_of_delivery.damage_evidence_photo_url && (
               <div className="mt-3 space-y-1">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Foto Bukti Kerusakan</p>
-                <a
-                  href={shipment.proof_of_delivery.damage_evidence_photo_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block text-xs font-semibold text-[var(--accent-primary)] underline"
-                >
-                  Lihat foto bukti kerusakan
-                </a>
+                <img
+                  src={fileUrl(shipment.proof_of_delivery.damage_evidence_photo_url)}
+                  alt="Foto bukti kerusakan"
+                  className="h-28 w-28 rounded-xl border border-[var(--border-card)] object-cover"
+                />
               </div>
             )}
             {(shipment.write_offs ?? []).length > 0 && (
@@ -1079,13 +1160,13 @@ function DeliverModal({
             pemusnahan stok di lokasi tujuan.
           </Alert>
         )}
-        <Field label={anyDamaged ? 'URL Foto Bukti Kerusakan' : 'URL Foto Bukti Kerusakan (opsional)'} required={anyDamaged}>
-          <TextInput
-            value={damagePhoto}
-            onChange={(event) => setDamagePhoto(event.target.value)}
-            placeholder={anyDamaged ? 'Tempel tautan foto kerusakan barang' : 'Opsional bila tidak ada barang rusak'}
-          />
-        </Field>
+        <EvidencePhotoUploader
+          label="Foto Bukti Kerusakan"
+          value={damagePhoto}
+          onChange={setDamagePhoto}
+          required={anyDamaged}
+          hint={anyDamaged ? 'Unggah foto barang rusak (JPG/PNG/WEBP, maks. 5MB).' : 'Opsional bila tidak ada barang rusak.'}
+        />
       </div>
     </Modal>
   )

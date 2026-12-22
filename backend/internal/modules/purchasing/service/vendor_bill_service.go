@@ -171,6 +171,7 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 	// before posting the journal so the goods bill journal can split between
 	// the accrual and the 5400 freight expense/variance account.
 	freightAccrual := decimal.Zero
+	freightAccrualByOutlet := map[int]decimal.Decimal{}
 	shipmentID := ""
 	if input.ShippingFeeAmount.GreaterThan(decimal.Zero) {
 		shipmentID, err = s.repo.ResolvePurchaseOrderShipmentID(ctx, tx, input.PurchaseOrderID)
@@ -191,6 +192,11 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 					return "", err
 				}
 				freightAccrual = remaining
+				byOutlet, err := s.accrualByOutletForShipment(ctx, tx, input.BuyerCompanyID, shipmentID, match.DestinationOutletID, remaining)
+				if err != nil {
+					return "", err
+				}
+				freightAccrualByOutlet = byOutlet
 			}
 		}
 	}
@@ -222,7 +228,7 @@ func (s *Service) CreateVendorBill(ctx context.Context, input domain.VendorBillI
 		return "", err
 	}
 	if err := s.postVendorBillJournal(ctx, tx, id, number, input.BuyerCompanyID, match.DestinationOutletID, input.VendorID,
-		input.BillDate, input.SubtotalAmount, input.ShippingFeeAmount, input.TaxAmount, input.TotalAmount, freightAccrual, actorID); err != nil {
+		input.BillDate, input.SubtotalAmount, input.ShippingFeeAmount, input.TaxAmount, input.TotalAmount, freightAccrualByOutlet, actorID); err != nil {
 		return "", err
 	}
 
@@ -262,8 +268,8 @@ func (s *Service) RematchVendorBill(ctx context.Context, id, actorID string) err
 	if bill.BillType == "FREIGHT" {
 		return fmt.Errorf("%w: faktur ekspedisi tidak melalui pencocokan tiga arah", ErrInvalidState)
 	}
-	if bill.PaymentStatus == "CANCELLED" {
-		return fmt.Errorf("%w: faktur yang dibatalkan tidak dapat dicocokkan ulang", ErrInvalidState)
+	if bill.PaymentStatus == "CANCELLED" || bill.PaymentStatus == "PAID" {
+		return fmt.Errorf("%w: faktur yang dibatalkan atau sudah lunas tidak dapat dicocokkan ulang", ErrInvalidState)
 	}
 	if bill.MatchStatus == "FORCE_APPROVED" {
 		return fmt.Errorf("%w: faktur yang sudah disetujui paksa tidak dapat dicocokkan ulang", ErrInvalidState)
@@ -308,8 +314,8 @@ func (s *Service) ForceApproveVendorBill(ctx context.Context, id, actorID string
 	if bill.BillType == "FREIGHT" {
 		return fmt.Errorf("%w: faktur ekspedisi tidak melalui persetujuan paksa", ErrInvalidState)
 	}
-	if bill.PaymentStatus == "CANCELLED" {
-		return fmt.Errorf("%w: faktur yang dibatalkan tidak dapat disetujui", ErrInvalidState)
+	if bill.PaymentStatus == "CANCELLED" || bill.PaymentStatus == "PAID" {
+		return fmt.Errorf("%w: faktur yang dibatalkan atau sudah lunas tidak dapat disetujui", ErrInvalidState)
 	}
 	if bill.MatchStatus != "DISCREPANCY" {
 		return fmt.Errorf("%w: hanya faktur berstatus Selisih yang dapat disetujui paksa", ErrInvalidState)

@@ -169,6 +169,41 @@ func (r *Repository) FreightAccrualCreditNet(ctx context.Context, exec DBTX, com
 	return dec(raw), nil
 }
 
+// FreightAccrualCreditByOutlet returns the net POSTED credit on FREIGHT_ACCRUAL
+// grouped by the outlet that recorded the originating freight allocation. This
+// lets vendor bills clear 2110 per branch instead of concentrating it at the
+// invoice issuer outlet.
+func (r *Repository) FreightAccrualCreditByOutlet(ctx context.Context, exec DBTX, companyID int, shipmentID string, accountID int) (map[int]decimal.Decimal, error) {
+	rows, err := exec.Query(ctx, `SELECT l.outlet_id, COALESCE(SUM(l.credit_amount - l.debit_amount), 0)::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines l ON l.journal_entry_id = je.id
+		WHERE je.company_id = $1
+		  AND je.status = 'POSTED'
+		  AND je.source_document_type = 'SHIPMENT'
+		  AND je.source_document_id = $2::uuid
+		  AND l.account_id = $3
+		GROUP BY l.outlet_id
+		ORDER BY l.outlet_id`, companyID, shipmentID, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("hitung akrual ongkos kirim per cabang: %w", err)
+	}
+	defer rows.Close()
+	out := map[int]decimal.Decimal{}
+	for rows.Next() {
+		var outletID int
+		var raw string
+		if err := rows.Scan(&outletID, &raw); err != nil {
+			return nil, err
+		}
+		value, parseErr := decimal.NewFromString(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parsing akrual ongkos kirim per cabang: %w", parseErr)
+		}
+		out[outletID] = value
+	}
+	return out, rows.Err()
+}
+
 // ClaimedFreightAccrual sums active claims of non-cancelled bills on one
 // shipment (including claims recorded by GOODS bills).
 func (r *Repository) ClaimedFreightAccrual(ctx context.Context, exec DBTX, shipmentID string) (decimal.Decimal, error) {

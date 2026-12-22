@@ -193,6 +193,7 @@ func scanVendorBillHeader(row rowScanner) (*domain.VendorBillRow, error) {
 		return nil, err
 	}
 	out.SubtotalAmount = dec(subtotal)
+	out.GrossAmount = out.SubtotalAmount
 	out.TaxAmount = dec(tax)
 	out.ShippingFeeAmount = dec(shipping)
 	out.TotalAmount = dec(total)
@@ -230,6 +231,18 @@ func (r *Repository) getVendorBillTx(ctx context.Context, exec DBTX, id string) 
 		if err != nil {
 			return nil, err
 		}
+		gross := decimal.Zero
+		for _, item := range row.Items {
+			gross = gross.Add(item.LineSubtotal.Add(item.DiscountAmount))
+		}
+		row.GrossAmount = gross.Round(4)
+		row.DiscountAmount = row.GrossAmount.Sub(row.SubtotalAmount).Round(4)
+		if row.DiscountAmount.LessThan(decimal.Zero) {
+			row.DiscountAmount = decimal.Zero
+		}
+	} else {
+		row.GrossAmount = row.SubtotalAmount
+		row.DiscountAmount = decimal.Zero
 	}
 	row.Shipments, err = r.vendorBillShipments(ctx, exec, id)
 	if err != nil {
@@ -281,9 +294,14 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 		}
 		l.item.QuantityOrdered = dec(qty)
 		l.item.UnitPrice = dec(price)
+		l.item.GrossUnitPrice = l.item.UnitPrice
+		l.item.DiscountAmount = dec(discount)
 		l.item.TaxRate = dec(taxRate)
 		l.item.QuantityAccepted = dec(accepted)
 		l.netOrdered = l.item.QuantityOrdered.Mul(l.item.UnitPrice).Sub(dec(discount)).Round(4)
+		if l.item.QuantityOrdered.GreaterThan(decimal.Zero) {
+			l.item.NetUnitPrice = l.netOrdered.Div(l.item.QuantityOrdered).Round(4)
+		}
 		l.item.PurchaseOrderValue = l.netOrdered
 		l.item.QuantityBilled = l.item.QuantityOrdered
 		totalNet = totalNet.Add(l.netOrdered)
@@ -327,6 +345,20 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 		if totalReceived.GreaterThan(decimal.Zero) {
 			l.item.QuantityBilled = l.item.QuantityAccepted
 		}
+		if l.item.QuantityBilled.GreaterThan(decimal.Zero) {
+			l.item.NetUnitPrice = l.item.BilledValue.Div(l.item.QuantityBilled).Round(4)
+		}
+		l.item.LineSubtotal = l.item.BilledValue
+		l.item.DiscountAmount = l.item.QuantityBilled.Mul(l.item.GrossUnitPrice).Sub(l.item.BilledValue).Round(4)
+		if l.item.DiscountAmount.LessThan(decimal.Zero) {
+			l.item.DiscountAmount = decimal.Zero
+		}
+		grossLine := l.item.QuantityBilled.Mul(l.item.GrossUnitPrice)
+		if grossLine.GreaterThan(decimal.Zero) {
+			l.item.DiscountPercent = l.item.DiscountAmount.Mul(decimal.NewFromInt(100)).Div(grossLine).Round(2)
+		}
+		l.item.TaxAmount = l.item.LineSubtotal.Mul(l.item.TaxRate).Div(decimal.NewFromInt(100)).Round(4)
+		l.item.LineTotal = l.item.LineSubtotal.Add(l.item.TaxAmount).Round(4)
 		out = append(out, l.item)
 	}
 	return out, nil

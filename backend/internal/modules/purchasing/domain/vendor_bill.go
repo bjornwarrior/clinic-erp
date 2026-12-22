@@ -28,6 +28,8 @@ type VendorBillRow struct {
 
 	BillDate          string          `json:"bill_date"`
 	DueDate           string          `json:"due_date"`
+	GrossAmount       decimal.Decimal `json:"gross_amount"`
+	DiscountAmount    decimal.Decimal `json:"discount_amount"`
 	SubtotalAmount    decimal.Decimal `json:"subtotal_amount"`
 	TaxAmount         decimal.Decimal `json:"tax_amount"`
 	ShippingFeeAmount decimal.Decimal `json:"shipping_fee_amount"`
@@ -94,8 +96,15 @@ type VendorBillItemComparison struct {
 	UnitID       int             `json:"unit_id"`
 	UnitCode     string          `json:"unit_code"`
 	UnitName     string          `json:"unit_name"`
-	UnitPrice    decimal.Decimal `json:"unit_price"`
-	TaxRate      decimal.Decimal `json:"tax_rate"`
+	UnitPrice       decimal.Decimal `json:"unit_price"`
+	GrossUnitPrice  decimal.Decimal `json:"gross_unit_price"`
+	DiscountAmount  decimal.Decimal `json:"discount_amount"`
+	DiscountPercent decimal.Decimal `json:"discount_percent"`
+	NetUnitPrice    decimal.Decimal `json:"net_unit_price"`
+	LineSubtotal    decimal.Decimal `json:"line_subtotal"`
+	TaxRate         decimal.Decimal `json:"tax_rate"`
+	TaxAmount       decimal.Decimal `json:"tax_amount"`
+	LineTotal       decimal.Decimal `json:"line_total"`
 
 	QuantityOrdered  decimal.Decimal `json:"quantity_ordered"`
 	QuantityAccepted decimal.Decimal `json:"quantity_accepted"`

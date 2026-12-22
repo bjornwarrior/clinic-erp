@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	accountingsvc "github.com/username/project-erp/backend/internal/modules/accounting/service"
+	accountingdomain "github.com/username/project-erp/backend/internal/modules/accounting/domain"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
@@ -403,8 +406,8 @@ func (s *Service) AcceptDebitNote(ctx context.Context, id, actorID string) error
 	if err != nil {
 		return err
 	}
-	if note.Status != "ISSUED_TO_VENDOR" {
-		return fmt.Errorf("%w: hanya nota debit yang sudah diterbitkan yang dapat disetujui vendor", ErrInvalidState)
+	if note.Status != "ISSUED_TO_VENDOR" && note.Status != "DISPUTED" {
+		return fmt.Errorf("%w: hanya nota debit berstatus diterbitkan atau sengketa yang dapat disetujui vendor", ErrInvalidState)
 	}
 	billCredited := false
 	if note.VendorBillID != nil && strings.TrimSpace(*note.VendorBillID) != "" {
@@ -413,7 +416,7 @@ func (s *Service) AcceptDebitNote(ctx context.Context, id, actorID string) error
 		}
 		billCredited = true
 	}
-	if err := s.repo.SetDebitNoteStatus(ctx, tx, note.ID, "ISSUED_TO_VENDOR", "ACCEPTED_BY_VENDOR"); err != nil {
+	if err := s.repo.SetDebitNoteStatus(ctx, tx, note.ID, note.Status, "ACCEPTED_BY_VENDOR"); err != nil {
 		return err
 	}
 	newValues := auditIdentity(map[string]any{
@@ -429,6 +432,213 @@ func (s *Service) AcceptDebitNote(ctx context.Context, id, actorID string) error
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit persetujuan nota debit: %w", err)
+	}
+	return nil
+}
+
+// DisputeDebitNote records a vendor dispute without reversing journals or
+// restoring the bill; the credit remains held while negotiation continues.
+func (s *Service) DisputeDebitNote(ctx context.Context, id, actorID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fmt.Errorf("%w: alasan sengketa wajib diisi", ErrInvalidInput)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	note, err := s.repo.LockDebitNote(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if note.Status != "ISSUED_TO_VENDOR" {
+		return fmt.Errorf("%w: hanya nota debit yang sudah diterbitkan yang dapat ditandai sengketa", ErrInvalidState)
+	}
+	if err := s.repo.MarkDebitNoteDisputed(ctx, tx, note.ID, note.Status, reason); err != nil {
+		return err
+	}
+	newValues := auditIdentity(map[string]any{
+		"status":             "DISPUTED",
+		"dispute_reason":     reason,
+		"vendor_name":        note.VendorName,
+		"vendor_bill_number": stringValue(note.VendorBillNumber),
+		"total_amount":       note.TotalAmount,
+		"journal_reversed":   false,
+	}, note.DebitNoteNumber, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "DEBIT_NOTE", note.ID, "DISPUTED", actorID,
+		&note.OutletID, &reason, map[string]any{"status": note.Status}, newValues); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit sengketa nota debit: %w", err)
+	}
+	return nil
+}
+
+// RejectDebitNote records a final vendor rejection and atomically reverses the
+// issue journal (append-only), restores physical stock/valuation for active
+// returns, releases rejected quantities, and recomputes the vendor bill.
+func (s *Service) RejectDebitNote(ctx context.Context, id, actorID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fmt.Errorf("%w: alasan penolakan vendor wajib diisi", ErrInvalidInput)
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	note, err := s.repo.LockDebitNote(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if note.Status != "ISSUED_TO_VENDOR" && note.Status != "DISPUTED" {
+		return fmt.Errorf("%w: hanya nota debit berstatus diterbitkan atau sengketa yang dapat ditolak vendor", ErrInvalidState)
+	}
+
+	// 1. Append-only reversal of the original DEBIT_NOTE_ISSUE journal.
+	reversedNumber := ""
+	entry, findErr := accountingsvc.FindEntryBySource(ctx, tx, note.BuyerCompanyID, "PURCHASING", "DEBIT_NOTE", note.ID, "DEBIT_NOTE_ISSUE")
+	if findErr != nil && !errors.Is(findErr, accountingsvc.ErrNotFound) && !errors.Is(findErr, repository.ErrNotFound) {
+		return wrapAccountingError(findErr)
+	}
+	if entry != nil {
+		reversal, err := accountingsvc.ReverseJournal(ctx, tx, accountingdomain.ReverseJournalInput{
+			OriginalEntryID: entry.ID,
+			ReversalDate:    todayDate(),
+			Reason:          "Vendor menolak nota debit " + note.DebitNoteNumber + ": " + reason,
+			ActorUserID:     actorID,
+		})
+		if err != nil {
+			return wrapAccountingError(err)
+		}
+		reversedNumber = reversal.JournalNumber
+	}
+
+	// 2. Restore physical stock, valuation layers, and append a reversal
+	// movement for active stock returns.
+	restoredLines := 0
+	details, err := s.repo.ReturnMovementDetails(ctx, tx, note.ID)
+	if err != nil {
+		return err
+	}
+	if len(details) > 0 {
+		for _, line := range details {
+			if line.BatchID == nil || strings.TrimSpace(*line.BatchID) == "" {
+				continue
+			}
+			if err := s.repo.IncreaseBatchStock(ctx, tx, *line.BatchID, note.OutletID, line.Quantity); err != nil {
+				return err
+			}
+			if err := s.repo.IncreaseProductStock(ctx, tx, line.ItemType, line.ProductID, line.IngredientID, note.OutletID, line.Quantity); err != nil {
+				return err
+			}
+			if err := s.repo.RestoreValuationLayer(ctx, tx, line.ItemType, line.ProductID, line.IngredientID,
+				note.OutletID, *line.BatchID, line.Quantity, line.UnitCost); err != nil {
+				return err
+			}
+			restoredLines++
+		}
+		movementID, err := s.repo.InsertReturnReversalStockMovement(ctx, tx, "REV-"+note.DebitNoteNumber,
+			"purchasing-dn-reject-"+note.ID, note.OutletID, note.ID, note.DebitNoteNumber, actorID, note.Notes)
+		if err != nil {
+			return err
+		}
+		for _, line := range details {
+			if line.BatchID == nil || strings.TrimSpace(*line.BatchID) == "" {
+				continue
+			}
+			if err := s.repo.InsertStockMovementDetail(ctx, tx, movementID, line.ItemType, line.ProductID, line.IngredientID,
+				line.Quantity, line.UnitCost, *line.BatchID); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 3. Release consumed rejected quantities so a revised debit note or a
+	// replacement GRN can reuse the QC-rejected quantity.
+	if note.GoodsReceiptID != nil && strings.TrimSpace(*note.GoodsReceiptID) != "" {
+		receipt, err := s.repo.GetGoodsReceipt(ctx, tx, *note.GoodsReceiptID)
+		if err != nil {
+			return err
+		}
+		if err := s.releaseRejectedQuantities(ctx, tx, receipt, note.Items); err != nil {
+			return err
+		}
+	}
+
+	// 4. Recompute the linked vendor bill status; credited amounts applied by a
+	// previously accepted note are restored, and stale PAID flags are cleared.
+	billStatus := ""
+	if note.VendorBillID != nil && strings.TrimSpace(*note.VendorBillID) != "" {
+		// Credited amount is only applied on acceptance, so a note rejected
+		// from ISSUED/DISPUTED never reduced the bill. Recomputing nevertheless
+		// guards against a stale PAID flag and keeps remaining reopened.
+		if err := s.repo.RecomputeVendorBillStatus(ctx, tx, *note.VendorBillID); err != nil {
+			return err
+		}
+		var st string
+		if err := tx.QueryRow(ctx, `SELECT payment_status FROM purchasing.vendor_bills WHERE id = $1::uuid`, *note.VendorBillID).Scan(&st); err == nil {
+			billStatus = st
+		}
+	}
+
+	if err := s.repo.MarkDebitNoteRejected(ctx, tx, note.ID, note.Status, reason); err != nil {
+		return err
+	}
+	newValues := auditIdentity(map[string]any{
+		"status":             "REJECTED_BY_VENDOR",
+		"rejection_reason":   reason,
+		"vendor_name":        note.VendorName,
+		"vendor_bill_number": stringValue(note.VendorBillNumber),
+		"total_amount":       note.TotalAmount,
+		"journal_reversed":   reversedNumber != "",
+		"reversal_journal":   reversedNumber,
+		"stock_restored":     restoredLines > 0,
+		"vendor_bill_status": billStatus,
+	}, note.DebitNoteNumber, "", "", "")
+	if err := s.repo.InsertAudit(ctx, tx, "DEBIT_NOTE", note.ID, "REJECTED_BY_VENDOR", actorID,
+		&note.OutletID, &reason, map[string]any{"status": note.Status}, newValues); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit penolakan nota debit: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) releaseRejectedQuantities(ctx context.Context, tx repository.DBTX,
+	receipt *domain.GoodsReceiptRow, items []domain.DebitNoteItemRow) error {
+	pending := make([]decimal.Decimal, len(receipt.Items))
+	for i, gri := range receipt.Items {
+		pending[i] = gri.RejectedResolvedQuantity
+	}
+	for _, item := range items {
+		if item.BatchID != nil && strings.TrimSpace(*item.BatchID) != "" {
+			continue
+		}
+		need := item.QuantityReturned
+		for i, gri := range receipt.Items {
+			if !need.GreaterThan(decimal.Zero) {
+				break
+			}
+			if !strings.EqualFold(gri.ItemType, item.ItemType) ||
+				!equalIntPtr(gri.ProductID, item.ProductID) ||
+				!equalIntPtr(gri.IngredientID, item.IngredientID) ||
+				gri.UnitID != item.UnitID || !pending[i].GreaterThan(decimal.Zero) {
+				continue
+			}
+			take := need
+			if take.GreaterThan(pending[i]) {
+				take = pending[i]
+			}
+			if err := s.repo.ReleaseRejectedResolvedQuantity(ctx, tx, gri.ID, take); err != nil {
+				return err
+			}
+			pending[i] = pending[i].Sub(take)
+			need = need.Sub(take)
+		}
 	}
 	return nil
 }

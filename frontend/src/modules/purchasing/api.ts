@@ -260,6 +260,14 @@ export const purchasingApi = {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/accept`)
     return res.data
   },
+  disputeReturn: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/dispute`, { reason })
+    return res.data
+  },
+  rejectReturn: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/reject`, { reason })
+    return res.data
+  },
 
   // --- Sprint 3.3: Aturan Diskon Vendor ------------------------------------
   discountOptions: async () => {

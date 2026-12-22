@@ -57,6 +57,13 @@ type ShipmentRow struct {
 	FreightBillID      *string         `json:"freight_bill_id"`
 	FreightBillNumber  *string         `json:"freight_bill_number"`
 
+	HasActiveGRN      bool            `json:"has_active_grn"`
+	GRNID             *string         `json:"grn_id"`
+	GRNNumber         *string         `json:"grn_number"`
+	TotalOrderedQty   decimal.Decimal `json:"total_ordered_qty"`
+	TotalReceivedQty  decimal.Decimal `json:"total_received_qty"`
+	TotalRemainingQty decimal.Decimal `json:"total_remaining_qty"`
+
 	Items           []ShipmentItemRow   `json:"items,omitempty"`
 	FreightCosts    []FreightCostRow    `json:"freight_costs,omitempty"`
 	Allocations     []CostAllocationRow `json:"cost_allocations,omitempty"`

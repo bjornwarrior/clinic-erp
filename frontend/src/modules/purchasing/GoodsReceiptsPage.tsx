@@ -51,6 +51,7 @@ import type {
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { EvidencePhotoUploader } from '../../components/ui/EvidencePhotoUploader'
 
 const PAGE_SIZE = 20
 
@@ -122,6 +123,7 @@ function GoodsReceiptsContent() {
   const [searchParams, setSearchParams] = useSearchParams()
   const initialOrderId = searchParams.get('purchase_order_id') ?? ''
   const initialShipmentId = searchParams.get('shipment_id') ?? ''
+  const initialSearch = searchParams.get('search') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [courierFilterId, setCourierFilterId] = useState<number | ''>('')
@@ -130,7 +132,7 @@ function GoodsReceiptsContent() {
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(initialSearch)
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -145,6 +147,10 @@ function GoodsReceiptsContent() {
       setFormOpen(true)
     }
   }, [initialOrderId])
+
+  useEffect(() => {
+    if (initialSearch) setSearch(initialSearch)
+  }, [initialSearch])
 
   useEffect(() => {
     setOutletFilter(activeOutletId ?? '')
@@ -824,9 +830,13 @@ function DestroyOnSiteModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="URL Foto Bukti Pemusnahan" required>
-            <TextInput value={photo} onChange={(event) => setPhoto(event.target.value)} placeholder="Tempel tautan foto barang dimusnahkan" />
-          </Field>
+          <EvidencePhotoUploader
+            label="Foto Bukti Pemusnahan"
+            value={photo}
+            onChange={setPhoto}
+            required
+            hint="Unggah foto barang yang dimusnahkan di tempat (JPG/PNG/WEBP, maks. 5MB)."
+          />
         </div>
         <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
           <table className="w-full min-w-[720px] text-left text-xs">
@@ -1334,6 +1344,14 @@ function ReceiptFormModal({
                     {line.orderItem.item_code} · {line.orderItem.unit_name}
                   </p>
                   <p className="mt-1 text-[10px] text-[var(--text-secondary)]">Sisa pesanan {formatQty(line.orderItem.remaining_quantity)}</p>
+                  {toNumber(line.orderItem.rejected_unsettled_qty) > 0 && (
+                    <div className="mt-1 space-y-1">
+                      <Badge tone="warning">Kirim Ulang / Pengganti QC</Badge>
+                      <p className="text-[10px] text-[var(--text-secondary)]">
+                        Sisa penolakan QC belum diselesaikan finansial: {formatQty(line.orderItem.rejected_unsettled_qty)} {line.orderItem.unit_name}
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <div className="md:col-span-1">
                   <Field label="Diterima">

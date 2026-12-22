@@ -24,6 +24,7 @@ const EVENT_TYPE_LABELS: Record<string, string> = {
   VENDOR_BILL_POST: 'Faktur Pemasok',
   VENDOR_BILL_PAYMENT: 'Pembayaran Faktur',
   DEBIT_NOTE_ISSUE: 'Nota Debit Terbit',
+  DEBIT_NOTE_REVERSAL: 'Pembalik Nota Debit',
   FREIGHT_ALLOCATE: 'Alokasi Ongkos Kirim',
   WRITE_OFF_APPROVE: 'Pemusnahan Stok Disetujui',
   STOCK_TRANSFER_COMPLETE: 'Transfer Antar-Cabang Selesai',
@@ -129,7 +130,7 @@ function JournalEntryCard({ entry }: { entry: JournalEntry }) {
             <span className="font-mono text-[11px] font-bold text-[var(--text-primary)]">{entry.journal_number}</span>
             <Badge tone={entry.entry_type === 'REVERSAL' ? 'warning' : 'info'}>{entryTypeLabel(entry.entry_type)}</Badge>
             <Badge tone={status.tone}>{status.label}</Badge>
-            {entry.is_reversed && <Badge tone="danger">Telah Dibalik</Badge>}
+            {(entry.is_reversed || entry.entry_type === 'REVERSAL') && <Badge tone="danger">Telah Dibalik</Badge>}
           </div>
           <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
             {eventLabel(entry.event_type)} · Tanggal Posting {formatDate(entry.posting_date)} · {entry.company_name}

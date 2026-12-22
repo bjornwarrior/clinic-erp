@@ -99,7 +99,7 @@ func (r *Repository) ListGoodsReceipts(ctx context.Context, f domain.GoodsReceip
 	}
 	summary.TotalShippingCost = dec(shipping)
 
-	query := `SELECT gr.id::text, gr.goods_receipt_number, gr.purchase_order_id::text, po.purchase_order_number,
+	query := `SELECT gr.id::text, gr.goods_receipt_number, gr.shipment_id::text, gr.purchase_order_id::text, po.purchase_order_number,
 		po.vendor_id, v.name, gr.receiver_company_id, c.name, gr.destination_outlet_id, o.name,
 		gr.courier_id, cr.name, gr.shipping_carrier_name, gr.tracking_number,
 		gr.shipping_cost::text, gr.shipping_cost_paid_by, gr.cost_allocation_method,
@@ -132,7 +132,7 @@ func scanGoodsReceiptHeader(row rowScanner) (*domain.GoodsReceiptRow, error) {
 	var out domain.GoodsReceiptRow
 	var shipping, accepted, rejected string
 	var receivedByName *string
-	if err := row.Scan(&out.ID, &out.GoodsReceiptNumber, &out.PurchaseOrderID, &out.PurchaseOrderNumber,
+	if err := row.Scan(&out.ID, &out.GoodsReceiptNumber, &out.ShipmentID, &out.PurchaseOrderID, &out.PurchaseOrderNumber,
 		&out.VendorID, &out.VendorName, &out.ReceiverCompanyID, &out.CompanyName,
 		&out.DestinationOutletID, &out.OutletName, &out.CourierID, &out.CourierName,
 		&out.ShippingCarrierName, &out.TrackingNumber, &shipping, &out.ShippingCostPaidBy,
@@ -148,7 +148,7 @@ func scanGoodsReceiptHeader(row rowScanner) (*domain.GoodsReceiptRow, error) {
 }
 
 func (r *Repository) GetGoodsReceipt(ctx context.Context, exec DBTX, id string) (*domain.GoodsReceiptRow, error) {
-	query := `SELECT gr.id::text, gr.goods_receipt_number, gr.purchase_order_id::text, po.purchase_order_number,
+	query := `SELECT gr.id::text, gr.goods_receipt_number, gr.shipment_id::text, gr.purchase_order_id::text, po.purchase_order_number,
 		po.vendor_id, v.name, gr.receiver_company_id, c.name, gr.destination_outlet_id, o.name,
 		gr.courier_id, cr.name, gr.shipping_carrier_name, gr.tracking_number,
 		gr.shipping_cost::text, gr.shipping_cost_paid_by, gr.cost_allocation_method,
@@ -268,6 +268,23 @@ func goodsReceiptSettlementLabel(scheme string) string {
 	}
 }
 
+// ActiveGoodsReceiptForShipment returns the number of the non-cancelled GRN
+// already attached to a shipment, if any. It enforces the 1:1 shipment-to-GRN
+// relation in addition to the partial unique index.
+func (r *Repository) ActiveGoodsReceiptForShipment(ctx context.Context, exec DBTX, shipmentID string) (string, error) {
+	var number string
+	err := exec.QueryRow(ctx, `SELECT goods_receipt_number FROM purchasing.goods_receipts
+		WHERE shipment_id = $1::uuid AND status <> 'CANCELLED'
+		ORDER BY created_at DESC LIMIT 1`, shipmentID).Scan(&number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("cek penerimaan barang untuk pengiriman: %w", err)
+	}
+	return number, nil
+}
+
 // IncrementRejectedResolvedQuantity atomically consumes rejected quantity so a
 // line cannot be returned and destroyed twice.
 func (r *Repository) IncrementRejectedResolvedQuantity(ctx context.Context, exec DBTX, itemID string, quantity decimal.Decimal) error {
@@ -358,7 +375,7 @@ func (r *Repository) goodsReceiptItems(ctx context.Context, exec DBTX, receiptID
 }
 
 func (r *Repository) GoodsReceiptsByOrder(ctx context.Context, exec DBTX, orderID string) ([]domain.GoodsReceiptRow, error) {
-	rows, err := exec.Query(ctx, `SELECT gr.id::text, gr.goods_receipt_number, gr.purchase_order_id::text, po.purchase_order_number,
+	rows, err := exec.Query(ctx, `SELECT gr.id::text, gr.goods_receipt_number, gr.shipment_id::text, gr.purchase_order_id::text, po.purchase_order_number,
 		po.vendor_id, v.name, gr.receiver_company_id, c.name, gr.destination_outlet_id, o.name,
 		gr.courier_id, cr.name, gr.shipping_carrier_name, gr.tracking_number,
 		gr.shipping_cost::text, gr.shipping_cost_paid_by, gr.cost_allocation_method,
@@ -386,12 +403,12 @@ func (r *Repository) GoodsReceiptsByOrder(ctx context.Context, exec DBTX, orderI
 func (r *Repository) CreateGoodsReceipt(ctx context.Context, exec DBTX, input domain.GoodsReceiptInput, number, actorID string) (string, error) {
 	var id string
 	if err := exec.QueryRow(ctx, `INSERT INTO purchasing.goods_receipts
-		(goods_receipt_number, purchase_order_id, receiver_company_id, destination_outlet_id, courier_id,
+		(goods_receipt_number, shipment_id, purchase_order_id, receiver_company_id, destination_outlet_id, courier_id,
 		 shipping_carrier_name, tracking_number, shipping_cost, shipping_cost_paid_by, cost_allocation_method,
 		 received_by_user_id, status, notes)
-		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid, 'DRAFT', $12)
+		VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12::uuid, 'DRAFT', $13)
 		RETURNING id::text`,
-		number, input.PurchaseOrderID, input.ReceiverCompanyID, input.DestinationOutletID, input.CourierID,
+		number, input.ShipmentID, input.PurchaseOrderID, input.ReceiverCompanyID, input.DestinationOutletID, input.CourierID,
 		input.ShippingCarrierName, input.TrackingNumber, input.ShippingCost, input.ShippingCostPaidBy,
 		input.CostAllocationMethod, actorID, input.Notes).Scan(&id); err != nil {
 		return "", fmt.Errorf("buat penerimaan barang: %w", err)
@@ -428,7 +445,7 @@ func (r *Repository) LockGoodsReceipt(ctx context.Context, exec DBTX, id string)
 }
 
 func (r *Repository) getGoodsReceiptTx(ctx context.Context, exec DBTX, id string) (*domain.GoodsReceiptRow, error) {
-	query := `SELECT gr.id::text, gr.goods_receipt_number, gr.purchase_order_id::text, po.purchase_order_number,
+	query := `SELECT gr.id::text, gr.goods_receipt_number, gr.shipment_id::text, gr.purchase_order_id::text, po.purchase_order_number,
 		po.vendor_id, v.name, gr.receiver_company_id, c.name, gr.destination_outlet_id, o.name,
 		gr.courier_id, cr.name, gr.shipping_carrier_name, gr.tracking_number,
 		gr.shipping_cost::text, gr.shipping_cost_paid_by, gr.cost_allocation_method,

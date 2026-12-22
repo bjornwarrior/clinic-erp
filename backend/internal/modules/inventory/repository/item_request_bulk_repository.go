@@ -15,9 +15,9 @@ const triageLineDetailSelect = `SELECT iri.id::text, ir.id::text, ir.item_reques
 	iri.device_type, iri.device_name, iri.device_brand, iri.device_model, iri.reference_device_id,
 	COALESCE(p.sku, i.code, CASE WHEN iri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
 	COALESCE(p.name, i.name, iri.device_name), iri.unit_id, u.code,
-	iri.quantity_requested::text,
+	iri.quantity_requested::text, iri.quantity_transferred::text, iri.quantity_purchased::text,
+	iri.quantity_delivered::text, ` + triageDamagedExpr + `,
 	(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased)::text,
-	iri.quantity_delivered::text,
 	COALESCE(o.default_source_outlet_id,
 		(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1)),
 	ir.status, ir.created_at
@@ -33,18 +33,22 @@ func scanTriageLineDetail(row interface {
 	Scan(dest ...any) error
 }) (TriageLineRow, error) {
 	var it TriageLineRow
-	var requested, remaining, delivered string
+	var requested, transferred, purchased, delivered, damaged, remaining string
 	if err := row.Scan(&it.ID, &it.ItemRequestID, &it.ItemRequestNumber, &it.RequestingOutletID, &it.RequestingOutletName,
 		&it.RequestingDepartmentID, &it.DepartmentName, &it.Urgency, &it.NeededByDate, &it.ItemType, &it.ProductID, &it.IngredientID,
 		&it.DeviceType, &it.DeviceName, &it.DeviceBrand, &it.DeviceModel, &it.ReferenceDeviceID,
-		&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &remaining, &delivered,
+		&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &transferred, &purchased, &delivered, &damaged, &remaining,
 		&it.DefaultSourceOutletID, &it.Status, &it.CreatedAt); err != nil {
 		return it, err
 	}
 	it.QuantityRequested = irDecimal(requested)
+	it.QuantityTransferred = irDecimal(transferred)
+	it.QuantityPurchased = irDecimal(purchased)
 	it.QuantityRemaining = irDecimal(remaining)
 	it.QuantityDelivered = irDecimal(delivered)
+	it.QuantityDamaged = irDecimal(damaged)
 	it.SourceOutletID = it.DefaultSourceOutletID
+	fillTriageDerivedFields(&it)
 	return it, nil
 }
 
