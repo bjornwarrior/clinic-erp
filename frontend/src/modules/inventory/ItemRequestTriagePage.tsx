@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRightLeft, Boxes, Search, ShoppingCart, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
@@ -30,6 +31,64 @@ import { ConfirmActionModal } from '../purchasing/components/ConfirmActionModal'
 import { PurchasingToastProvider, usePurchasingToast } from '../purchasing/components/ToastNotification'
 
 const PAGE_SIZE = 20
+
+const TRIAGE_STAGE_LABELS: Record<string, string> = {
+  MENUNGGU_PR: 'Menunggu PR',
+  PR_DIAJUKAN: 'PR Diajukan',
+  PO_AKTIF: 'PO Aktif',
+  GRN_SEBAGIAN: 'GRN Sebagian',
+  FAKTUR_TERCATAT: 'Faktur Tercatat',
+  DEFISIT_TRANSIT: 'Defisit Transit',
+  SELESAI: 'Selesai',
+}
+
+const TRIAGE_STAGE_TONES: Record<string, 'neutral' | 'info' | 'warning' | 'success' | 'danger'> = {
+  MENUNGGU_PR: 'warning',
+  PR_DIAJUKAN: 'info',
+  PO_AKTIF: 'info',
+  GRN_SEBAGIAN: 'warning',
+  FAKTUR_TERCATAT: 'success',
+  DEFISIT_TRANSIT: 'danger',
+  SELESAI: 'success',
+}
+
+function triageStageLabel(stage?: string) {
+  return TRIAGE_STAGE_LABELS[stage ?? ''] ?? 'Menunggu PR'
+}
+
+function triageStageTone(stage?: string) {
+  return TRIAGE_STAGE_TONES[stage ?? ''] ?? 'neutral'
+}
+
+type TriageDocumentLink = { key: string; number: string; to: string }
+
+function triageDocumentLinks(row: TriageLineRow): TriageDocumentLink[] {
+  const links: TriageDocumentLink[] = []
+  const push = (kind: string, numbers: string[] | undefined, basePath: string) => {
+    for (const number of numbers ?? []) {
+      if (!number) continue
+      links.push({ key: `${kind}-${number}`, number, to: `${basePath}?search=${encodeURIComponent(number)}` })
+    }
+  }
+  push('TRF', row.transfer_numbers, '/inventory/transfers')
+  push('PR', row.purchase_request_numbers, '/purchasing/requests')
+  push('PO', row.purchase_order_numbers, '/purchasing/orders')
+  push('GRN', row.goods_receipt_numbers, '/purchasing/receipts')
+  push('BILL', row.vendor_bill_numbers, '/purchasing/bills')
+  return links
+}
+
+function rowTransferQty(row: TriageLineRow) {
+  return row.quantity_transferred ?? 0
+}
+
+function rowPurchaseQty(row: TriageLineRow) {
+  return row.quantity_purchased ?? 0
+}
+
+function rowProcessedQty(row: TriageLineRow) {
+  return row.quantity_processed ?? rowTransferQty(row) + rowPurchaseQty(row)
+}
 
 export function ItemRequestTriagePage() {
   return (
@@ -133,7 +192,8 @@ function ItemRequestTriageContent() {
     setSelectedIds([])
   }
 
-  const pageIds = rows.map((row) => row.id)
+  const allocatableRows = rows.filter((row) => row.quantity_remaining > 0)
+  const pageIds = allocatableRows.map((row) => row.id)
   const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))
   const toggleRow = (id: string) => {
     setSelectedIds((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id]))
@@ -265,7 +325,7 @@ function ItemRequestTriageContent() {
             <Button
               variant="secondary"
               onClick={() => setBulkMode('TRANSFER')}
-              disabled={bulkMutation.isPending}
+              disabled={bulkMutation.isPending || selectedIds.length === 0}
             >
               <ArrowRightLeft className="h-3.5 w-3.5" />
               Buat Transfer Barang
@@ -273,7 +333,7 @@ function ItemRequestTriageContent() {
             <Button
               variant="primary"
               onClick={() => setBulkMode('PURCHASE_REQUEST')}
-              disabled={bulkMutation.isPending}
+              disabled={bulkMutation.isPending || selectedIds.length === 0}
             >
               <ShoppingCart className="h-3.5 w-3.5" />
               Buat Permintaan Pembelian
@@ -290,58 +350,78 @@ function ItemRequestTriageContent() {
         <EmptyState icon={Boxes} title="Tidak ada baris menunggu" description="Seluruh permintaan yang disetujui sudah dialokasikan atau belum ada permintaan baru." />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1280px] border-collapse text-left text-sm">
+          <div className="overflow-hidden">
+            <table className="w-full table-auto border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  <th className="w-10 px-3 py-3">
+                  <th className="w-9 px-2 py-3">
                     <input
                       type="checkbox"
                       aria-label="Pilih semua baris triage di halaman ini"
                       checked={allSelected}
+                      disabled={pageIds.length === 0}
                       onChange={toggleAll}
                       className="h-4 w-4 cursor-pointer rounded border-slate-300"
                     />
                   </th>
-                  <th className="px-3 py-3">Permintaan</th>
-                  <th className="px-3 py-3">Item</th>
-                  <th className="px-3 py-3">Cabang Peminta</th>
-                  <th className="px-3 py-3">Urgensi</th>
-                  <th className="px-3 py-3 text-right">Diminta</th>
-                  <th className="px-3 py-3 text-right">Diproses</th>
-                  <th className="px-3 py-3 text-right">Diterima Baik</th>
-                  <th className="px-3 py-3 text-right">Rusak / Hilang</th>
-                  <th className="px-3 py-3 text-right">Belum Diproses</th>
-                  <th className="px-3 py-3 text-right">Sisa Kebutuhan Riil</th>
-                  <th className="px-3 py-3 text-right">Real ATP Pusat</th>
-                  <th className="px-3 py-3">Status</th>
-                  <th className="px-3 py-3 text-right">Aksi</th>
+                  <th className="px-2 py-3">Permintaan</th>
+                  <th className="px-2 py-3">Item</th>
+                  <th className="px-2 py-3">Cabang Peminta</th>
+                  <th className="px-2 py-3">Urgensi</th>
+                  <th className="px-2 py-3 text-right">Kebutuhan &amp; Alokasi</th>
+                  <th className="px-2 py-3 text-right">Penerimaan</th>
+                  <th className="px-2 py-3 text-right">Sisa Kebutuhan Riil</th>
+                  <th className="px-2 py-3 text-right">Real ATP Pusat</th>
+                  <th className="px-2 py-3">Status</th>
+                  <th className="px-2 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row) => {
+                  const canAllocate = row.quantity_remaining > 0
                   const shortage = Math.max(0, row.quantity_remaining - row.real_atp)
-                  const processed = row.quantity_processed ?? row.quantity_transferred ?? 0
+                  const processed = rowProcessedQty(row)
+                  const transferred = rowTransferQty(row)
+                  const purchased = rowPurchaseQty(row)
                   const good = row.quantity_good ?? row.quantity_delivered ?? 0
                   const damaged = row.quantity_damaged ?? 0
+                  const deficit = row.quantity_deficit ?? 0
                   const unprocessed = row.belum_diproses ?? Math.max(0, row.quantity_requested - processed)
                   const remainingReal = row.sisa_kebutuhan ?? Math.max(0, row.quantity_requested - good)
+                  const docLinks = triageDocumentLinks(row)
                   return (
-                    <tr key={row.id} className="border-b border-[var(--border-card)] last:border-b-0 hover:bg-[var(--bg-muted)]/30">
-                      <td className="px-3 py-3">
+                    <tr key={row.id} className="border-b border-[var(--border-card)] align-top last:border-b-0 hover:bg-[var(--bg-muted)]/30">
+                      <td className="px-2 py-3">
                         <input
                           type="checkbox"
                           aria-label={`Pilih baris ${row.item_name} dari ${row.item_request_number}`}
                           checked={selectedIds.includes(row.id)}
+                          disabled={!canAllocate}
                           onChange={() => toggleRow(row.id)}
-                          className="h-4 w-4 cursor-pointer rounded border-slate-300"
+                          className="h-4 w-4 cursor-pointer rounded border-slate-300 disabled:cursor-not-allowed disabled:opacity-40"
                         />
                       </td>
-                      <td className="px-3 py-3">
-                        <p className="font-mono text-xs font-semibold text-[var(--text-primary)]">{row.item_request_number}</p>
+                      <td className="px-2 py-3">
+                        <p className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">{row.item_request_number}</p>
                         <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">Perlu tiba {formatDate(row.needed_by_date)}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          <Badge tone={triageStageTone(row.procurement_stage)}>{triageStageLabel(row.procurement_stage)}</Badge>
+                        </div>
+                        {docLinks.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-1">
+                            {docLinks.map((link) => (
+                              <Link
+                                key={link.key}
+                                to={link.to}
+                                className="font-mono text-[10px] font-semibold text-sky-700 underline decoration-sky-300 underline-offset-2 hover:text-sky-900 dark:text-sky-300 dark:hover:text-sky-100"
+                              >
+                                {link.number}
+                              </Link>
+                            ))}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-3 py-3 text-xs">
+                      <td className="px-2 py-3">
                         <span className="font-semibold text-[var(--text-primary)]">{row.item_name}</span>
                         <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{row.item_code}</span>
                         {row.item_type === 'DEVICE' && (
@@ -350,45 +430,53 @@ function ItemRequestTriageContent() {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
+                      <td className="px-2 py-3 text-[11px] text-[var(--text-secondary)]">
                         {row.requesting_outlet_name}
                         <span className="mt-0.5 block text-[10px]">{row.department_name}</span>
                       </td>
-                      <td className="px-3 py-3">
+                      <td className="px-2 py-3">
                         <Badge tone={row.urgency === 'EMERGENCY' ? 'danger' : row.urgency === 'URGENT' ? 'warning' : 'neutral'}>
                           {humanize(row.urgency)}
                         </Badge>
                       </td>
-                      <td className="px-3 py-3 text-right text-xs">{formatNumber(row.quantity_requested)} {row.unit_code}</td>
-                      <td className="px-3 py-3 text-right text-xs">{formatNumber(processed)}</td>
-                      <td className="px-3 py-3 text-right text-xs font-semibold text-emerald-600 dark:text-emerald-400">{formatNumber(good)}</td>
-                      <td className="px-3 py-3 text-right text-xs">
-                        <span className={damaged > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-[var(--text-secondary)]'}>
-                          {formatNumber(damaged)}
-                        </span>
+                      <td className="px-2 py-3 text-right text-[11px]">
+                        <p><span className="text-[10px] text-[var(--text-secondary)]">Diminta </span><span className="font-semibold">{formatNumber(row.quantity_requested)} {row.unit_code}</span></p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">Diproses <span className="font-semibold text-[var(--text-primary)]">{formatNumber(processed)}</span> · IT: {formatNumber(transferred)} · PR: {formatNumber(purchased)}</p>
+                        <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">Belum Diproses <span className="font-semibold text-[var(--text-primary)]">{formatNumber(unprocessed)}</span></p>
                       </td>
-                      <td className="px-3 py-3 text-right text-xs font-semibold">{formatNumber(unprocessed)}</td>
-                      <td className="px-3 py-3 text-right text-xs">
+                      <td className="px-2 py-3 text-right text-[11px]">
+                        <p>Diterima Baik <span className="font-semibold text-emerald-600 dark:text-emerald-400">{formatNumber(good)}</span></p>
+                        <p className="mt-0.5">Rusak/Ditolak <span className={damaged > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-[var(--text-secondary)]'}>{formatNumber(damaged)}</span></p>
+                      </td>
+                      <td className="px-2 py-3 text-right text-[11px]">
                         <span className="font-semibold text-[var(--text-primary)]">{formatNumber(remainingReal)}</span>
-                        {damaged > 0 && (
+                        {deficit > 0 && (
                           <span className="mt-0.5 block text-[10px] font-semibold text-rose-600 dark:text-rose-400">
-                            +{formatNumber(damaged)} Defisit Transit
+                            +{formatNumber(deficit)} Defisit Transit
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 text-right text-xs">
+                      <td className="px-2 py-3 text-right text-[11px]">
                         <span className={row.real_atp > 0 ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-secondary)]'}>
                           {formatNumber(row.real_atp)}
                         </span>
                         {shortage > 0 && <span className="mt-0.5 block text-[10px] text-rose-500">Kurang {formatNumber(shortage)}</span>}
                       </td>
-                      <td className="px-3 py-3"><Badge tone={itemRequestStatusTone(row.status)}>{itemRequestStatusLabel(row.status)}</Badge></td>
-                      <td className="px-3 py-3 text-right">
+                      <td className="px-2 py-3"><Badge tone={itemRequestStatusTone(row.status)}>{itemRequestStatusLabel(row.status)}</Badge></td>
+                      <td className="px-2 py-3 text-right">
                         <PermissionGuard permission="inventory:item_request:triage">
-                          <Button variant="primary" onClick={() => setActiveLine(row)}>
+                          <Button
+                            variant="primary"
+                            onClick={() => setActiveLine(row)}
+                            disabled={!canAllocate}
+                            title={!canAllocate ? 'Kuantitas sudah dialokasikan dan menunggu dokumen penerimaan' : undefined}
+                          >
                             <ArrowRightLeft className="h-3.5 w-3.5" />
                             Proses
                           </Button>
+                          {!canAllocate && (
+                            <span className="mt-1 block text-[10px] text-[var(--text-secondary)]">Menunggu Dokumen</span>
+                          )}
                         </PermissionGuard>
                       </td>
                     </tr>
@@ -747,10 +835,12 @@ function FulfillModal({
     }))
   }
 
+  const requestedQuantity = Number(draft.quantity)
+  const exceedsCapacity = requestedQuantity > line.quantity_remaining
   const deviceSelectionReady =
     !isDevice ||
     draft.channel !== 'STOCK_TRANSFER' ||
-    (draft.deviceIds.length > 0 && draft.deviceIds.length === Math.floor(Number(draft.quantity) || 0))
+    (draft.deviceIds.length > 0 && draft.deviceIds.length === Math.floor(requestedQuantity || 0))
 
   return (
     <Modal
@@ -763,7 +853,7 @@ function FulfillModal({
           <Button variant="secondary" onClick={onClose}>Batal</Button>
           <Button
             variant="primary"
-            disabled={busy || Number(draft.quantity) <= 0 || (substituted && draft.substitutionReason.trim() === '') || !deviceSelectionReady}
+            disabled={busy || requestedQuantity <= 0 || exceedsCapacity || (substituted && draft.substitutionReason.trim() === '') || !deviceSelectionReady}
             onClick={() => onSubmit(line, draft)}
           >
             Proses Pemenuhan
@@ -775,17 +865,36 @@ function FulfillModal({
         <MetaList>
           <MetaItem label="Item Diminta" value={`${line.item_name} (${line.item_code})`} />
           <MetaItem label="Diminta" value={`${formatNumber(line.quantity_requested)} ${line.unit_code}`} />
-          <MetaItem label="Diproses" value={formatNumber(line.quantity_processed ?? line.quantity_transferred ?? 0)} />
+          <MetaItem
+            label="Diproses"
+            value={`${formatNumber(rowProcessedQty(line))} (IT: ${formatNumber(rowTransferQty(line))} · PR: ${formatNumber(rowPurchaseQty(line))})`}
+          />
           <MetaItem label="Diterima Baik" value={formatNumber(line.quantity_good ?? line.quantity_delivered ?? 0)} />
-          <MetaItem label="Rusak / Hilang" value={formatNumber(line.quantity_damaged ?? 0)} />
+          <MetaItem label="Rusak/Ditolak" value={formatNumber(line.quantity_damaged ?? 0)} />
           <MetaItem label="Belum Diproses" value={formatNumber(line.belum_diproses ?? 0)} />
           <MetaItem
             label="Sisa Kebutuhan Riil"
-            value={`${formatNumber(line.sisa_kebutuhan ?? 0)}${(line.quantity_damaged ?? 0) > 0 ? ` (+${formatNumber(line.quantity_damaged ?? 0)} Defisit Transit)` : ''}`}
+            value={`${formatNumber(line.sisa_kebutuhan ?? 0)}${(line.quantity_deficit ?? 0) > 0 ? ` (+${formatNumber(line.quantity_deficit ?? 0)} Defisit Transit)` : ''}`}
           />
+          <MetaItem label="Sisa Kapasitas Alokasi" value={formatNumber(line.quantity_remaining)} />
           <MetaItem label="Real ATP Pusat" value={formatNumber(line.real_atp)} />
+          <MetaItem label="Tahap Pengadaan" value={triageStageLabel(line.procurement_stage)} />
           <MetaItem label="Status" value={itemRequestStatusLabel(line.status)} />
         </MetaList>
+        {triageDocumentLinks(line).length > 0 && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 px-3 py-2 text-[11px]">
+            <span className="font-semibold text-[var(--text-secondary)]">Dokumen Terkait</span>
+            {triageDocumentLinks(line).map((link) => (
+              <Link
+                key={link.key}
+                to={link.to}
+                className="font-mono font-semibold text-sky-700 underline decoration-sky-300 underline-offset-2 hover:text-sky-900 dark:text-sky-300"
+              >
+                {link.number}
+              </Link>
+            ))}
+          </div>
+        )}
 
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Saluran Pemenuhan" required>
@@ -801,9 +910,13 @@ function FulfillModal({
             <TextInput
               type="number"
               min={0}
+              max={line.quantity_remaining}
               value={draft.quantity}
               onChange={(event) => setDraft((current) => ({ ...current, quantity: event.target.value }))}
             />
+            <p className="mt-1 text-[10px] text-[var(--text-secondary)]">
+              Maksimal kapasitas yang belum dialokasikan: {formatNumber(line.quantity_remaining)} {line.unit_code}
+            </p>
           </Field>
           {draft.channel === 'STOCK_TRANSFER' && (
             <Field label="Sumber Stok">
@@ -842,6 +955,12 @@ function FulfillModal({
             </Field>
           )}
         </div>
+
+        {exceedsCapacity && (
+          <Alert tone="error">
+            Kuantitas melebihi kapasitas alokasi yang tersedia ({formatNumber(line.quantity_remaining)} {line.unit_code}).
+          </Alert>
+        )}
 
         {isDevice && draft.channel === 'STOCK_TRANSFER' && (
           <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">

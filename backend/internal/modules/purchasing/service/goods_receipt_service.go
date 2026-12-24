@@ -732,6 +732,9 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 	if err := s.repo.UpdatePurchaseOrderReceiptStatus(ctx, tx, order.ID); err != nil {
 		return err
 	}
+	if err := s.repo.SyncItemRequestDeliveriesForGoodsReceipt(ctx, tx, id); err != nil {
+		return err
+	}
 	if err := s.autoDraftItemRequestTransfers(ctx, tx, receipt, order, actorID); err != nil {
 		return err
 	}

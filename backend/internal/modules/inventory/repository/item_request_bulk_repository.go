@@ -6,21 +6,27 @@ import (
 	"strings"
 
 	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/shared/irflow"
 )
 
 // --- Bulk triage helpers -----------------------------------------------------
 
-const triageLineDetailSelect = `SELECT iri.id::text, ir.id::text, ir.item_request_number, ir.requesting_outlet_id, o.name,
+var triageLineDetailSelect = `SELECT iri.id::text, ir.id::text, ir.item_request_number, ir.requesting_outlet_id, o.name,
 	ir.requesting_department_id, d.name, ir.urgency, ir.needed_by_date::text, iri.item_type, iri.product_id, iri.ingredient_id,
 	iri.device_type, iri.device_name, iri.device_brand, iri.device_model, iri.reference_device_id,
 	COALESCE(p.sku, i.code, CASE WHEN iri.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
 	COALESCE(p.name, i.name, iri.device_name), iri.unit_id, u.code,
 	iri.quantity_requested::text, iri.quantity_transferred::text, iri.quantity_purchased::text,
-	iri.quantity_delivered::text, ` + triageDamagedExpr + `,
-	(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased)::text,
+	iri.quantity_delivered::text, ` + irflow.DeliveredGoodExpr("iri") + `::text, ` + irflow.DamagedRejectedExpr("iri") + `::text,
+	` + irflow.CapacityExpr("iri") + `::text,
 	COALESCE(o.default_source_outlet_id,
 		(SELECT id FROM master.outlets WHERE is_central_warehouse AND is_active ORDER BY id LIMIT 1)),
-	ir.status, ir.created_at
+	ir.status, ir.created_at,
+	` + irflow.PurchaseRequestNumbersExpr("iri") + `,
+	` + irflow.PurchaseOrderNumbersExpr("iri") + `,
+	` + irflow.GoodsReceiptNumbersExpr("iri") + `,
+	` + irflow.VendorBillNumbersExpr("iri") + `,
+	` + irflow.TransferNumbersExpr("iri") + `
 	FROM inventory.item_request_items iri
 	JOIN inventory.item_requests ir ON ir.id = iri.item_request_id
 	JOIN master.outlets o ON o.id = ir.requesting_outlet_id
@@ -33,12 +39,13 @@ func scanTriageLineDetail(row interface {
 	Scan(dest ...any) error
 }) (TriageLineRow, error) {
 	var it TriageLineRow
-	var requested, transferred, purchased, delivered, damaged, remaining string
+	var requested, transferred, purchased, delivered, good, damaged, remaining string
 	if err := row.Scan(&it.ID, &it.ItemRequestID, &it.ItemRequestNumber, &it.RequestingOutletID, &it.RequestingOutletName,
 		&it.RequestingDepartmentID, &it.DepartmentName, &it.Urgency, &it.NeededByDate, &it.ItemType, &it.ProductID, &it.IngredientID,
 		&it.DeviceType, &it.DeviceName, &it.DeviceBrand, &it.DeviceModel, &it.ReferenceDeviceID,
-		&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &transferred, &purchased, &delivered, &damaged, &remaining,
-		&it.DefaultSourceOutletID, &it.Status, &it.CreatedAt); err != nil {
+		&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &requested, &transferred, &purchased, &delivered, &good, &damaged, &remaining,
+		&it.DefaultSourceOutletID, &it.Status, &it.CreatedAt,
+		&it.PurchaseRequestNumbers, &it.PurchaseOrderNumbers, &it.GoodsReceiptNumbers, &it.VendorBillNumbers, &it.TransferNumbers); err != nil {
 		return it, err
 	}
 	it.QuantityRequested = irDecimal(requested)
@@ -46,6 +53,7 @@ func scanTriageLineDetail(row interface {
 	it.QuantityPurchased = irDecimal(purchased)
 	it.QuantityRemaining = irDecimal(remaining)
 	it.QuantityDelivered = irDecimal(delivered)
+	it.QuantityGood = irDecimal(good)
 	it.QuantityDamaged = irDecimal(damaged)
 	it.SourceOutletID = it.DefaultSourceOutletID
 	fillTriageDerivedFields(&it)
@@ -64,7 +72,7 @@ func (r *Repository) TriageLinesByIDs(ctx context.Context, exec DBTX, ids []stri
 	rows, err := exec.Query(ctx, triageLineDetailSelect+`
 		WHERE iri.id = ANY($1::uuid[])
 		  AND ir.status IN ('APPROVED', 'PROCESSING', 'PARTIALLY_FULFILLED')
-		  AND (iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased) > 0
+		  AND (`+irflow.CapacityExpr("iri")+`) > 0
 		ORDER BY ir.urgency DESC, ir.created_at ASC, iri.id ASC`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("ambil baris triage terpilih: %w", err)

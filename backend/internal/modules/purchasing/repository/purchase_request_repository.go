@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/shared/irflow"
 )
 
 var purchaseRequestSortColumns = map[string]string{
@@ -421,47 +422,8 @@ func (r *Repository) RollbackPurchaseRequestLinks(ctx context.Context, exec DBTX
 // with physical delivery and remaining allocations. It mirrors the inventory
 // module rule so a rollback from purchasing lands on the same status.
 func (r *Repository) recalculateItemRequestStatuses(ctx context.Context, exec DBTX, ids []string) error {
-	for _, id := range ids {
-		var status string
-		if err := exec.QueryRow(ctx, `SELECT status FROM inventory.item_requests WHERE id = $1::uuid FOR UPDATE`, id).Scan(&status); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			return err
-		}
-		switch status {
-		case "APPROVED", "PROCESSING", "PARTIALLY_FULFILLED", "FULFILLED":
-		default:
-			continue
-		}
-		var total, fullyDelivered, anyDelivered, anyAllocated int
-		if err := exec.QueryRow(ctx, `SELECT
-			COUNT(*)::int,
-			COUNT(*) FILTER (WHERE quantity_delivered >= quantity_requested)::int,
-			COUNT(*) FILTER (WHERE quantity_delivered > 0)::int,
-			COUNT(*) FILTER (WHERE quantity_transferred + quantity_purchased > quantity_delivered)::int
-			FROM inventory.item_request_items WHERE item_request_id = $1::uuid`, id).
-			Scan(&total, &fullyDelivered, &anyDelivered, &anyAllocated); err != nil {
-			return err
-		}
-		next := status
-		switch {
-		case total > 0 && fullyDelivered == total:
-			next = "FULFILLED"
-		case anyDelivered > 0:
-			next = "PARTIALLY_FULFILLED"
-		case anyAllocated > 0:
-			next = "PROCESSING"
-		default:
-			next = "APPROVED"
-		}
-		if status != next {
-			if _, err := exec.Exec(ctx, `UPDATE inventory.item_requests SET status = $2, updated_at = NOW() WHERE id = $1::uuid`, id, next); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err := irflow.RecalculateStatuses(ctx, exec, ids)
+	return err
 }
 
 func (r *Repository) PurchaseRequestItemsForUpdate(ctx context.Context, exec DBTX, requestID string) ([]domain.PurchaseRequestItemRow, error) {

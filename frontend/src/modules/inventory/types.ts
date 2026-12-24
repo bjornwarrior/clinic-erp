@@ -1040,12 +1040,14 @@ export interface TriageLineRow {
   quantity_requested: number
   quantity_remaining: number
   quantity_transferred?: number
+  quantity_purchased?: number
   quantity_delivered: number
   quantity_processed?: number
   quantity_unprocessed?: number
   belum_diproses?: number
   quantity_good?: number
   quantity_damaged?: number
+  quantity_deficit?: number
   quantity_remaining_real?: number
   sisa_kebutuhan?: number
   real_atp: number
@@ -1053,6 +1055,12 @@ export interface TriageLineRow {
   default_source_outlet_id: number | null
   requesting_department_id: number
   status: string
+  procurement_stage?: string
+  purchase_request_numbers?: string[]
+  purchase_order_numbers?: string[]
+  goods_receipt_numbers?: string[]
+  vendor_bill_numbers?: string[]
+  transfer_numbers?: string[]
   created_at: string
 }
 

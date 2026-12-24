@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+	"github.com/username/project-erp/backend/internal/shared/irflow"
 )
 
 // PendingItemRequestLine is one approved but not-yet-fulfilled request line at
@@ -27,15 +28,15 @@ func (r *Repository) PendingItemRequestLines(ctx context.Context, exec DBTX, ite
 	productID, ingredientID *int, excludeOutletID int) ([]PendingItemRequestLine, error) {
 	rows, err := exec.Query(ctx, `SELECT iri.id::text, ir.id::text, ir.item_request_number, ir.requesting_outlet_id,
 		iri.item_type, iri.product_id, iri.ingredient_id, iri.unit_id,
-		(iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased)::text
+		`+irflow.CapacityExpr("iri")+`::text
 		FROM inventory.item_request_items iri
 		JOIN inventory.item_requests ir ON ir.id = iri.item_request_id
-		WHERE ir.status IN ('APPROVED', 'PARTIALLY_FULFILLED')
+		WHERE ir.status IN ('APPROVED', 'PROCESSING', 'PARTIALLY_FULFILLED')
 		  AND ir.requesting_outlet_id <> $1
 		  AND iri.item_type = $2
 		  AND (($3::int IS NULL AND iri.product_id IS NULL) OR iri.product_id = $3)
 		  AND (($4::int IS NULL AND iri.ingredient_id IS NULL) OR iri.ingredient_id = $4)
-		  AND (iri.quantity_requested - iri.quantity_transferred - iri.quantity_purchased) > 0
+		  AND (`+irflow.CapacityExpr("iri")+`) > 0
 		ORDER BY CASE ir.urgency WHEN 'EMERGENCY' THEN 0 WHEN 'URGENT' THEN 1 ELSE 2 END,
 		         ir.needed_by_date ASC NULLS LAST, ir.created_at ASC, iri.created_at ASC`,
 		excludeOutletID, itemType, productID, ingredientID)
@@ -128,26 +129,72 @@ func (r *Repository) IncrementItemRequestTransferred(ctx context.Context, exec D
 }
 
 func (r *Repository) RefreshItemRequestStatus(ctx context.Context, exec DBTX, itemRequestID string) error {
-	var remaining int
-	if err := exec.QueryRow(ctx, `SELECT COUNT(*)::int FROM inventory.item_request_items
-		WHERE item_request_id = $1::uuid AND quantity_requested > (quantity_transferred + quantity_purchased)`, itemRequestID).Scan(&remaining); err != nil {
-		return err
+	_, err := irflow.RecalculateStatus(ctx, exec, itemRequestID)
+	return err
+}
+
+// SyncItemRequestDeliveriesForGoodsReceipt adds the accepted quantities of a
+// freshly posted goods receipt to the matching item request lines and
+// recomputes each affected request lifecycle in the same transaction.
+func (r *Repository) SyncItemRequestDeliveriesForGoodsReceipt(ctx context.Context, exec DBTX, goodsReceiptID string) error {
+	rows, err := exec.Query(ctx, `WITH accepted AS (
+			SELECT poi.purchase_request_item_id, SUM(gri.quantity_accepted) AS qty
+			FROM purchasing.goods_receipt_items gri
+			JOIN purchasing.purchase_order_items poi ON poi.id = gri.purchase_order_item_id
+			WHERE gri.goods_receipt_id = $1::uuid
+			  AND poi.purchase_request_item_id IS NOT NULL
+			GROUP BY poi.purchase_request_item_id
+		), alloc AS (
+			SELECT l.item_request_item_id, l.purchase_request_item_id
+			FROM inventory.item_request_purchase_request_links l
+			WHERE l.status = 'ACTIVE'
+			  AND l.purchase_request_item_id IN (SELECT purchase_request_item_id FROM accepted)
+			UNION ALL
+			SELECT f.item_request_item_id, f.purchase_request_item_id
+			FROM inventory.item_request_fulfillments f
+			WHERE f.purchase_request_item_id IN (SELECT purchase_request_item_id FROM accepted)
+			  AND f.purchase_request_id IS NOT NULL
+			  AND NOT EXISTS (
+				SELECT 1 FROM inventory.item_request_purchase_request_links l2
+				WHERE l2.purchase_request_id = f.purchase_request_id
+			  )
+		), delta AS (
+			SELECT a.item_request_item_id, SUM(ac.qty) AS qty
+			FROM alloc a
+			JOIN accepted ac ON ac.purchase_request_item_id = a.purchase_request_item_id
+			GROUP BY a.item_request_item_id
+		)
+		UPDATE inventory.item_request_items iri
+		SET quantity_delivered = LEAST(iri.quantity_requested, iri.quantity_delivered + d.qty)
+		FROM delta d
+		WHERE iri.id = d.item_request_item_id
+		RETURNING iri.item_request_id::text`, goodsReceiptID)
+	if err != nil {
+		return fmt.Errorf("sinkronkan penerimaan barang ke permintaan barang: %w", err)
 	}
-	status := "FULFILLED"
-	if remaining > 0 {
-		var progress int
-		if err := exec.QueryRow(ctx, `SELECT COUNT(*)::int FROM inventory.item_request_items
-			WHERE item_request_id = $1::uuid AND (quantity_transferred + quantity_purchased) > 0`, itemRequestID).Scan(&progress); err != nil {
+	requestIDs := make([]string, 0)
+	seen := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return err
 		}
-		status = "APPROVED"
-		if progress > 0 {
-			status = "PARTIALLY_FULFILLED"
+		if !seen[id] {
+			seen[id] = true
+			requestIDs = append(requestIDs, id)
 		}
 	}
-	_, err := exec.Exec(ctx, `UPDATE inventory.item_requests SET status = $2, updated_at = NOW()
-		WHERE id = $1::uuid AND status IN ('APPROVED', 'PARTIALLY_FULFILLED', 'FULFILLED')`, itemRequestID, status)
-	return err
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range requestIDs {
+		if _, err := irflow.RecalculateStatus(ctx, exec, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ItemBaseUnitFactor returns how many base units one requested unit contains.

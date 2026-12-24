@@ -14,7 +14,7 @@ func TestFillTriageDerivedFieldsRealShortage(t *testing.T) {
 	row := TriageLineRow{
 		QuantityRequested:   decimal.NewFromInt(10),
 		QuantityTransferred: decimal.NewFromInt(5),
-		QuantityDelivered:   decimal.NewFromInt(4),
+		QuantityGood:        decimal.NewFromInt(4),
 		QuantityDamaged:     decimal.NewFromInt(1),
 	}
 	fillTriageDerivedFields(&row)
@@ -33,19 +33,51 @@ func TestFillTriageDerivedFieldsRealShortage(t *testing.T) {
 	if !row.QuantityDamaged.Equal(decimal.NewFromInt(1)) {
 		t.Fatalf("Rusak Transit harus 1, dapat %s", row.QuantityDamaged)
 	}
+	if !row.QuantityRemaining.Equal(decimal.NewFromInt(6)) {
+		t.Fatalf("kapasitas alokasi harus 6 (5 sisa + 1 defisit), dapat %s", row.QuantityRemaining)
+	}
+	if !row.QuantityDeficit.Equal(decimal.NewFromInt(1)) || row.ProcurementStage != "DEFISIT_TRANSIT" {
+		t.Fatalf("defisit transit harus 1, dapat %s/%s", row.QuantityDeficit, row.ProcurementStage)
+	}
 }
 
 func TestFillTriageDerivedFieldsNeverNegative(t *testing.T) {
 	row := TriageLineRow{
 		QuantityRequested:   decimal.NewFromInt(3),
 		QuantityTransferred: decimal.NewFromInt(5),
-		QuantityDelivered:   decimal.NewFromInt(4),
+		QuantityGood:        decimal.NewFromInt(4),
 	}
 	fillTriageDerivedFields(&row)
 	if row.BelumDiproses.IsNegative() || row.SisaKebutuhan.IsNegative() {
 		t.Fatalf("nilai turunan tidak boleh negatif: belum=%s sisa=%s", row.BelumDiproses, row.SisaKebutuhan)
 	}
-	if !row.BelumDiproses.IsZero() || !row.SisaKebutuhan.IsZero() {
-		t.Fatalf("kelebihan alokasi/terima harus di-clamp ke 0, dapat belum=%s sisa=%s", row.BelumDiproses, row.SisaKebutuhan)
+	if !row.BelumDiproses.IsZero() || !row.SisaKebutuhan.IsZero() || !row.QuantityRemaining.IsZero() {
+		t.Fatalf("kelebihan alokasi/terima harus di-clamp ke 0, dapat belum=%s sisa=%s kapasitas=%s", row.BelumDiproses, row.SisaKebutuhan, row.QuantityRemaining)
+	}
+}
+
+func TestFillTriageDerivedFieldsPRSplitAndFulfilledStage(t *testing.T) {
+	row := TriageLineRow{
+		QuantityRequested:      decimal.NewFromInt(10),
+		QuantityPurchased:      decimal.NewFromInt(10),
+		PurchaseRequestNumbers: []string{"PR-1"},
+	}
+	fillTriageDerivedFields(&row)
+	if !row.QuantityProcessed.Equal(decimal.NewFromInt(10)) || !row.BelumDiproses.IsZero() {
+		t.Fatalf("PR penuh harus diproses 10 dan belum 0, dapat %s/%s", row.QuantityProcessed, row.BelumDiproses)
+	}
+	if !row.SisaKebutuhan.Equal(decimal.NewFromInt(10)) || !row.QuantityRemaining.IsZero() {
+		t.Fatalf("barang belum diterima: sisa 10 dan kapasitas 0, dapat %s/%s", row.SisaKebutuhan, row.QuantityRemaining)
+	}
+	if row.ProcurementStage != "PR_DIAJUKAN" {
+		t.Fatalf("tahap pengadaan harus PR_DIAJUKAN, dapat %s", row.ProcurementStage)
+	}
+
+	row.QuantityGood = decimal.NewFromInt(10)
+	row.GoodsReceiptNumbers = []string{"GRN-1"}
+	row.VendorBillNumbers = []string{"BILL-1"}
+	fillTriageDerivedFields(&row)
+	if !row.SisaKebutuhan.IsZero() || !row.QuantityDeficit.IsZero() || row.ProcurementStage != "SELESAI" {
+		t.Fatalf("GRN penuh harus selesai tanpa defisit, dapat sisa=%s defisit=%s tahap=%s", row.SisaKebutuhan, row.QuantityDeficit, row.ProcurementStage)
 	}
 }

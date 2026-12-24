@@ -194,8 +194,11 @@ func TestItemRequestTriageSubstitutionAndRouting(t *testing.T) {
 		t.Fatalf("triage harus tetap memuat 1 baris sampai diterima fisik, dapat %d baris", len(remaining.Items))
 	}
 	line := remaining.Items[0]
-	if line.QuantityProcessed.String() != "4" || line.BelumDiproses.String() != "6" || line.SisaKebutuhan.String() != "10" {
+	if line.QuantityProcessed.String() != "10" || line.BelumDiproses.String() != "0" || line.SisaKebutuhan.String() != "10" {
 		t.Fatalf("perhitungan triage salah: diproses=%s belum=%s sisa=%s", line.QuantityProcessed, line.BelumDiproses, line.SisaKebutuhan)
+	}
+	if line.QuantityTransferred.String() != "4" || line.QuantityPurchased.String() != "6" || !line.QuantityRemaining.IsZero() {
+		t.Fatalf("pemisahan IT/PR salah: transfer=%s beli=%s kapasitas=%s", line.QuantityTransferred, line.QuantityPurchased, line.QuantityRemaining)
 	}
 
 	var auditCount int
