@@ -441,7 +441,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
           {!collapsed && (
             <div className="min-w-0">
               <div className="truncate text-sm font-bold text-[var(--text-primary)]">{APP_NAME}</div>
-              <div className="truncate text-[11px] text-[var(--text-secondary)]">Enterprise Shield IAM</div>
+              <div className="truncate text-[11px] text-[var(--text-secondary)]">Enterprise Information System</div>
             </div>
           )}
         </Link>
