@@ -4,6 +4,8 @@ import { ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, X } from 'luci
 import { useState } from 'react'
 import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../../api/client'
 import { PermissionGuard } from '../../../components/PermissionGuard'
+import { useAuth } from '../../../contexts/auth-context'
+import { DocumentActionMenu } from '../../documents/DocumentActionMenu'
 import { catalogpriceApi } from './api'
 import { CatalogPriceFormModal } from './FormModal'
 import type { ListCatalogPriceFilter, CatalogPrice } from './types'
@@ -19,7 +21,9 @@ interface ReferenceOption {
 
 
 function useProductOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:product:read'),
     queryKey: ['reference-options', '/master/products'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/products', { params: { limit: 100 } })
@@ -39,7 +43,9 @@ function formatProductOption(option: ReferenceOption): string {
 }
 
 function useTreatmentOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:treatment:read'),
     queryKey: ['reference-options', '/master/treatments'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/treatments', { params: { limit: 100 } })
@@ -59,7 +65,9 @@ function formatTreatmentOption(option: ReferenceOption): string {
 }
 
 function useAdministrationFeeOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:administration_fee:read'),
     queryKey: ['reference-options', '/master/administration-fees'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/administration-fees', { params: { limit: 100 } })
@@ -79,7 +87,9 @@ function formatAdministrationFeeOption(option: ReferenceOption): string {
 }
 
 function usePackageOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:package:read'),
     queryKey: ['reference-options', '/master/packages'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/packages', { params: { limit: 100 } })
@@ -99,7 +109,9 @@ function formatPackageOption(option: ReferenceOption): string {
 }
 
 function useMembershipOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:membership:read'),
     queryKey: ['reference-options', '/master/memberships'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/memberships', { params: { limit: 100 } })
@@ -119,7 +131,9 @@ function formatMembershipOption(option: ReferenceOption): string {
 }
 
 function useOutletOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:outlet:read'),
     queryKey: ['reference-options', '/master/outlets'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/outlets', { params: { limit: 100 } })
@@ -139,7 +153,9 @@ function formatOutletOption(option: ReferenceOption): string {
 }
 
 function useCurrencyOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:currency:read'),
     queryKey: ['reference-options', '/master/currencies'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/currencies', { params: { limit: 100 } })
@@ -159,7 +175,9 @@ function formatCurrencyOption(option: ReferenceOption): string {
 }
 
 function useTaxRateOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
+    enabled: hasPermission('master:tax_rate:read'),
     queryKey: ['reference-options', '/master/tax-rates'],
     queryFn: async () => {
       const res = await apiClient.get<ApiEnvelope<ReferenceOption[] | { items?: ReferenceOption[] }>>('/master/tax-rates', { params: { limit: 100 } })
@@ -251,19 +269,27 @@ export function CatalogPriceListPage() {
           <p className="text-sm text-[var(--text-secondary)]">Kelola data master catalog price lengkap dengan relasi antar entitas.</p>
         </div>
 
-        <PermissionGuard permission="master:catalog_price:create">
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null)
-              setModalOpen(true)
-            }}
-            className="inline-flex items-center gap-2 self-start rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--primary-hover)]"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Tambah Catalog Prices</span>
-          </button>
-        </PermissionGuard>
+        <div className="flex flex-wrap items-center gap-2">
+          <DocumentActionMenu
+            docType="CATALOG_PRICE_LIST"
+            sourceRef={filterOutletID ? `OUTLET:${filterOutletID}` : 'ALL'}
+            documentNumber={filterOutletID ? 'Daftar Harga Cabang' : 'Daftar Harga'}
+            label="Daftar Harga"
+          />
+          <PermissionGuard permission="master:catalog_price:create">
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null)
+                setModalOpen(true)
+              }}
+              className="inline-flex items-center gap-2 self-start rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[var(--primary-hover)]"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Tambah Catalog Prices</span>
+            </button>
+          </PermissionGuard>
+        </div>
       </div>
 
       {banner && (

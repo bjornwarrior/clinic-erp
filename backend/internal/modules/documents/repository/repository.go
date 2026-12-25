@@ -641,6 +641,127 @@ func (r *Repository) GetSnapshotForPublicVerify(ctx context.Context, exec DBTX, 
 	return &out, nil
 }
 
+func (r *Repository) GetSnapshotByID(ctx context.Context, exec DBTX, id string) (*domain.Snapshot, error) {
+	row := exec.QueryRow(ctx, snapshotColumns+` WHERE id = $1::uuid`, strings.TrimSpace(id))
+	s, err := scanSnapshot(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil snapshot dokumen: %w", err)
+	}
+	return s, nil
+}
+
+// -----------------------------------------------------------------------------
+// Digital signatures (Fase 1B)
+// -----------------------------------------------------------------------------
+
+const signatureColumns = `SELECT id::text, snapshot_id::text, slot_key, signer_user_id::text,
+	signer_name, COALESCE(signer_role,''), signature_status, consent_accepted,
+	COALESCE(notes,''), signed_at
+	FROM documents.document_signatures`
+
+func scanSignature(row interface{ Scan(dest ...any) error }) (*domain.SignatureRecord, error) {
+	var s domain.SignatureRecord
+	if err := row.Scan(&s.ID, &s.SnapshotID, &s.SlotKey, &s.SignerUserID,
+		&s.SignerName, &s.SignerRole, &s.SignatureStatus, &s.ConsentAccepted,
+		&s.Notes, &s.SignedAt); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (r *Repository) ListSignaturesBySnapshot(ctx context.Context, exec DBTX, snapshotID string) ([]domain.SignatureRecord, error) {
+	rows, err := exec.Query(ctx, signatureColumns+` WHERE snapshot_id = $1::uuid ORDER BY signed_at, id`, strings.TrimSpace(snapshotID))
+	if err != nil {
+		return nil, fmt.Errorf("ambil tanda tangan dokumen: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.SignatureRecord, 0)
+	for rows.Next() {
+		s, err := scanSignature(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *s)
+	}
+	return out, rows.Err()
+}
+
+// UpsertSignature inserts or updates one signatory slot for a snapshot.
+func (r *Repository) UpsertSignature(ctx context.Context, exec DBTX, in domain.SignatureRecord) (*domain.SignatureRecord, error) {
+	row := exec.QueryRow(ctx, `INSERT INTO documents.document_signatures
+		(snapshot_id, slot_key, signer_user_id, signer_name, signer_role, signature_status, consent_accepted, notes, signed_at)
+		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), CURRENT_TIMESTAMP)
+		ON CONFLICT (snapshot_id, slot_key) DO UPDATE SET
+			signer_user_id = EXCLUDED.signer_user_id,
+			signer_name = EXCLUDED.signer_name,
+			signer_role = EXCLUDED.signer_role,
+			signature_status = EXCLUDED.signature_status,
+			consent_accepted = EXCLUDED.consent_accepted,
+			notes = EXCLUDED.notes,
+			signed_at = CURRENT_TIMESTAMP
+		RETURNING id::text, snapshot_id::text, slot_key, signer_user_id::text,
+			signer_name, COALESCE(signer_role,''), signature_status, consent_accepted,
+			COALESCE(notes,''), signed_at`,
+		in.SnapshotID, in.SlotKey, ptrString(in.SignerUserID), in.SignerName, in.SignerRole,
+		in.SignatureStatus, in.ConsentAccepted, in.Notes)
+	s, err := scanSignature(row)
+	if err != nil {
+		return nil, fmt.Errorf("simpan tanda tangan dokumen: %w", err)
+	}
+	return s, nil
+}
+
+// -----------------------------------------------------------------------------
+// Actor enrichment helpers
+// -----------------------------------------------------------------------------
+
+func (r *Repository) ListRoleCodesByUser(ctx context.Context, exec DBTX, userID string) ([]string, error) {
+	rows, err := exec.Query(ctx, `SELECT r.code FROM iam.user_roles ur
+		JOIN iam.roles r ON r.id = ur.role_id
+		WHERE ur.user_id = $1::uuid AND r.is_active = TRUE ORDER BY r.code`, strings.TrimSpace(userID))
+	if err != nil {
+		return nil, fmt.Errorf("ambil peran pengguna: %w", err)
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return nil, err
+		}
+		out = append(out, code)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) UserHasGlobalScope(ctx context.Context, exec DBTX, userID string) (bool, error) {
+	var ok bool
+	err := exec.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM iam.user_roles ur
+		JOIN iam.roles r ON r.id = ur.role_id
+		WHERE ur.user_id = $1::uuid AND ur.outlet_id IS NULL
+		  AND r.is_active = TRUE AND r.data_scope = 'GLOBAL')`, strings.TrimSpace(userID)).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("periksa cakupan global pengguna: %w", err)
+	}
+	return ok, nil
+}
+
+func (r *Repository) GetEmployeeIDByUserID(ctx context.Context, exec DBTX, userID string) (string, error) {
+	var id string
+	err := exec.QueryRow(ctx, `SELECT id::text FROM hr.employees WHERE user_id = $1::uuid LIMIT 1`, strings.TrimSpace(userID)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("cari karyawan pengguna: %w", err)
+	}
+	return id, nil
+}
+
 func (r *Repository) InsertAccessLog(ctx context.Context, exec DBTX, input domain.AccessLogInput) error {
 	_, err := exec.Exec(ctx, `INSERT INTO documents.document_access_logs
 		(document_type_code, source_document_ref, snapshot_id, template_id, action, is_copy,

@@ -5,7 +5,9 @@ import type {
   DocumentType,
   DuplicateTemplateInput,
   PublicVerificationDTO,
+  RecordSignaturePayload,
   RenderResponse,
+  SignatureRecord,
   TemplateFilter,
   TemplateInput,
 } from './types'
@@ -76,6 +78,13 @@ export const documentsApi = {
   snapshot: async (docType: string, sourceRef: string) => {
     const res = await apiClient.post<ApiEnvelope<RenderResponse>>(
       `/documents/${encodeURIComponent(docType)}/${encodeURIComponent(sourceRef)}/snapshot`,
+    )
+    return res.data.data
+  },
+  recordSignature: async (snapshotId: string, payload: RecordSignaturePayload) => {
+    const res = await apiClient.post<ApiEnvelope<SignatureRecord>>(
+      `/documents/snapshots/${encodeURIComponent(snapshotId)}/signatures`,
+      payload,
     )
     return res.data.data
   },

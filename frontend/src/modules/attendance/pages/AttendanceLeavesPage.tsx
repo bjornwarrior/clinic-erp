@@ -18,6 +18,7 @@ import {
 } from '../../catalog/ui'
 import { extractErrorMessage } from '../../../api/client'
 import { formatDate, formatDateTime } from '../../catalog/format'
+import { DocumentActionMenu } from '../../documents/DocumentActionMenu'
 import {
   useAttendanceOptions,
   useDebouncedValue,
@@ -276,6 +277,9 @@ export function AttendanceLeavesPage() {
                           <Button variant="danger" onClick={() => { setDeciding({ request: row, decision: 'REJECTED' }); setDecisionNote('') }}>Tolak</Button>
                         </div>
                       )}
+                      <div className="mt-3">
+                        <DocumentActionMenu docType="LEAVE_REQUEST" sourceRef={row.id} documentNumber={row.leave_number} label="Dokumen Cuti" />
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -308,20 +312,23 @@ export function AttendanceLeavesPage() {
                           <td className="px-2 py-2.5 text-[var(--text-secondary)]">{row.reason}</td>
                           <td className="px-2 py-2.5"><StatusBadge value={row.status} /></td>
                           <td className="px-2 py-2.5 text-right">
-                            {row.status === 'PENDING' ? (
-                              <div className="flex justify-end gap-1.5">
-                                <Button variant="primary" onClick={() => { setDeciding({ request: row, decision: 'APPROVED' }); setDecisionNote('') }}>
-                                  <CheckCircle2 className="h-3.5 w-3.5" /> Setujui
-                                </Button>
-                                <Button variant="danger" onClick={() => { setDeciding({ request: row, decision: 'REJECTED' }); setDecisionNote('') }}>
-                                  <XCircle className="h-3.5 w-3.5" /> Tolak
-                                </Button>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-[var(--text-secondary)]">
-                                {row.approvals && row.approvals.length > 0 ? formatDateTime(row.approvals[0].decided_at) : '-'}
-                              </span>
-                            )}
+                            <div className="flex flex-col items-end gap-1.5">
+                              {row.status === 'PENDING' ? (
+                                <div className="flex justify-end gap-1.5">
+                                  <Button variant="primary" onClick={() => { setDeciding({ request: row, decision: 'APPROVED' }); setDecisionNote('') }}>
+                                    <CheckCircle2 className="h-3.5 w-3.5" /> Setujui
+                                  </Button>
+                                  <Button variant="danger" onClick={() => { setDeciding({ request: row, decision: 'REJECTED' }); setDecisionNote('') }}>
+                                    <XCircle className="h-3.5 w-3.5" /> Tolak
+                                  </Button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[var(--text-secondary)]">
+                                  {row.approvals && row.approvals.length > 0 ? formatDateTime(row.approvals[0].decided_at) : '-'}
+                                </span>
+                              )}
+                              <DocumentActionMenu docType="LEAVE_REQUEST" sourceRef={row.id} documentNumber={row.leave_number} label="Dokumen Cuti" />
+                            </div>
                           </td>
                         </tr>
                       ))}

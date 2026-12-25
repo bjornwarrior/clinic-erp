@@ -65,6 +65,7 @@ export function DocumentActionMenu({
         disabled={disabled || !sourceRef}
         aria-haspopup="menu"
         aria-expanded={open}
+        data-testid="document-action-menu-trigger"
         onClick={() => setOpen((current) => !current)}
       >
         <FileText className="h-4 w-4" />
@@ -76,6 +77,7 @@ export function DocumentActionMenu({
         <div
           role="menu"
           aria-label="Aksi dokumen digital"
+          data-testid="document-action-menu"
           className={`absolute z-40 w-56 overflow-hidden rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] py-1 shadow-xl ${positionClass}`}
         >
           <button

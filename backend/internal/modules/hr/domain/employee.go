@@ -405,6 +405,11 @@ type ListEmployeeFilter struct {
 	OutletID         *int
 	EmploymentStatus string
 	IsActive         *bool
+	JoinedFrom       string // YYYY-MM-DD
+	JoinedTo         string // YYYY-MM-DD
+	EndDateType      string // "CONTRACT" | "TERMINATION"
+	EndFrom          string // YYYY-MM-DD
+	EndTo            string // YYYY-MM-DD
 	SortBy           string
 	SortOrder        string
 	Page             int
@@ -642,4 +647,14 @@ type UpsertTerminationRequest struct {
 	SeveranceAmount     decimal.Decimal `json:"severance_amount"`
 	HandoverNotes       *string         `json:"handover_notes"`
 	ExitClearanceStatus string          `json:"exit_clearance_status"`
+}
+
+type EmployeeStatusSummary struct {
+	Total      int64 `json:"total"`
+	Active     int64 `json:"active"`
+	Probation  int64 `json:"probation"`
+	OnLeave    int64 `json:"on_leave"`
+	Resigned   int64 `json:"resigned"`
+	Terminated int64 `json:"terminated"`
+	Retired    int64 `json:"retired"`
 }

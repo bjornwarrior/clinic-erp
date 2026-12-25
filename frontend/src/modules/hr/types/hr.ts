@@ -559,3 +559,43 @@ export interface HRAuditLog {
   reason: string | null
   created_at: string
 }
+
+// types/hr.ts (atau sejajarkan di hrApi.ts)
+export type EmployeeEndDateType = 'CONTRACT' | 'TERMINATION'
+
+export interface EmployeeListParams {
+  search?: string
+  outlet_id?: number
+  employment_status?: string
+  joined_from?: string // YYYY-MM-DD -> employees.joined_at >=
+  joined_to?: string   // YYYY-MM-DD -> employees.joined_at <=
+  end_date_type?: EmployeeEndDateType
+  end_from?: string    // YYYY-MM-DD
+  end_to?: string      // YYYY-MM-DD
+  page?: number
+  limit?: number
+}
+
+// Field tambahan opsional yang diharapkan dari endpoint list agar toggle kolom tidak N+1 request
+export interface EmployeeListExtraFields {
+  email?: string | null
+  phone_number?: string | null
+  joined_at?: string | null
+  position_name?: string | null
+  job_level_name?: string | null
+  employment_type_name?: string | null
+  contract_end_date?: string | null
+  termination_date?: string | null
+  resigned_at?: string | null
+  exit_clearance_status?: string | null
+}
+
+export interface EmployeeStatusSummary {
+  total: number
+  active: number
+  probation: number
+  on_leave: number
+  resigned: number
+  terminated: number
+  retired: number
+}

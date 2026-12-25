@@ -57,6 +57,7 @@ func (r *EmployeeRepository) UpdateEmployeePhoto(ctx context.Context, exec DBTX,
 	}
 	return r.getEmployeeByID(ctx, exec, employeeID)
 }
+
 func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmployeeFilter) ([]domain.Employee, response.PaginationMeta, error) {
 	page := f.Page
 	if page < 1 {
@@ -69,24 +70,22 @@ func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmp
 		limit = 100
 	}
 	offset := (page - 1) * limit
-	escaped := queryutil.EscapeLikePattern(f.Search)
 	sortCol, sortDir := queryutil.SanitizeSort(f.SortBy, f.SortOrder, allowedEmployeeSort, "e.created_at")
 	if f.SortBy == "" && f.SortOrder == "" {
 		sortDir = "DESC"
 	}
 
+	whereSQL, whereArgs := buildEmployeeWhere(f, true)
+
 	var total int64
-	if err := r.db.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM hr.employees e
-		WHERE ($1 = '' OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\' OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\' OR e.email ILIKE '%' || $1 || '%' ESCAPE '\' OR e.phone_number ILIKE '%' || $1 || '%' ESCAPE '\')
-		  AND ($2::int IS NULL OR e.company_id = $2::int)
-		  AND ($3::int IS NULL OR e.home_outlet_id = $3::int)
-		  AND ($4 = '' OR e.employment_status = $4)
-		  AND ($5::boolean IS NULL OR e.is_active = $5::boolean)
-	`, escaped, f.CompanyID, f.OutletID, strings.TrimSpace(f.EmploymentStatus), f.IsActive).Scan(&total); err != nil {
+	countQuery := `SELECT COUNT(*) FROM hr.employees e ` + whereSQL
+	if err := r.db.QueryRow(ctx, countQuery, whereArgs...).Scan(&total); err != nil {
 		return nil, response.PaginationMeta{}, fmt.Errorf("count employees: %w", err)
 	}
+
+	limitPlaceholder := fmt.Sprintf("$%d", len(whereArgs)+1)
+	offsetPlaceholder := fmt.Sprintf("$%d", len(whereArgs)+2)
+	listArgs := append(append([]any(nil), whereArgs...), limit, offset)
 
 	q := `
 		SELECT
@@ -99,15 +98,11 @@ func (r *EmployeeRepository) ListEmployees(ctx context.Context, f domain.ListEmp
 		LEFT JOIN iam.users u ON u.id = e.user_id
 		LEFT JOIN master.companies c ON c.id = e.company_id
 		LEFT JOIN master.outlets o ON o.id = e.home_outlet_id
-		WHERE ($1 = '' OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\' OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\' OR e.email ILIKE '%' || $1 || '%' ESCAPE '\' OR e.phone_number ILIKE '%' || $1 || '%' ESCAPE '\')
-		  AND ($2::int IS NULL OR e.company_id = $2::int)
-		  AND ($3::int IS NULL OR e.home_outlet_id = $3::int)
-		  AND ($4 = '' OR e.employment_status = $4)
-		  AND ($5::boolean IS NULL OR e.is_active = $5::boolean)
+	` + whereSQL + `
 		ORDER BY ` + sortCol + ` ` + sortDir + `, e.id ASC
-		LIMIT $6 OFFSET $7
-	`
-	rows, err := r.db.Query(ctx, q, escaped, f.CompanyID, f.OutletID, strings.TrimSpace(f.EmploymentStatus), f.IsActive, limit, offset)
+		LIMIT ` + limitPlaceholder + ` OFFSET ` + offsetPlaceholder
+
+	rows, err := r.db.Query(ctx, q, listArgs...)
 	if err != nil {
 		return nil, response.PaginationMeta{}, fmt.Errorf("list employees: %w", err)
 	}
@@ -1900,3 +1895,117 @@ func (r *EmployeeRepository) DeleteTermination(ctx context.Context, exec DBTX, e
 }
 
 func decimalZero() decimal.Decimal { return decimal.Zero }
+
+func buildEmployeeWhere(f domain.ListEmployeeFilter, includeStatus bool) (string, []any) {
+	clauses := make([]string, 0, 8)
+	args := make([]any, 0, 10)
+
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if search := strings.TrimSpace(f.Search); search != "" {
+		p := addArg(queryutil.EscapeLikePattern(search))
+		clauses = append(clauses, fmt.Sprintf(
+			`(e.full_name ILIKE '%%' || %s || '%%' ESCAPE '\' OR e.employee_number ILIKE '%%' || %s || '%%' ESCAPE '\' OR e.email ILIKE '%%' || %s || '%%' ESCAPE '\' OR e.phone_number ILIKE '%%' || %s || '%%' ESCAPE '\')`,
+			p, p, p, p,
+		))
+	}
+	if f.CompanyID != nil {
+		p := addArg(*f.CompanyID)
+		clauses = append(clauses, fmt.Sprintf("e.company_id = %s::int", p))
+	}
+	if f.OutletID != nil {
+		p := addArg(*f.OutletID)
+		clauses = append(clauses, fmt.Sprintf("e.home_outlet_id = %s::int", p))
+	}
+	if includeStatus {
+		if status := strings.TrimSpace(f.EmploymentStatus); status != "" {
+			p := addArg(status)
+			clauses = append(clauses, fmt.Sprintf("e.employment_status = %s", p))
+		}
+	}
+	if f.IsActive != nil {
+		p := addArg(*f.IsActive)
+		clauses = append(clauses, fmt.Sprintf("e.is_active = %s::boolean", p))
+	}
+	if joinedFrom := strings.TrimSpace(f.JoinedFrom); joinedFrom != "" {
+		p := addArg(joinedFrom)
+		clauses = append(clauses, fmt.Sprintf("e.joined_at >= %s::date", p))
+	}
+	if joinedTo := strings.TrimSpace(f.JoinedTo); joinedTo != "" {
+		p := addArg(joinedTo)
+		clauses = append(clauses, fmt.Sprintf("e.joined_at <= %s::date", p))
+	}
+
+	endFrom := strings.TrimSpace(f.EndFrom)
+	endTo := strings.TrimSpace(f.EndTo)
+	if endFrom != "" || endTo != "" {
+		endType := strings.ToUpper(strings.TrimSpace(f.EndDateType))
+		var dateConds []string
+		switch endType {
+		case "TERMINATION":
+			if endFrom != "" {
+				p := addArg(endFrom)
+				dateConds = append(dateConds, fmt.Sprintf("et.termination_date >= %s::date", p))
+			}
+			if endTo != "" {
+				p := addArg(endTo)
+				dateConds = append(dateConds, fmt.Sprintf("et.termination_date <= %s::date", p))
+			}
+			clauses = append(clauses, fmt.Sprintf(
+				"EXISTS (SELECT 1 FROM hr.employee_terminations et WHERE et.employee_id = e.id AND %s)",
+				strings.Join(dateConds, " AND "),
+			))
+		default: // "CONTRACT" atau kosong
+			if endFrom != "" {
+				p := addArg(endFrom)
+				dateConds = append(dateConds, fmt.Sprintf("c.end_date >= %s::date", p))
+			}
+			if endTo != "" {
+				p := addArg(endTo)
+				dateConds = append(dateConds, fmt.Sprintf("c.end_date <= %s::date", p))
+			}
+			clauses = append(clauses, fmt.Sprintf(
+				"EXISTS (SELECT 1 FROM hr.employee_contracts c WHERE c.employee_id = e.id AND c.status = 'ACTIVE' AND c.end_date IS NOT NULL AND %s)",
+				strings.Join(dateConds, " AND "),
+			))
+		}
+	}
+
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return "WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func (r *EmployeeRepository) GetEmployeeSummary(ctx context.Context, f domain.ListEmployeeFilter) (domain.EmployeeStatusSummary, error) {
+	whereSQL, whereArgs := buildEmployeeWhere(f, true)
+
+	var s domain.EmployeeStatusSummary
+	q := `
+		SELECT
+			COUNT(*)::bigint,
+			COUNT(*) FILTER (WHERE e.employment_status = 'ACTIVE')::bigint,
+			COUNT(*) FILTER (WHERE e.employment_status = 'PROBATION')::bigint,
+			COUNT(*) FILTER (WHERE e.employment_status = 'ON_LEAVE')::bigint,
+			COUNT(*) FILTER (WHERE e.employment_status = 'RESIGNED')::bigint,
+			COUNT(*) FILTER (WHERE e.employment_status = 'TERMINATED')::bigint,
+			COUNT(*) FILTER (WHERE e.employment_status = 'RETIRED')::bigint
+		FROM hr.employees e
+	` + whereSQL
+
+	if err := r.db.QueryRow(ctx, q, whereArgs...).Scan(
+		&s.Total,
+		&s.Active,
+		&s.Probation,
+		&s.OnLeave,
+		&s.Resigned,
+		&s.Terminated,
+		&s.Retired,
+	); err != nil {
+		return domain.EmployeeStatusSummary{}, fmt.Errorf("employee summary: %w", err)
+	}
+	return s, nil
+}

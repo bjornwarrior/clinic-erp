@@ -33,6 +33,10 @@ func NewRegistry() *Registry {
 		purchaseOrderProvider{}, goodsReceiptProvider{}, vendorBillGoodsProvider{},
 		vendorBillFreightProvider{}, vendorBillPaymentProvider{}, debitNoteProvider{},
 		deliveryShipmentProvider{}, stockWriteOffProvider{}, journalEntryProvider{},
+		catalogSKUSheetProvider{}, catalogPriceListProvider{},
+		leaveRequestProvider{}, attendancePermitProvider{},
+		employeeProfileProvider{}, employeeAppraisalProvider{}, disciplinaryLetterProvider{},
+		offboardingClearanceProvider{}, terminationLetterProvider{}, experienceCertificateProvider{},
 	} {
 		r.providers[p.DocType()] = p
 	}

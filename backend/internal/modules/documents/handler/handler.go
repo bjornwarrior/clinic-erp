@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,6 +50,14 @@ func ResourceDefinitions() []iam.ResourceDef {
 				{Action: "manage", Name: "Kelola Master Template Dokumen", Description: "Membuat, menduplikasi, mengubah, dan menghapus template dokumen kustom"},
 			},
 		},
+		{
+			Module:   "documents",
+			Resource: "signature",
+			Label:    "Status Tanda Tangan Dokumen",
+			Permissions: []iam.PermissionDef{
+				{Action: "manage", Name: "Catat Status Tanda Tangan Dokumen", Description: "Mencatat status penandatanganan dokumen (ditandatangani, menolak menandatangani, atau menunggu)"},
+			},
+		},
 	}
 }
 
@@ -58,9 +67,10 @@ func actorFromContext(c echo.Context) domain.ActorContext {
 		return domain.ActorContext{}
 	}
 	return domain.ActorContext{
-		UserID:   authCtx.UserID,
-		Username: authCtx.Username,
-		OutletID: authCtx.OutletID,
+		UserID:         authCtx.UserID,
+		Username:       authCtx.Username,
+		OutletID:       authCtx.OutletID,
+		EffectiveScope: authCtx.EffectiveScope,
 	}
 }
 
@@ -322,7 +332,7 @@ func (h *Handler) PreviewSample(c echo.Context) error {
 	if hasOverride {
 		overridePtr = &override
 	}
-	resp, err := h.service.PreviewSample(c.Request().Context(), id, overridePtr)
+	resp, err := h.service.PreviewSample(c.Request().Context(), actorFromContext(c), id, overridePtr)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal membuat pratinjau contoh")
 	}
@@ -333,9 +343,20 @@ func (h *Handler) PreviewSample(c echo.Context) error {
 // Document render / snapshot / audit
 // -----------------------------------------------------------------------------
 
+// decodeSourceRef normalizes the sourceRef path param. Echo matches on RawPath
+// when the client percent-encodes characters such as ":" (PRODUCT%3A34), so we
+// unescape here to keep references like PRODUCT:34, OUTLET:14 and
+// COMPANY:1:... readable by providers.
+func decodeSourceRef(raw string) string {
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		return decoded
+	}
+	return raw
+}
+
 func (h *Handler) Render(c echo.Context) error {
 	resp, err := h.service.Render(c.Request().Context(), actorFromContext(c),
-		c.Param("docType"), c.Param("sourceRef"), c.QueryParam("mode"))
+		c.Param("docType"), decodeSourceRef(c.Param("sourceRef")), c.QueryParam("mode"))
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal merender dokumen")
 	}
@@ -344,7 +365,7 @@ func (h *Handler) Render(c echo.Context) error {
 
 func (h *Handler) Snapshot(c echo.Context) error {
 	resp, err := h.service.CreateSnapshot(c.Request().Context(), actorFromContext(c),
-		c.Param("docType"), c.Param("sourceRef"))
+		c.Param("docType"), decodeSourceRef(c.Param("sourceRef")))
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal membekukan snapshot dokumen")
 	}
@@ -364,12 +385,24 @@ func (h *Handler) AuditAccess(c echo.Context) error {
 	}
 	ip := c.RealIP()
 	err := h.service.AuditAccess(c.Request().Context(), actorFromContext(c),
-		hashIP(ip), c.Request().UserAgent(), c.Param("docType"), c.Param("sourceRef"),
+		hashIP(ip), c.Request().UserAgent(), c.Param("docType"), decodeSourceRef(c.Param("sourceRef")),
 		req.Action, req.SnapshotID, req.Notes)
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal mencatat audit akses dokumen")
 	}
 	return response.JSON(c, http.StatusOK, "audit akses dokumen tercatat", nil)
+}
+
+func (h *Handler) RecordSignature(c echo.Context) error {
+	var req domain.RecordSignatureInput
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload tanda tangan tidak valid", nil)
+	}
+	rec, err := h.service.RecordSignature(c.Request().Context(), actorFromContext(c), c.Param("snapshotId"), req)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal mencatat status tanda tangan dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "status tanda tangan dokumen berhasil dicatat", rec)
 }
 
 func decodeOptionalJSON(c echo.Context, dst interface{}) error {

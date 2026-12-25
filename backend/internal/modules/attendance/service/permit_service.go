@@ -221,6 +221,15 @@ func (s *Service) DecidePermit(ctx context.Context, actor attdomain.Actor, id st
 			&before.EmployeeID, updated.OutletID, reasonPtr, oldValues, newValues); err != nil {
 			return err
 		}
+		if decision == "REJECTED" {
+			revokeReason := "Pengajuan izin waktu ditolak"
+			if note != "" {
+				revokeReason += ": " + note
+			}
+			if err := s.revokeSnapshot(ctx, tx, "ATTENDANCE_PERMIT", id, revokeReason, actor.UserID); err != nil {
+				return err
+			}
+		}
 		result = updated
 		return nil
 	})
@@ -275,6 +284,13 @@ func (s *Service) CancelPermit(ctx context.Context, actor attdomain.Actor, id st
 		}
 		if err := s.recordAudit(ctx, tx, actor, "ATTENDANCE_PERMIT", id, "CANCELLED",
 			&before.EmployeeID, updated.OutletID, reasonPtr, oldValues, newValues); err != nil {
+			return err
+		}
+		revokeReason := "Pengajuan izin waktu dibatalkan"
+		if trimmed := strings.TrimSpace(reasonText); trimmed != "" {
+			revokeReason += ": " + trimmed
+		}
+		if err := s.revokeSnapshot(ctx, tx, "ATTENDANCE_PERMIT", id, revokeReason, actor.UserID); err != nil {
 			return err
 		}
 		result = updated

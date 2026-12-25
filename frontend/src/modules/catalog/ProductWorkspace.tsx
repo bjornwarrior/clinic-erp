@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DocumentActionMenu } from '../documents/DocumentActionMenu'
 import { productApi } from '../master/product/api'
 import type { CreateProductPayload, Product } from '../master/product/types'
 import { AuditTimeline } from './AuditTimeline'
@@ -217,6 +218,14 @@ export function ProductWorkspace() {
           )}
           {form.isRecipe && <Badge tone="primary">Racikan</Badge>}
           {form.isPreorder && <Badge tone="warning">Pre-Order</Badge>}
+          {!isNew && (
+            <DocumentActionMenu
+              docType="CATALOG_SKU_SHEET"
+              sourceRef={`PRODUCT:${productId}`}
+              documentNumber={form.sku || undefined}
+              label="Dokumen SKU"
+            />
+          )}
           <PermissionGuard permission={isNew ? 'master:product:create' : 'master:product:update'}>
             <Button
               variant="primary"

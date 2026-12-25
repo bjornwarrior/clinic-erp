@@ -10,6 +10,7 @@ import type {
   LayoutConfig,
   NormalizedDocumentData,
   RenderedTemplate,
+  SignatureRecord,
   SnapshotMeta,
 } from './types'
 
@@ -19,6 +20,7 @@ interface DocumentSheetProps {
   documentType?: DocumentType
   snapshotMeta?: SnapshotMeta | null
   verificationUrl?: string
+  signatures?: SignatureRecord[]
   isCopy?: boolean
   fitWidth?: boolean
   className?: string
@@ -227,6 +229,7 @@ export function DocumentSheet({
   documentType,
   snapshotMeta,
   verificationUrl,
+  signatures = [],
   isCopy = false,
   fitWidth = false,
   className = '',
@@ -240,7 +243,8 @@ export function DocumentSheet({
   const showQr =
     layout.show_qr_verification &&
     Boolean(qrUrl) &&
-    (documentType?.is_public_verifiable ?? true)
+    (documentType?.is_public_verifiable ?? true) &&
+    documentType?.default_render_mode !== 'LIVE'
   const showWatermark = isCopy && layout.show_copy_watermark
 
   const paperWidth = layout.paper_size === 'A5' ? '148mm' : layout.paper_size === '80mm' ? '80mm' : '210mm'
@@ -489,10 +493,28 @@ export function DocumentSheet({
                   {[...template.signatories]
                     .sort((a, b) => a.sort_order - b.sort_order)
                     .map((signatory) => {
+                      const signature = signatures.find((item) => item.slot_key === signatory.slot_key)
                       const name =
+                        signature?.signer_name ||
                         signatory.signer_name ||
                         data.signatories?.[signatory.slot_key] ||
                         ''
+                      const statusLabel =
+                        signature?.signature_status === 'REFUSED_TO_SIGN'
+                          ? 'Menolak Menandatangani'
+                          : signature?.signature_status === 'SIGNED'
+                            ? 'Ditandatangani'
+                            : signature?.signature_status === 'PENDING'
+                              ? 'Menunggu'
+                              : name
+                                ? 'Ditandatangani'
+                                : 'Belum ditandatangani'
+                      const statusTone =
+                        signature?.signature_status === 'REFUSED_TO_SIGN'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : signature?.signature_status === 'SIGNED' || name
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-50 text-slate-500 border-slate-200'
                       return (
                         <div key={signatory.slot_key} className="document-sheet-signatory text-center">
                           <p className="text-[9.5px] font-semibold text-slate-600">{safeText(signatory.label)}</p>
@@ -500,14 +522,24 @@ export function DocumentSheet({
                             <p className="text-[8.5px] text-slate-400">{safeText(signatory.role_hint)}</p>
                           ) : null}
                           <div className="mx-auto mt-1 flex h-14 w-full max-w-[150px] items-center justify-center border-b border-slate-400 text-[9px] text-slate-400">
-                            {name ? '' : 'Menunggu'}
+                            {signature?.signature_status === 'REFUSED_TO_SIGN' ? 'Ditolak' : name ? '' : 'Menunggu'}
                           </div>
                           <p className="mt-1 text-[10px] font-semibold text-slate-800">
                             {name || 'Belum ditandatangani'}
                           </p>
-                          <p className="text-[8px] text-slate-400">
-                            {name ? 'Ditandatangani' : signerSourceLabel(signatory.signer_source)}
-                          </p>
+                          <span
+                            className={`mt-1 inline-flex items-center rounded-full border px-2 py-0.5 text-[8px] font-semibold ${statusTone}`}
+                          >
+                            {statusLabel}
+                          </span>
+                          {signature?.notes ? (
+                            <p className="mt-0.5 text-[8px] text-slate-500">{safeText(signature.notes)}</p>
+                          ) : null}
+                          {!signature && !name ? (
+                            <p className="mt-0.5 text-[8px] text-slate-400">
+                              {signerSourceLabel(signatory.signer_source)}
+                            </p>
+                          ) : null}
                         </div>
                       )
                     })}
@@ -516,7 +548,7 @@ export function DocumentSheet({
             </div>
 
             {showQr ? (
-              <div className="shrink-0 text-center">
+              <div className="shrink-0 text-center" data-testid="document-qr-code">
                 <div className="inline-flex rounded-md border border-slate-300 bg-white p-1.5">
                   <QRCodeSVG value={qrUrl} size={82} marginSize={1} level="M" />
                 </div>

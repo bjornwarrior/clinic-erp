@@ -203,6 +203,28 @@ export interface RenderedSignatory {
   signer_name: string
 }
 
+export interface SignatureRecord {
+  id: string
+  snapshot_id: string
+  slot_key: string
+  signer_user_id?: string | null
+  signer_name: string
+  signer_role?: string
+  signature_status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING' | string
+  consent_accepted: boolean
+  notes?: string
+  signed_at: string
+}
+
+export interface RecordSignaturePayload {
+  slot_key: string
+  signature_status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING'
+  signer_name?: string
+  signer_role?: string
+  consent_accepted?: boolean
+  notes?: string
+}
+
 export interface RenderedTemplate {
   id: number
   template_code: string
@@ -248,6 +270,7 @@ export interface RenderResponse {
   copy_text: string
   snapshot_meta?: SnapshotMeta | null
   verification_url?: string
+  signatures?: SignatureRecord[]
   is_copy: boolean
 }
 

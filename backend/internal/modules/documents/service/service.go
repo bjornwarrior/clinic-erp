@@ -537,7 +537,8 @@ func (s *Service) logTemplateAccess(ctx context.Context, exec dbtx.DBTX, docType
 // Preview Sample
 // -----------------------------------------------------------------------------
 
-func (s *Service) PreviewSample(ctx context.Context, templateID int, override *domain.TemplateInput) (*domain.RenderResponse, error) {
+func (s *Service) PreviewSample(ctx context.Context, actor domain.ActorContext, templateID int, override *domain.TemplateInput) (*domain.RenderResponse, error) {
+	actor = s.resolveActor(ctx, actor)
 	tpl, err := s.repo.GetTemplate(ctx, s.repo.DB(), templateID)
 	if errors.Is(err, repository.ErrNotFound) {
 		return nil, ErrNotFound
@@ -619,14 +620,17 @@ func (s *Service) PreviewSample(ctx context.Context, templateID int, override *d
 		}
 	}
 	data := sampleDocumentData(docType)
+	applyCostGuard(docType.Code, actor, data, nil, docType)
 	rendered, copyText := renderTemplate(&effective, data)
-	return &domain.RenderResponse{
+	resp := &domain.RenderResponse{
 		DocumentType:     *docType,
 		ResolvedTemplate: rendered,
 		Data:             *data,
 		CopyText:         copyText,
 		IsCopy:           false,
-	}, nil
+	}
+	applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
+	return resp, nil
 }
 
 func validatePlaceholdersOnly(docType *domain.DocumentType, in domain.TemplateInput) error {
@@ -686,6 +690,40 @@ func sampleDocumentData(docType *domain.DocumentType) *domain.NormalizedDocument
 		"source_document_number": "PO-CONTOH-0001", "event_type": "Pembelian",
 		"transaction_date": "25 Des 2026", "posting_date": "25 Des 2026",
 		"total_debit": "Rp 1.110.000", "total_credit": "Rp 1.110.000", "total_lines": "2",
+		// Katalog
+		"item_type": "Produk", "item_code": "SKU-CONTOH-001", "item_name": "Produk Contoh",
+		"category_name": "Perawatan Kulit", "unit_name": "PCS",
+		"bom_count": "2", "regular_price": "Rp 500.000", "bottom_price": "Rp 400.000",
+		"cost_amount": "Rp 250.000", "margin_amount": "Rp 250.000", "margin_percent": "50%",
+		"scope_label": "Seluruh Cabang", "category_filter": "Semua Kategori",
+		"generated_at": "25 Des 2026 10:00",
+		// Kehadiran
+		"employee_name": "Andini Prameswari", "employee_number": "EMP-CONTOH-001",
+		"leave_number": "CUTI-CONTOH-0001", "leave_type_name": "Cuti Tahunan",
+		"start_date": "25 Des 2026", "end_date": "26 Des 2026", "days_requested": "2",
+		"reason":        "Keperluan keluarga",
+		"decision_note": "Disetujui sesuai kuota cuti",
+		"permit_number": "IZIN-CONTOH-0001", "permit_type_label": "Datang Terlambat",
+		"work_date": "25 Des 2026", "permitted_time": "08:30", "approved_minutes": "30",
+		// Kepegawaian
+		"position_name": "Beauty Therapist", "job_level_name": "Junior",
+		"employment_status": "Aktif", "joined_at": "01 Jan 2025",
+		"email": "karyawan@contoh.id", "phone_number": "0812-3456-7890",
+		"nik": "3171010101900001", "npwp": "01.234.567.8-901.000",
+		"bpjs_kesehatan_no": "0001234567890", "bpjs_ketenagakerjaan_no": "12345678901",
+		"bank_account_name": "Andini Prameswari", "bank_account_number": "1234567890",
+		"str_number": "STR-2026-0001", "str_expiry_date": "31 Des 2027",
+		"sip_number": "SIP-2026-0001", "sip_expiry_date": "31 Des 2027",
+		"tenure_years": "1 tahun 11 bulan", "tenure_text": "1 tahun 11 bulan",
+		"appraisal_period": "2026 Semester 1", "score": "85", "rating": "Baik",
+		"reviewer_name": "Supervisor Klinik", "reviewed_at": "25 Des 2026",
+		"evaluation_notes":  "Kinerja baik dan konsisten.",
+		"action_type_label": "Surat Peringatan 1", "action_date": "25 Des 2026",
+		"issuer_name": "Manajer HRD", "termination_date": "31 Des 2026",
+		"last_working_date": "31 Des 2026", "exit_clearance_status": "Bersih",
+		"handover_notes": "Seluruh tugas telah diserahterimakan.",
+		"reason_name":    "Mengundurkan Diri", "reason_category_label": "Mengundurkan Diri",
+		"action_date_label": "25 Des 2026",
 	}
 	for _, def := range docType.AvailablePlaceholders {
 		if _, ok := ph[def.Key]; !ok {
@@ -713,6 +751,32 @@ func sampleDocumentData(docType *domain.DocumentType) *domain.NormalizedDocument
 				row[c.Key] = "-"
 			case "unit_price", "subtotal_amount", "discount_amount", "tax_amount", "total_cost", "unit_cost":
 				row[c.Key] = "Rp 500.000"
+			case "item_type":
+				row[c.Key] = "Produk"
+			case "category_name":
+				row[c.Key] = "Perawatan Kulit"
+			case "outlet_name":
+				row[c.Key] = "Cabang Contoh"
+			case "regular_price":
+				row[c.Key] = "Rp 500.000"
+			case "bottom_price":
+				row[c.Key] = "Rp 400.000"
+			case "cost_amount":
+				row[c.Key] = "Rp 250.000"
+			case "margin_amount":
+				row[c.Key] = "Rp 250.000"
+			case "bom_item_name":
+				row[c.Key] = fmt.Sprintf("Bahan Contoh %d", i)
+			case "bom_quantity":
+				row[c.Key] = "2"
+			case "bom_unit":
+				row[c.Key] = "PCS"
+			case "bom_wastage":
+				row[c.Key] = "0"
+			case "bom_unit_cost":
+				row[c.Key] = "Rp 50.000"
+			case "bom_line_cost":
+				row[c.Key] = "Rp 100.000"
 			default:
 				row[c.Key] = "10"
 			}
@@ -720,7 +784,7 @@ func sampleDocumentData(docType *domain.DocumentType) *domain.NormalizedDocument
 		rows = append(rows, row)
 	}
 	signers := map[string]string{}
-	for _, sg := range []string{"pemohon", "kepala_cabang", "gudang", "pengaju", "penyetuju", "purchasing", "manajer", "admin_keuangan", "manajer_keuangan", "kasir_finance", "verifikator", "finance", "persetujuan_vendor", "kurir", "penerima", "petugas_qc", "kepala_gudang", "pelapor", "saksi", "penyusun", "pemeriksa"} {
+	for _, sg := range []string{"pemohon", "kepala_cabang", "gudang", "pengaju", "penyetuju", "purchasing", "manajer", "admin_keuangan", "manajer_keuangan", "kasir_finance", "verifikator", "finance", "persetujuan_vendor", "kurir", "penerima", "petugas_qc", "kepala_gudang", "pelapor", "saksi", "penyusun", "pemeriksa", "karyawan", "atasan", "hrd", "penilai", "manajemen_hrd", "atasan_it_gudang"} {
 		signers[sg] = "Nama Penanda Tangan"
 	}
 	data := &domain.NormalizedDocumentData{
@@ -742,11 +806,11 @@ func sampleDocumentData(docType *domain.DocumentType) *domain.NormalizedDocument
 			{Label: "Nomor Dokumen", Value: "CONTOH-2026-0001"},
 			{Label: "Status", Value: "Draf"},
 		},
-		Columns: columns,
-		Rows:    rows,
-		Totals:  []domain.LabelValue{{Label: "Total", Value: "Rp 1.000.000"}},
-		Notes:   "Catatan contoh dokumen.",
-		Signatories: signers,
+		Columns:      columns,
+		Rows:         rows,
+		Totals:       []domain.LabelValue{{Label: "Total", Value: "Rp 1.000.000"}},
+		Notes:        "Catatan contoh dokumen.",
+		Signatories:  signers,
 		Placeholders: ph,
 	}
 	return data
@@ -755,6 +819,280 @@ func sampleDocumentData(docType *domain.DocumentType) *domain.NormalizedDocument
 // -----------------------------------------------------------------------------
 // Live render, archive render, snapshot & audit
 // -----------------------------------------------------------------------------
+
+// resolveActor enriches the authenticated actor with role codes, employee id,
+// finance flag and PII read permission needed by providers and guards.
+func (s *Service) resolveActor(ctx context.Context, actor domain.ActorContext) domain.ActorContext {
+	if actor.UserID != "" {
+		if roles, err := s.repo.ListRoleCodesByUser(ctx, s.repo.DB(), actor.UserID); err == nil {
+			actor.Roles = roles
+		}
+		if actor.EmployeeID == "" {
+			if eid, err := s.repo.GetEmployeeIDByUserID(ctx, s.repo.DB(), actor.UserID); err == nil {
+				actor.EmployeeID = eid
+			}
+		}
+	}
+	for _, r := range actor.Roles {
+		switch strings.ToUpper(strings.TrimSpace(r)) {
+		case "SUPER_ADMIN", "FINANCE_MGR":
+			actor.IsFinance = true
+		}
+	}
+	if s.permissions != nil && actor.UserID != "" {
+		if ok, err := s.permissions.HasPermission(ctx, actor.UserID, actor.OutletID, "hr:pii:read"); err == nil && ok {
+			actor.CanReadPII = true
+		}
+	}
+	return actor
+}
+
+func (s *Service) hasAnyPermission(ctx context.Context, actor domain.ActorContext, perms ...string) bool {
+	if s.permissions == nil || actor.UserID == "" {
+		return false
+	}
+	for _, p := range perms {
+		if ok, err := s.permissions.HasPermission(ctx, actor.UserID, actor.OutletID, p); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) hasRole(actor domain.ActorContext, codes ...string) bool {
+	for _, have := range actor.Roles {
+		for _, want := range codes {
+			if strings.EqualFold(strings.TrimSpace(have), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// enforceOwnership implements the row-level ownership guard for HR/Attendance
+// documents: regular employees may only access documents belonging to
+// themselves; HR/Attendance approvers and global roles follow branch scope.
+func (s *Service) enforceOwnership(ctx context.Context, actor domain.ActorContext, docType *domain.DocumentType, sourceRef string) error {
+	if docType == nil || !provider.IsOwnedDocumentType(docType.Code) {
+		return nil
+	}
+	ownerEmployeeID, ownerOutletID, err := provider.ResolveOwnerEmployee(ctx, s.repo.DB(), docType.Code, sourceRef)
+	if errors.Is(err, provider.ErrNotFound) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	module := provider.OwnedDocumentModule(docType.Code)
+	var elevatedPerms []string
+	if module == "attendance" {
+		elevatedPerms = []string{"attendance:leave:approve", "attendance:permit:approve", "attendance:outlet:read"}
+	} else {
+		elevatedPerms = []string{"hr:employee:read"}
+	}
+	elevated := s.hasRole(actor, "SUPER_ADMIN") || s.hasAnyPermission(ctx, actor, elevatedPerms...)
+	if !elevated {
+		if actor.EmployeeID != "" && actor.EmployeeID == ownerEmployeeID {
+			return nil
+		}
+		return ErrForbidden
+	}
+	// Elevated users still follow branch scope unless they hold a global role.
+	global := s.hasRole(actor, "SUPER_ADMIN", "HR_MGR", "HO_MANAGER", "FINANCE_MGR")
+	if !global && actor.UserID != "" {
+		if ok, err := s.repo.UserHasGlobalScope(ctx, s.repo.DB(), actor.UserID); err == nil && ok {
+			global = true
+		}
+	}
+	if global {
+		return nil
+	}
+	if actor.OutletID == nil || ownerOutletID == nil || *actor.OutletID != *ownerOutletID {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// costKeyRe matches sensitive cost/margin field keys and labels.
+var costKeyRe = regexp.MustCompile(`(?i)(cost|cogs|margin|hpp)`)
+
+func isCostKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	// Page layout margins (margin_mm, margin_top, ...) are not cost/margin data.
+	if k == "margin_mm" || strings.HasPrefix(k, "margin_") {
+		switch strings.TrimPrefix(k, "margin_") {
+		case "mm", "top", "right", "bottom", "left":
+			return false
+		}
+	}
+	return costKeyRe.MatchString(k)
+}
+
+func stripCostRows(rows []map[string]any) []map[string]any {
+	for _, row := range rows {
+		for k := range row {
+			if isCostKey(k) {
+				delete(row, k)
+			}
+		}
+	}
+	return rows
+}
+
+func stripCostColumns(cols []domain.ColumnDef) []domain.ColumnDef {
+	out := make([]domain.ColumnDef, 0, len(cols))
+	for _, c := range cols {
+		if isCostKey(c.Key) || isCostKey(c.Label) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func stripCostLabelValues(items []domain.LabelValue) []domain.LabelValue {
+	out := make([]domain.LabelValue, 0, len(items))
+	for _, it := range items {
+		if isCostKey(it.Label) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func stripCostJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal(raw, &arr); err == nil {
+		kept := make([]map[string]any, 0, len(arr))
+		for _, item := range arr {
+			if key, ok := item["key"].(string); ok && isCostKey(key) {
+				continue
+			}
+			if label, ok := item["label"].(string); ok && isCostKey(label) {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if b, err := json.Marshal(kept); err == nil {
+			return b
+		}
+		return raw
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		for k := range obj {
+			if isCostKey(k) {
+				delete(obj, k)
+			}
+		}
+		if b, err := json.Marshal(obj); err == nil {
+			return b
+		}
+	}
+	return raw
+}
+
+// applyCostGuard removes every HPP/cost/margin field from document payloads
+// and response metadata for non-finance/non-Super Admin actors on catalog
+// document types. It is applied before rendering, snapshotting, copy-text and
+// template sample previews so no response path can leak cost data.
+func applyCostGuard(docTypeCode string, actor domain.ActorContext, data *domain.NormalizedDocumentData, resp *domain.RenderResponse, docType *domain.DocumentType) {
+	code := strings.ToUpper(strings.TrimSpace(docTypeCode))
+	if code != "CATALOG_SKU_SHEET" && code != "CATALOG_PRICE_LIST" {
+		return
+	}
+	if actor.IsFinance {
+		return
+	}
+	if data != nil {
+		data.Columns = stripCostColumns(data.Columns)
+		data.Rows = stripCostRows(data.Rows)
+		data.MetaFields = stripCostLabelValues(data.MetaFields)
+		data.Totals = stripCostLabelValues(data.Totals)
+		for k := range data.Placeholders {
+			if isCostKey(k) {
+				delete(data.Placeholders, k)
+			}
+		}
+		if len(data.Sections) > 0 {
+			sections := make([]domain.DocumentSection, 0, len(data.Sections))
+			for _, sec := range data.Sections {
+				if isCostKey(sec.Key) || isCostKey(sec.Title) {
+					continue
+				}
+				sec.Fields = stripCostLabelValues(sec.Fields)
+				sec.Columns = stripCostColumns(sec.Columns)
+				sec.Rows = stripCostRows(sec.Rows)
+				sections = append(sections, sec)
+			}
+			data.Sections = sections
+		}
+	}
+	if resp != nil {
+		resp.Data.Columns = stripCostColumns(resp.Data.Columns)
+		resp.Data.Rows = stripCostRows(resp.Data.Rows)
+		resp.Data.MetaFields = stripCostLabelValues(resp.Data.MetaFields)
+		resp.Data.Totals = stripCostLabelValues(resp.Data.Totals)
+		for k := range resp.Data.Placeholders {
+			if isCostKey(k) {
+				delete(resp.Data.Placeholders, k)
+			}
+		}
+		if len(resp.Data.Sections) > 0 {
+			sections := make([]domain.DocumentSection, 0, len(resp.Data.Sections))
+			for _, sec := range resp.Data.Sections {
+				if isCostKey(sec.Key) || isCostKey(sec.Title) {
+					continue
+				}
+				sec.Fields = stripCostLabelValues(sec.Fields)
+				sec.Columns = stripCostColumns(sec.Columns)
+				sec.Rows = stripCostRows(sec.Rows)
+				sections = append(sections, sec)
+			}
+			resp.Data.Sections = sections
+		}
+		resp.DocumentType.AvailableColumns = stripCostColumns(resp.DocumentType.AvailableColumns)
+		availablePH := make([]domain.PlaceholderDef, 0, len(resp.DocumentType.AvailablePlaceholders))
+		for _, p := range resp.DocumentType.AvailablePlaceholders {
+			if isCostKey(p.Key) || isCostKey(p.Label) {
+				continue
+			}
+			availablePH = append(availablePH, p)
+		}
+		resp.DocumentType.AvailablePlaceholders = availablePH
+		resp.ResolvedTemplate.ColumnsConfig = stripCostJSON(resp.ResolvedTemplate.ColumnsConfig)
+		resp.ResolvedTemplate.LayoutConfig = stripCostJSON(resp.ResolvedTemplate.LayoutConfig)
+		resp.CopyText = stripCostText(resp.CopyText)
+	}
+	if docType != nil {
+		docType.AvailableColumns = stripCostColumns(docType.AvailableColumns)
+	}
+}
+
+// stripCostText removes any residual cost/margin lines from copy text.
+func stripCostText(text string) string {
+	if text == "" {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "hpp") || strings.Contains(lower, "margin") ||
+			strings.Contains(lower, "harga pokok") || strings.Contains(lower, "biaya satuan") ||
+			strings.Contains(lower, "total biaya") || strings.Contains(lower, "bom_unit_cost") ||
+			strings.Contains(lower, "bom_line_cost") || strings.Contains(lower, "cost_amount") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
 
 func (s *Service) authorizeDocument(ctx context.Context, actor domain.ActorContext, docTypeCode string) (*domain.DocumentType, provider.Provider, error) {
 	docType, err := s.repo.GetTypeByCode(ctx, s.repo.DB(), docTypeCode)
@@ -781,12 +1119,16 @@ func (s *Service) authorizeDocument(ctx context.Context, actor domain.ActorConte
 }
 
 func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef, mode string) (*domain.RenderResponse, error) {
+	actor = s.resolveActor(ctx, actor)
 	sourceRef = strings.TrimSpace(sourceRef)
 	if sourceRef == "" {
 		return nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
 	}
 	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.enforceOwnership(ctx, actor, docType, sourceRef); err != nil {
 		return nil, err
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
@@ -812,9 +1154,14 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 		if err := json.Unmarshal(snap.RenderedData, &data); err != nil {
 			return nil, fmt.Errorf("parse rendered data snapshot: %w", err)
 		}
+		applyCostGuard(docType.Code, actor, &data, nil, docType)
+		if !actor.IsFinance {
+			renderedTpl.ColumnsConfig = stripCostJSON(renderedTpl.ColumnsConfig)
+			renderedTpl.LayoutConfig = stripCostJSON(renderedTpl.LayoutConfig)
+		}
 		copyText := buildCopyText(&renderedTpl, &data, true)
 		meta := snapshotMeta(snap, s.verificationURL(snap.VerificationToken), true)
-		return &domain.RenderResponse{
+		resp := &domain.RenderResponse{
 			DocumentType:     *docType,
 			ResolvedTemplate: renderedTpl,
 			Data:             data,
@@ -822,7 +1169,12 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 			SnapshotMeta:     meta,
 			VerificationURL:  meta.VerificationURL,
 			IsCopy:           true,
-		}, nil
+		}
+		if sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), snap.ID); err == nil {
+			resp.Signatures = sigs
+		}
+		applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
+		return resp, nil
 	}
 	data, err := p.FetchDocument(ctx, s.repo.DB(), sourceRef, actor)
 	if errors.Is(err, provider.ErrNotFound) {
@@ -831,6 +1183,7 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 	if err != nil {
 		return nil, err
 	}
+	applyCostGuard(docType.Code, actor, data, nil, docType)
 	tpl, err := s.repo.ResolveTemplate(ctx, s.repo.DB(), docType.Code, data.CompanyID, data.OutletID)
 	if errors.Is(err, repository.ErrNotFound) {
 		return nil, fmt.Errorf("%w: template aktif untuk jenis dokumen %s tidak ditemukan", ErrNotFound, docType.Code)
@@ -850,17 +1203,25 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 		meta := snapshotMeta(snap, s.verificationURL(snap.VerificationToken), false)
 		resp.SnapshotMeta = meta
 		resp.VerificationURL = meta.VerificationURL
+		if sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), snap.ID); err == nil {
+			resp.Signatures = sigs
+		}
 	}
+	applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
 	return resp, nil
 }
 
 func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef string) (*domain.RenderResponse, error) {
+	actor = s.resolveActor(ctx, actor)
 	sourceRef = strings.TrimSpace(sourceRef)
 	if sourceRef == "" {
 		return nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
 	}
 	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.enforceOwnership(ctx, actor, docType, sourceRef); err != nil {
 		return nil, err
 	}
 	data, err := p.FetchDocument(ctx, s.repo.DB(), sourceRef, actor)
@@ -870,6 +1231,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 	if err != nil {
 		return nil, err
 	}
+	applyCostGuard(docType.Code, actor, data, nil, docType)
 	tpl, err := s.repo.ResolveTemplate(ctx, s.repo.DB(), docType.Code, data.CompanyID, data.OutletID)
 	if errors.Is(err, repository.ErrNotFound) {
 		return nil, fmt.Errorf("%w: template aktif tidak ditemukan", ErrNotFound)
@@ -897,7 +1259,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 			return nil, fmt.Errorf("%w: snapshot untuk template versi ini sudah dibatalkan", ErrInvalidState)
 		}
 		meta := snapshotMeta(existing, s.verificationURL(existing.VerificationToken), false)
-		return &domain.RenderResponse{
+		resp := &domain.RenderResponse{
 			DocumentType:     *docType,
 			ResolvedTemplate: rendered,
 			Data:             *data,
@@ -905,7 +1267,12 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 			SnapshotMeta:     meta,
 			VerificationURL:  meta.VerificationURL,
 			IsCopy:           false,
-		}, nil
+		}
+		if sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), existing.ID); err == nil {
+			resp.Signatures = sigs
+		}
+		applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
+		return resp, nil
 	} else if !errors.Is(err, repository.ErrNotFound) {
 		return nil, err
 	}
@@ -949,7 +1316,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 		return nil, err
 	}
 	meta := snapshotMeta(snap, s.verificationURL(snap.VerificationToken), false)
-	return &domain.RenderResponse{
+	resp := &domain.RenderResponse{
 		DocumentType:     *docType,
 		ResolvedTemplate: rendered,
 		Data:             *data,
@@ -957,10 +1324,13 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 		SnapshotMeta:     meta,
 		VerificationURL:  meta.VerificationURL,
 		IsCopy:           false,
-	}, nil
+	}
+	applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
+	return resp, nil
 }
 
 func (s *Service) AuditAccess(ctx context.Context, actor domain.ActorContext, ipHash, userAgent, docTypeCode, sourceRef, action, snapshotID, notes string) error {
+	actor = s.resolveActor(ctx, actor)
 	sourceRef = strings.TrimSpace(sourceRef)
 	if sourceRef == "" {
 		return fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
@@ -973,6 +1343,9 @@ func (s *Service) AuditAccess(ctx context.Context, actor domain.ActorContext, ip
 	}
 	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
 	if err != nil {
+		return err
+	}
+	if err := s.enforceOwnership(ctx, actor, docType, sourceRef); err != nil {
 		return err
 	}
 	if action == "COPY_TEXT" && !docType.SupportsCopyText {
@@ -1037,6 +1410,124 @@ func (s *Service) AuditAccess(ctx context.Context, actor domain.ActorContext, ip
 	return tx.Commit(ctx)
 }
 
+// RecordSignature persists one signatory status (SIGNED, REFUSED_TO_SIGN or
+// PENDING) for an existing snapshot, validating the slot against the frozen
+// template and writing the audit trail in the same transaction. No signature
+// image upload is performed in Fase 1B.
+func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext, snapshotID string, in domain.RecordSignatureInput) (*domain.SignatureRecord, error) {
+	actor = s.resolveActor(ctx, actor)
+	snapshotID = strings.TrimSpace(snapshotID)
+	if snapshotID == "" {
+		return nil, fmt.Errorf("%w: snapshot wajib dipilih", ErrInvalidInput)
+	}
+	snap, err := s.repo.GetSnapshotByID(ctx, s.repo.DB(), snapshotID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snap.VerificationStatus == "REVOKED" {
+		return nil, fmt.Errorf("%w: snapshot yang telah dibatalkan tidak dapat ditandatangani", ErrInvalidState)
+	}
+	docType, err := s.repo.GetTypeByCode(ctx, s.repo.DB(), snap.DocumentTypeCode)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); err != nil {
+		return nil, err
+	}
+	var renderedTpl domain.RenderedTemplate
+	if err := json.Unmarshal(snap.RenderedTemplate, &renderedTpl); err != nil {
+		return nil, fmt.Errorf("parse rendered template snapshot: %w", err)
+	}
+	slotKey := strings.TrimSpace(in.SlotKey)
+	var slot *domain.RenderedSignatory
+	for i := range renderedTpl.Signatories {
+		if renderedTpl.Signatories[i].SlotKey == slotKey {
+			slot = &renderedTpl.Signatories[i]
+			break
+		}
+	}
+	if slot == nil {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s tidak tersedia pada template snapshot", ErrInvalidInput, slotKey)
+	}
+	status := strings.ToUpper(strings.TrimSpace(in.SignatureStatus))
+	switch status {
+	case "SIGNED", "REFUSED_TO_SIGN", "PENDING":
+	default:
+		return nil, fmt.Errorf("%w: status tanda tangan harus SIGNED, REFUSED_TO_SIGN, atau PENDING", ErrInvalidInput)
+	}
+	signerName := strings.TrimSpace(in.SignerName)
+	if signerName == "" {
+		signerName = strings.TrimSpace(slot.SignerName)
+	}
+	if signerName == "" {
+		signerName = strings.TrimSpace(actor.Username)
+	}
+	if signerName == "" {
+		return nil, fmt.Errorf("%w: nama penanda tangan wajib diisi", ErrInvalidInput)
+	}
+	consent := true
+	if in.ConsentAccepted != nil {
+		consent = *in.ConsentAccepted
+	}
+	signerRole := strings.TrimSpace(in.SignerRole)
+	if signerRole == "" {
+		signerRole = strings.TrimSpace(slot.RoleHint)
+	}
+	var signerUserID *string
+	if actor.UserID != "" {
+		uid := actor.UserID
+		signerUserID = &uid
+	}
+	record := domain.SignatureRecord{
+		SnapshotID:      snap.ID,
+		SlotKey:         slotKey,
+		SignerUserID:    signerUserID,
+		SignerName:      signerName,
+		SignerRole:      signerRole,
+		SignatureStatus: status,
+		ConsentAccepted: consent,
+		Notes:           strings.TrimSpace(in.Notes),
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	saved, err := s.repo.UpsertSignature(ctx, tx, record)
+	if err != nil {
+		return nil, err
+	}
+	ref := snap.SourceDocumentRef
+	var actorPtr *string
+	if actor.UserID != "" {
+		actorPtr = &actor.UserID
+	}
+	note := "Status tanda tangan slot " + slotKey + " dicatat sebagai " + status
+	if strings.TrimSpace(in.Notes) != "" {
+		note += ": " + strings.TrimSpace(in.Notes)
+	}
+	if err := s.repo.InsertAccessLog(ctx, tx, domain.AccessLogInput{
+		DocumentTypeCode:  docType.Code,
+		SourceDocumentRef: &ref,
+		SnapshotID:        &snap.ID,
+		Action:            "SIGNATURE_RECORD",
+		ActorUserID:       actorPtr,
+		Notes:             &note,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
 // -----------------------------------------------------------------------------
 // Public QR verification
 // -----------------------------------------------------------------------------
@@ -1061,6 +1552,7 @@ func (s *Service) PublicVerify(ctx context.Context, token, ipHash, userAgent str
 		return nil, fmt.Errorf("parse rendered data publik: %w", err)
 	}
 	statusLabel := publicStatusLabel(row.VerificationStatus)
+	sigs, _ := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), row.ID)
 	dto := &domain.PublicVerificationDTO{
 		VerificationStatus: row.VerificationStatus,
 		StatusLabel:        statusLabel,
@@ -1095,13 +1587,13 @@ func (s *Service) PublicVerify(ctx context.Context, token, ipHash, userAgent str
 	case "VENDOR_BILL_SUMMARY":
 		dto.OutletName = data.Outlet.Name
 		dto.SummaryAmount = summaryAmountOf(&data)
-		dto.Signatories = publicSignatories(&renderedTpl, &data)
+		dto.Signatories = publicSignatories(&renderedTpl, &data, sigs)
 	case "STANDARD":
 		dto.OutletName = data.Outlet.Name
-		dto.Signatories = publicSignatories(&renderedTpl, &data)
+		dto.Signatories = publicSignatories(&renderedTpl, &data, sigs)
 	default:
 		dto.OutletName = data.Outlet.Name
-		dto.Signatories = publicSignatories(&renderedTpl, &data)
+		dto.Signatories = publicSignatories(&renderedTpl, &data, sigs)
 	}
 	// Audit scan log only stores snapshot/type/ip hash and user agent; never
 	// the raw token/query string.
@@ -1171,7 +1663,11 @@ func summaryAmountOf(data *domain.NormalizedDocumentData) string {
 	return ""
 }
 
-func publicSignatories(tpl *domain.RenderedTemplate, data *domain.NormalizedDocumentData) []domain.PublicSignatoryItem {
+func publicSignatories(tpl *domain.RenderedTemplate, data *domain.NormalizedDocumentData, signatures []domain.SignatureRecord) []domain.PublicSignatoryItem {
+	bySlot := make(map[string]domain.SignatureRecord, len(signatures))
+	for _, sig := range signatures {
+		bySlot[sig.SlotKey] = sig
+	}
 	items := make([]domain.PublicSignatoryItem, 0, len(tpl.Signatories))
 	for _, sg := range tpl.Signatories {
 		name := strings.TrimSpace(sg.SignerName)
@@ -1179,9 +1675,22 @@ func publicSignatories(tpl *domain.RenderedTemplate, data *domain.NormalizedDocu
 			name = strings.TrimSpace(data.Signatories[sg.SlotKey])
 		}
 		status := "Menunggu"
-		if name != "" {
+		if sig, ok := bySlot[sg.SlotKey]; ok {
+			if strings.TrimSpace(sig.SignerName) != "" {
+				name = strings.TrimSpace(sig.SignerName)
+			}
+			switch sig.SignatureStatus {
+			case "SIGNED":
+				status = "Ditandatangani"
+			case "REFUSED_TO_SIGN":
+				status = "Menolak Menandatangani"
+			case "PENDING":
+				status = "Menunggu"
+			}
+		} else if name != "" {
 			status = "Ditandatangani"
-		} else {
+		}
+		if name == "" {
 			name = "-"
 		}
 		items = append(items, domain.PublicSignatoryItem{
@@ -1375,6 +1884,55 @@ func buildCopyText(tpl *domain.RenderedTemplate, data *domain.NormalizedDocument
 	for _, m := range data.MetaFields {
 		if strings.TrimSpace(m.Value) != "" && m.Value != "-" {
 			writeLine(m.Label + ": " + m.Value)
+		}
+	}
+	for _, sec := range data.Sections {
+		title := strings.TrimSpace(sec.Title)
+		hasContent := strings.TrimSpace(sec.Text) != "" || len(sec.Fields) > 0 || len(sec.Rows) > 0
+		if title == "" && !hasContent {
+			continue
+		}
+		b.WriteString("\n")
+		writeLine(title)
+		if strings.TrimSpace(sec.Text) != "" {
+			writeLine(sec.Text)
+		}
+		switch sec.Layout {
+		case "table":
+			if len(sec.Columns) > 0 {
+				headers := make([]string, 0, len(sec.Columns))
+				for _, c := range sec.Columns {
+					headers = append(headers, c.Label)
+				}
+				writeLine(strings.Join(headers, " | "))
+				for _, row := range sec.Rows {
+					cells := make([]string, 0, len(sec.Columns))
+					for _, c := range sec.Columns {
+						cells = append(cells, fmt.Sprint(row[c.Key]))
+					}
+					writeLine(strings.Join(cells, " | "))
+				}
+			}
+		default:
+			for _, f := range sec.Fields {
+				if strings.TrimSpace(f.Value) != "" && f.Value != "-" {
+					writeLine(f.Label + ": " + f.Value)
+				}
+			}
+			if len(sec.Columns) > 0 && len(sec.Rows) > 0 {
+				headers := make([]string, 0, len(sec.Columns))
+				for _, c := range sec.Columns {
+					headers = append(headers, c.Label)
+				}
+				writeLine(strings.Join(headers, " | "))
+				for _, row := range sec.Rows {
+					cells := make([]string, 0, len(sec.Columns))
+					for _, c := range sec.Columns {
+						cells = append(cells, fmt.Sprint(row[c.Key]))
+					}
+					writeLine(strings.Join(cells, " | "))
+				}
+			}
 		}
 	}
 	if len(data.Columns) > 0 {

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DocumentActionMenu } from '../documents/DocumentActionMenu'
 import { treatmentApi } from '../master/treatment/api'
 import type { CreateTreatmentPayload, Treatment } from '../master/treatment/types'
 import { AuditTimeline } from './AuditTimeline'
@@ -165,6 +166,14 @@ export function TreatmentWorkspace() {
           {!isNew && <Badge tone={form.isActive ? 'success' : 'danger'}>{form.isActive ? 'Aktif' : 'Nonaktif'}</Badge>}
           {!isNew && <Badge tone="primary">BOM v{form.bomVersion}</Badge>}
           {!isNew && <Badge tone="neutral">{form.durationMinutes || 0} mnt</Badge>}
+          {!isNew && (
+            <DocumentActionMenu
+              docType="CATALOG_SKU_SHEET"
+              sourceRef={`TREATMENT:${treatmentId}`}
+              documentNumber={form.code || undefined}
+              label="Dokumen SKU"
+            />
+          )}
           <PermissionGuard permission={isNew ? 'master:treatment:create' : 'master:treatment:update'}>
             <Button
               variant="primary"

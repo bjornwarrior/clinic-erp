@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient, type ApiEnvelope } from '../../api/client'
+import { useAuth } from '../../contexts/auth-context'
 import { catalogpriceApi } from '../master/catalogprice/api'
 import type { ListCatalogPriceFilter } from '../master/catalogprice/types'
 import { catalogpricehistoryApi } from '../logs/catalogpricehistory/api'
@@ -75,82 +76,102 @@ async function fetchOptions(path: string): Promise<ReferenceOption[]> {
 }
 
 export function useCatalogCategories() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'categories'],
     queryFn: () => fetchOptions('/master/catalog-categories'),
     staleTime: 60_000,
+    enabled: hasPermission('master:catalog_category:read'),
   })
 }
 
 export function useBrands() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'brands'],
     queryFn: () => fetchOptions('/master/brands'),
     staleTime: 60_000,
+    enabled: hasPermission('master:brand:read'),
   })
 }
 
 export function useUnits() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'units'],
     queryFn: () => fetchOptions('/master/units'),
     staleTime: 60_000,
+    enabled: hasPermission('master:unit:read'),
   })
 }
 
 export function useWasteTypes() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'waste-types'],
     queryFn: () => fetchOptions('/master/waste-types'),
     staleTime: 60_000,
+    enabled: hasPermission('master:waste_type:read'),
   })
 }
 
 export function useOutlets() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'outlets'],
     queryFn: () => fetchOptions('/master/outlets'),
     staleTime: 60_000,
+    enabled: hasPermission('master:outlet:read'),
   })
 }
 
 export function useCurrencies() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'currencies'],
     queryFn: () => fetchOptions('/master/currencies'),
     staleTime: 60_000,
+    enabled: hasPermission('master:currency:read'),
   })
 }
 
 export function useTaxRates() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'tax-rates'],
     queryFn: () => fetchOptions('/master/tax-rates'),
     staleTime: 60_000,
+    enabled: hasPermission('master:tax_rate:read'),
   })
 }
 
 export function useProductOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'products'],
     queryFn: () => fetchOptions('/master/products'),
     staleTime: 60_000,
+    enabled: hasPermission('master:product:read'),
   })
 }
 
 export function useTreatmentOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'treatments'],
     queryFn: () => fetchOptions('/master/treatments'),
     staleTime: 60_000,
+    enabled: hasPermission('master:treatment:read'),
   })
 }
 
 export function useIngredientOptions() {
+  const { hasPermission } = useAuth()
   return useQuery({
     queryKey: ['catalog-ref', 'ingredients'],
     queryFn: () => fetchOptions('/master/ingredients'),
     staleTime: 60_000,
+    enabled: hasPermission('master:ingredient:read'),
   })
 }
 

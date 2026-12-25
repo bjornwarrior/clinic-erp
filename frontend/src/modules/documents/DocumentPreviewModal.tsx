@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useReactToPrint } from 'react-to-print'
 import { extractErrorMessage } from '../../api/client'
 import { useToast } from '../../components/ui/ToastProvider'
+import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime } from '../catalog/format'
 import { Alert, Badge, Button, LoadingBlock } from '../catalog/ui'
 import { documentsApi } from './api'
 import { DocumentSheet, DocumentSheetFrame } from './DocumentSheet'
 import { verificationStatusLabel } from './format'
-import type { RenderResponse } from './types'
+import type { RenderResponse, RenderedSignatory } from './types'
 
 interface DocumentPreviewModalProps {
   docType: string
@@ -60,6 +61,8 @@ export function DocumentPreviewModal({
 }: DocumentPreviewModalProps) {
   const toast = useToast()
   const queryClient = useQueryClient()
+  const { hasPermission } = useAuth()
+  const canManageSignature = hasPermission('documents:signature:manage')
   const contentRef = useRef<HTMLDivElement>(null)
   const autoHandledRef = useRef(false)
   const previewAuditedRef = useRef(false)
@@ -71,6 +74,8 @@ export function DocumentPreviewModal({
   const [pendingPrint, setPendingPrint] = useState(false)
   const [busyAction, setBusyAction] = useState<'print' | 'copy' | 'snapshot' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [signatureError, setSignatureError] = useState<string | null>(null)
+  const [signatureBusy, setSignatureBusy] = useState<string | null>(null)
 
   const renderQuery = useQuery({
     queryKey: ['document-render', docType, sourceRef, viewMode],
@@ -82,6 +87,7 @@ export function DocumentPreviewModal({
   const display = overrideData ?? renderQuery.data ?? null
   const snapshotMeta = display?.snapshot_meta ?? null
   const hasSnapshot = Boolean(snapshotMeta)
+  const isLiveType = display?.document_type?.default_render_mode === 'LIVE'
   const isCopy = printCopy || Boolean(display?.is_copy)
   const verificationUrl = display?.verification_url || snapshotMeta?.verification_url || ''
 
@@ -123,7 +129,16 @@ export function DocumentPreviewModal({
     try {
       let nextData: RenderResponse
       let copy: boolean
-      if (display.snapshot_meta) {
+      if (isLiveType) {
+        // LIVE document types are rendered on demand and never forced into a
+        // snapshot. Printing uses the current live data without QR/snapshot.
+        await documentsApi.auditAccess(docType, sourceRef, {
+          action: 'PRINT',
+          snapshot_id: display.snapshot_meta?.id,
+        })
+        nextData = display
+        copy = false
+      } else if (display.snapshot_meta) {
         // Reprinting an existing snapshot always uses the frozen archive and
         // marks the output as a copy (SALINAN).
         nextData =
@@ -137,19 +152,21 @@ export function DocumentPreviewModal({
         toast.success('Snapshot resmi dokumen berhasil dibekukan.')
       }
       const snapId = nextData.snapshot_meta?.id
-      await documentsApi.auditAccess(docType, sourceRef, {
-        action: 'PRINT',
-        snapshot_id: snapId,
-      })
+      if (!isLiveType) {
+        await documentsApi.auditAccess(docType, sourceRef, {
+          action: 'PRINT',
+          snapshot_id: snapId,
+        })
+      }
       setOverrideData(nextData)
       setPrintCopy(copy)
       setPendingPrint(true)
-      refreshRender()
+      if (!isLiveType) refreshRender()
     } catch (err) {
       setBusyAction(null)
       setActionError(extractErrorMessage(err, 'Gagal menyiapkan dokumen untuk dicetak'))
     }
-  }, [display, busyAction, viewMode, docType, sourceRef, toast, refreshRender])
+  }, [display, busyAction, viewMode, docType, sourceRef, toast, refreshRender, isLiveType])
 
   const performCopy = useCallback(async () => {
     if (!display || busyAction === 'copy') return
@@ -218,21 +235,68 @@ export function DocumentPreviewModal({
     else toast.error('Gagal menyalin tautan verifikasi.')
   }
 
+  const recordSignature = useCallback(
+    async (slot: RenderedSignatory, status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING') => {
+      if (!display?.snapshot_meta) return
+      setSignatureError(null)
+      setSignatureBusy(slot.slot_key)
+      try {
+        const signerName =
+          display.signatures?.find((item) => item.slot_key === slot.slot_key)?.signer_name ||
+          slot.signer_name ||
+          display.data.signatories?.[slot.slot_key] ||
+          ''
+        await documentsApi.recordSignature(display.snapshot_meta.id, {
+          slot_key: slot.slot_key,
+          signature_status: status,
+          signer_name: signerName || undefined,
+          signer_role: slot.role_hint || undefined,
+          consent_accepted: status === 'SIGNED',
+          notes: status === 'REFUSED_TO_SIGN' ? 'Menolak menandatangani' : undefined,
+        })
+        const refreshed = await documentsApi.render(docType, sourceRef, viewMode)
+        queryClient.setQueryData(['document-render', docType, sourceRef, viewMode], refreshed)
+        setOverrideData(refreshed)
+        toast.success(
+          status === 'REFUSED_TO_SIGN'
+            ? 'Status menolak menandatangani berhasil dicatat.'
+            : 'Status tanda tangan berhasil dicatat.',
+        )
+      } catch (err) {
+        setSignatureError(extractErrorMessage(err, 'Gagal mencatat status tanda tangan'))
+      } finally {
+        setSignatureBusy(null)
+      }
+    },
+    [display, docType, sourceRef, viewMode, queryClient, toast],
+  )
+
   const title = documentNumber || display?.data.document_number || 'Pratinjau Dokumen'
-  const statusTone = snapshotMeta
-    ? snapshotMeta.verification_status === 'ACTIVE'
-      ? 'success'
-      : snapshotMeta.verification_status === 'REVOKED'
-        ? 'danger'
-        : 'warning'
-    : 'neutral'
+  const statusTone = isLiveType
+    ? 'info'
+    : snapshotMeta
+      ? snapshotMeta.verification_status === 'ACTIVE'
+        ? 'success'
+        : snapshotMeta.verification_status === 'REVOKED'
+          ? 'danger'
+          : 'warning'
+      : 'neutral'
 
   const snapshotLabel = useMemo(() => {
+    if (isLiveType) return 'Tampilan Langsung'
     if (!snapshotMeta) return 'Belum Dibekukan'
     return snapshotMeta.verification_status === 'ACTIVE'
       ? 'Snapshot Resmi'
       : verificationStatusLabel(snapshotMeta.verification_status)
-  }, [snapshotMeta])
+  }, [isLiveType, snapshotMeta])
+
+  const signatureSlots = useMemo(
+    () =>
+      display?.resolved_template?.is_need_sign
+        ? [...display.resolved_template.signatories].sort((a, b) => a.sort_order - b.sort_order)
+        : [],
+    [display?.resolved_template],
+  )
 
   return (
     <div
@@ -293,7 +357,7 @@ export function DocumentPreviewModal({
             </Alert>
           ) : display ? (
             <>
-              {hasSnapshot ? (
+              {hasSnapshot && !isLiveType ? (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/40 px-3 py-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -322,6 +386,98 @@ export function DocumentPreviewModal({
                 </div>
               ) : null}
 
+              {hasSnapshot && signatureSlots.length > 0 ? (
+                <div className="mb-3 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 px-3 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Status Tanda Tangan
+                    </p>
+                    <span className="text-[10px] text-[var(--text-secondary)]">
+                      Tercatat pada snapshot resmi dokumen
+                    </span>
+                  </div>
+                  {signatureError ? (
+                    <div className="mt-2">
+                      <Alert tone="error" onClose={() => setSignatureError(null)}>
+                        {signatureError}
+                      </Alert>
+                    </div>
+                  ) : null}
+                  <div className="mt-2 space-y-2">
+                    {signatureSlots.map((slot) => {
+                      const signature = display.signatures?.find((item) => item.slot_key === slot.slot_key)
+                      const status = signature?.signature_status
+                      const signerName =
+                        signature?.signer_name ||
+                        slot.signer_name ||
+                        display.data.signatories?.[slot.slot_key] ||
+                        ''
+                      const label =
+                        status === 'REFUSED_TO_SIGN'
+                          ? 'Menolak Menandatangani'
+                          : status === 'SIGNED'
+                            ? 'Ditandatangani'
+                            : status === 'PENDING'
+                              ? 'Menunggu'
+                              : 'Belum ditandatangani'
+                      return (
+                        <div
+                          key={slot.slot_key}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[var(--text-primary)]">
+                              {slot.label}
+                              {slot.role_hint ? ` · ${slot.role_hint}` : ''}
+                            </p>
+                            <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                              {signerName || 'Nama penanda tangan belum tersedia'}
+                              {signature?.notes ? ` · ${signature.notes}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              tone={
+                                status === 'REFUSED_TO_SIGN'
+                                  ? 'danger'
+                                  : status === 'SIGNED'
+                                    ? 'success'
+                                    : 'neutral'
+                              }
+                            >
+                              {label}
+                            </Badge>
+                            {canManageSignature && status !== 'REFUSED_TO_SIGN' ? (
+                              <Button
+                                variant="secondary"
+                                disabled={signatureBusy !== null}
+                                data-testid={`record-refuse-signature-${slot.slot_key}`}
+                                onClick={() => void recordSignature(slot, 'REFUSED_TO_SIGN')}
+                              >
+                                {signatureBusy === slot.slot_key ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : null}
+                                Menolak Menandatangani
+                              </Button>
+                            ) : null}
+                            {canManageSignature && status !== 'SIGNED' ? (
+                              <Button
+                                variant="secondary"
+                                disabled={signatureBusy !== null}
+                                data-testid={`record-signed-signature-${slot.slot_key}`}
+                                onClick={() => void recordSignature(slot, 'SIGNED')}
+                              >
+                                Tandai Ditandatangani
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
               <DocumentSheetFrame>
                 <div ref={contentRef}>
                   <DocumentSheet
@@ -330,6 +486,7 @@ export function DocumentPreviewModal({
                     documentType={display.document_type}
                     snapshotMeta={display.snapshot_meta}
                     verificationUrl={verificationUrl}
+                    signatures={display.signatures}
                     isCopy={isCopy}
                   />
                 </div>
@@ -340,7 +497,7 @@ export function DocumentPreviewModal({
 
         <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-card)] bg-[var(--bg-surface)] px-5 py-3">
           <div className="flex flex-wrap items-center gap-2">
-            {hasSnapshot && !display?.is_copy ? (
+            {hasSnapshot && !display?.is_copy && !isLiveType ? (
               <Button variant="secondary" disabled={busyAction !== null} onClick={() => void performPrint()}>
                 <RefreshCw className="h-3.5 w-3.5" />
                 Cetak Salinan

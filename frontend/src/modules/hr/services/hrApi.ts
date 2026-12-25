@@ -18,6 +18,8 @@ import type {
   EmployeeSalary,
   EmployeeTermination,
   EmploymentType,
+  EmployeeListParams,
+  EmployeeStatusSummary,
   HolidayCalendar,
   JobLevel,
   JobPosition,
@@ -41,9 +43,13 @@ import type {
 } from '../types/hr'
 
 export const hrApi = {
-  listEmployees: async (params: { search?: string; outlet_id?: number; employment_status?: string; page?: number; limit?: number } = {}) => {
+  listEmployees: async (params: EmployeeListParams = {}) => {
     const res = await apiClient.get<ApiEnvelope<Employee[]>>('/hr/employees', { params })
     return res.data
+  },
+  getEmployeeSummary: async (params: Omit<EmployeeListParams, 'page' | 'limit'> = {}) => {
+    const res = await apiClient.get<ApiEnvelope<EmployeeStatusSummary>>('/hr/employees/summary', { params })
+    return res.data.data
   },
   getEmployeeProfile: async (id: string) => {
     const res = await apiClient.get<ApiEnvelope<EmployeeProfileBundle>>(`/hr/employees/${id}`)

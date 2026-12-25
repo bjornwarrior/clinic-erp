@@ -26,6 +26,7 @@ import {
 } from '../../catalog/ui'
 import { extractErrorMessage } from '../../../api/client'
 import { formatDate, formatDateTime } from '../../catalog/format'
+import { DocumentActionMenu } from '../../documents/DocumentActionMenu'
 import { useAuth } from '../../../contexts/auth-context'
 import { useAttendanceOptions, useDebouncedValue, usePermits } from '../hooks/useAttendanceQueries'
 import { attendanceApi } from '../services/attendanceApi'
@@ -354,6 +355,7 @@ export function AttendancePermitsPage() {
                               Batalkan
                             </Button>
                           )}
+                          <DocumentActionMenu docType="ATTENDANCE_PERMIT" sourceRef={row.id} documentNumber={row.permit_number} label="Dokumen Izin" />
                         </div>
                       </td>
                     </tr>

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DocumentActionMenu } from '../documents/DocumentActionMenu'
 import { packagecatalogApi } from '../master/packagecatalog/api'
 import type { CreatePackagePayload, Package } from '../master/packagecatalog/types'
 import { AuditTimeline } from './AuditTimeline'
@@ -151,6 +152,14 @@ export function PackageWorkspace() {
         <div className="flex flex-wrap items-center gap-2">
           {!isNew && <Badge tone={form.isActive ? 'success' : 'danger'}>{form.isActive ? 'Aktif' : 'Nonaktif'}</Badge>}
           {form.isShareable && <Badge tone="info">Shareable</Badge>}
+          {!isNew && (
+            <DocumentActionMenu
+              docType="CATALOG_SKU_SHEET"
+              sourceRef={`PACKAGE:${packageId}`}
+              documentNumber={form.code || undefined}
+              label="Dokumen SKU"
+            />
+          )}
           <PermissionGuard permission={isNew ? 'master:package:create' : 'master:package:update'}>
             <Button
               variant="primary"

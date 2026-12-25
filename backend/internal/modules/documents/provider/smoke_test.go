@@ -31,8 +31,19 @@ func TestSmokeAllProviders(t *testing.T) {
 		"DELIVERY_SHIPMENT": "SELECT id::text FROM delivery.shipments ORDER BY created_at DESC LIMIT 1",
 		"STOCK_WRITE_OFF": "SELECT id::text FROM waste.stock_write_offs ORDER BY created_at DESC LIMIT 1",
 		"JOURNAL_ENTRY": "SELECT id::text FROM accounting.journal_entries ORDER BY created_at DESC LIMIT 1",
+		"CATALOG_SKU_SHEET": "SELECT 'PRODUCT:' || id::text FROM master.products ORDER BY id LIMIT 1",
+		"CATALOG_PRICE_LIST": "SELECT 'ALL'",
+		"LEAVE_REQUEST": "SELECT id::text FROM attendance.leave_requests ORDER BY created_at DESC LIMIT 1",
+		"ATTENDANCE_PERMIT": "SELECT id::text FROM attendance.attendance_permits ORDER BY created_at DESC LIMIT 1",
+		"EMPLOYEE_PROFILE": "SELECT id::text FROM hr.employees ORDER BY created_at DESC LIMIT 1",
+		"EMPLOYEE_APPRAISAL": "SELECT id::text FROM hr.performance_appraisals ORDER BY created_at DESC LIMIT 1",
+		"DISCIPLINARY_LETTER": "SELECT id::text FROM hr.disciplinary_actions ORDER BY created_at DESC LIMIT 1",
+		"OFFBOARDING_CLEARANCE": "SELECT employee_id::text FROM hr.employee_terminations ORDER BY created_at DESC LIMIT 1",
+		"TERMINATION_LETTER": "SELECT employee_id::text FROM hr.employee_terminations ORDER BY created_at DESC LIMIT 1",
+		"EXPERIENCE_CERTIFICATE": "SELECT employee_id::text FROM hr.employee_terminations ORDER BY created_at DESC LIMIT 1",
 	}
 	reg := NewRegistry()
+	actor := domain.ActorContext{IsFinance: true, CanReadPII: true}
 	for docType, q := range queries {
 		var ref string
 		if err := pool.QueryRow(ctx, q).Scan(&ref); err != nil {
@@ -41,11 +52,11 @@ func TestSmokeAllProviders(t *testing.T) {
 		}
 		p, ok := reg.Get(docType)
 		if !ok { t.Fatalf("no provider %s", docType) }
-		data, err := p.FetchDocument(ctx, pool, ref, domain.ActorContext{})
+		data, err := p.FetchDocument(ctx, pool, ref, actor)
 		if err != nil {
 			t.Errorf("FAIL %s ref=%s: %v", docType, ref, err)
 			continue
 		}
-		t.Logf("OK %s number=%s rows=%d ph=%d meta=%d", docType, data.DocumentNumber, len(data.Rows), len(data.Placeholders), len(data.MetaFields))
+		t.Logf("OK %s number=%s rows=%d sections=%d ph=%d meta=%d", docType, data.DocumentNumber, len(data.Rows), len(data.Sections), len(data.Placeholders), len(data.MetaFields))
 	}
 }

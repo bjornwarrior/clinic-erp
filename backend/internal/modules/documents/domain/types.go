@@ -232,27 +232,27 @@ type RenderedSignatory struct {
 
 // RenderedTemplate is the immutable template snapshot embedded in documents.
 type RenderedTemplate struct {
-	ID               int                 `json:"id"`
-	TemplateCode     string              `json:"template_code"`
-	Name             string              `json:"name"`
-	Version          int                 `json:"version"`
-	IsSystem         bool                `json:"is_system"`
-	CompanyID        *int                `json:"company_id"`
-	OutletID         *int                `json:"outlet_id"`
-	HeaderText       string              `json:"header_text"`
-	Title            string              `json:"title"`
-	Subtitle         string              `json:"subtitle"`
-	BodyIntroText    string              `json:"body_intro_text"`
-	BodyClosingText  string              `json:"body_closing_text"`
-	IsNeedConsent    bool                `json:"is_need_consent"`
-	ConsentTitle     string              `json:"consent_title"`
-	ConsentText      string              `json:"consent_text"`
-	FooterText       string              `json:"footer_text"`
-	EndNoteText      string              `json:"end_note_text"`
-	IsNeedSign       bool                `json:"is_need_sign"`
-	LayoutConfig     json.RawMessage     `json:"layout_config"`
-	ColumnsConfig    json.RawMessage     `json:"columns_config"`
-	Signatories      []RenderedSignatory `json:"signatories"`
+	ID              int                 `json:"id"`
+	TemplateCode    string              `json:"template_code"`
+	Name            string              `json:"name"`
+	Version         int                 `json:"version"`
+	IsSystem        bool                `json:"is_system"`
+	CompanyID       *int                `json:"company_id"`
+	OutletID        *int                `json:"outlet_id"`
+	HeaderText      string              `json:"header_text"`
+	Title           string              `json:"title"`
+	Subtitle        string              `json:"subtitle"`
+	BodyIntroText   string              `json:"body_intro_text"`
+	BodyClosingText string              `json:"body_closing_text"`
+	IsNeedConsent   bool                `json:"is_need_consent"`
+	ConsentTitle    string              `json:"consent_title"`
+	ConsentText     string              `json:"consent_text"`
+	FooterText      string              `json:"footer_text"`
+	EndNoteText     string              `json:"end_note_text"`
+	IsNeedSign      bool                `json:"is_need_sign"`
+	LayoutConfig    json.RawMessage     `json:"layout_config"`
+	ColumnsConfig   json.RawMessage     `json:"columns_config"`
+	Signatories     []RenderedSignatory `json:"signatories"`
 }
 
 // SnapshotMeta is the non-sensitive snapshot metadata returned by internal APIs.
@@ -278,7 +278,32 @@ type RenderResponse struct {
 	CopyText         string                 `json:"copy_text"`
 	SnapshotMeta     *SnapshotMeta          `json:"snapshot_meta,omitempty"`
 	VerificationURL  string                 `json:"verification_url,omitempty"`
+	Signatures       []SignatureRecord      `json:"signatures,omitempty"`
 	IsCopy           bool                   `json:"is_copy"`
+}
+
+// SignatureRecord is one row of documents.document_signatures.
+type SignatureRecord struct {
+	ID              string    `json:"id"`
+	SnapshotID      string    `json:"snapshot_id"`
+	SlotKey         string    `json:"slot_key"`
+	SignerUserID    *string   `json:"signer_user_id,omitempty"`
+	SignerName      string    `json:"signer_name"`
+	SignerRole      string    `json:"signer_role,omitempty"`
+	SignatureStatus string    `json:"signature_status"`
+	ConsentAccepted bool      `json:"consent_accepted"`
+	Notes           string    `json:"notes,omitempty"`
+	SignedAt        time.Time `json:"signed_at"`
+}
+
+// RecordSignatureInput is the payload for recording a signatory status.
+type RecordSignatureInput struct {
+	SlotKey         string `json:"slot_key"`
+	SignatureStatus string `json:"signature_status"`
+	SignerName      string `json:"signer_name"`
+	SignerRole      string `json:"signer_role"`
+	ConsentAccepted *bool  `json:"consent_accepted"`
+	Notes           string `json:"notes"`
 }
 
 // AccessLogInput is one audit row in documents.document_access_logs.
@@ -297,9 +322,14 @@ type AccessLogInput struct {
 
 // ActorContext carries the authenticated user for internal document actions.
 type ActorContext struct {
-	UserID   string
-	Username string
-	OutletID *int
+	UserID         string
+	Username       string
+	OutletID       *int
+	EffectiveScope string
+	Roles          []string
+	EmployeeID     string
+	IsFinance      bool
+	CanReadPII     bool
 }
 
 // PublicSignatoryItem is the public allowlist signatory shape.
@@ -331,15 +361,15 @@ type PublicVerificationDTO struct {
 // PublicSnapshotRow is the repository projection for public QR verification.
 type PublicSnapshotRow struct {
 	Snapshot
-	DocumentTypeName     string
-	IsPublicVerifiable   bool
-	PublicMaskingPolicy  string
-	DefaultRenderMode    string
+	DocumentTypeName    string
+	IsPublicVerifiable  bool
+	PublicMaskingPolicy string
+	DefaultRenderMode   string
 }
 
 // AccessLogFilter is reserved for future audit listing endpoints.
 type AccessLogFilter struct {
-	DocumentTypeCode string
+	DocumentTypeCode  string
 	SourceDocumentRef string
-	Action           string
+	Action            string
 }

@@ -8,6 +8,8 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/hr/domain"
 	"github.com/username/project-erp/backend/internal/modules/hr/repository"
+	"github.com/username/project-erp/backend/internal/shared/dbtx"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 	"github.com/username/project-erp/backend/internal/shared/response"
 )
 
@@ -17,6 +19,20 @@ type EmployeeService struct {
 	audit        *AuditService
 	workRepo     *repository.WorkExperienceRepository
 	empSchedRepo *repository.EmployeeScheduleConfigRepository
+	docRevoker   docrevoke.Revoker
+}
+
+func (s *EmployeeService) SetDocumentRevoker(r docrevoke.Revoker) { s.docRevoker = r }
+
+func (s *EmployeeService) revokeSnapshot(ctx context.Context, tx dbtx.DBTX, docType, sourceRef, reason string) error {
+	if s.docRevoker == nil {
+		return nil
+	}
+	actorID := ""
+	if actor := ActorFromContext(ctx); actor.UserID != nil {
+		actorID = *actor.UserID
+	}
+	return s.docRevoker.RevokeSnapshot(ctx, tx, docType, sourceRef, reason, actorID)
 }
 
 func NewEmployeeService(repo *repository.EmployeeRepository, medRepo *repository.MedicalRepository, audit *AuditService) *EmployeeService {
@@ -1053,6 +1069,11 @@ func (s *EmployeeService) DeleteTermination(ctx context.Context, employeeID stri
 	if err := s.log(ctx, tx, "EMPLOYEE_TERMINATION", entityID, &eid, "DELETED", old, nil); err != nil {
 		return err
 	}
+	for _, docType := range []string{"TERMINATION_LETTER", "OFFBOARDING_CLEARANCE", "EXPERIENCE_CERTIFICATE"} {
+		if err := s.revokeSnapshot(ctx, tx, docType, employeeID, "Data terminasi karyawan dihapus"); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
@@ -1208,6 +1229,9 @@ func (s *EmployeeService) DeleteAppraisal(ctx context.Context, employeeID, appra
 	if err := s.log(ctx, tx, "PERFORMANCE_APPRAISAL", appraisalID, &eid, "DELETED", old, nil); err != nil {
 		return err
 	}
+	if err := s.revokeSnapshot(ctx, tx, "EMPLOYEE_APPRAISAL", appraisalID, "Evaluasi kinerja dihapus"); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -1269,6 +1293,9 @@ func (s *EmployeeService) DeleteDisciplinaryAction(ctx context.Context, employee
 	}
 	eid := employeeID
 	if err := s.log(ctx, tx, "DISCIPLINARY_ACTION", actionID, &eid, "DELETED", old, nil); err != nil {
+		return err
+	}
+	if err := s.revokeSnapshot(ctx, tx, "DISCIPLINARY_LETTER", actionID, "Tindakan disipliner dihapus"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1354,4 +1381,8 @@ func (s *EmployeeService) UpsertTermination(ctx context.Context, employeeID stri
 		return nil, err
 	}
 	return res, nil
+}
+
+func (s *EmployeeService) GetEmployeeSummary(ctx context.Context, f domain.ListEmployeeFilter) (domain.EmployeeStatusSummary, error) {
+	return s.repo.GetEmployeeSummary(ctx, f)
 }

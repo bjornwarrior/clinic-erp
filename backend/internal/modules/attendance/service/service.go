@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	attdomain "github.com/username/project-erp/backend/internal/modules/attendance/domain"
 	"github.com/username/project-erp/backend/internal/modules/attendance/repository"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 // Jakarta is the operational timezone for every attendance calculation.
@@ -21,11 +22,21 @@ var Jakarta = time.FixedZone("WIB", 7*60*60)
 // arithmetic, geofencing (Haversine), write-through recalculation and monthly
 // aggregation run here — never inside PostgreSQL stored procedures/triggers.
 type Service struct {
-	repo *repository.Repository
+	repo       *repository.Repository
+	docRevoker docrevoke.Revoker
 }
 
 func New(repo *repository.Repository) *Service {
 	return &Service{repo: repo}
+}
+
+func (s *Service) SetDocumentRevoker(r docrevoke.Revoker) { s.docRevoker = r }
+
+func (s *Service) revokeSnapshot(ctx context.Context, tx pgx.Tx, docType, sourceRef, reason, actorID string) error {
+	if s.docRevoker == nil {
+		return nil
+	}
+	return s.docRevoker.RevokeSnapshot(ctx, tx, docType, sourceRef, reason, actorID)
 }
 
 func (s *Service) withTx(ctx context.Context, fn func(tx pgx.Tx) error) error {

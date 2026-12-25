@@ -33,6 +33,78 @@ func parsePositiveIntParam(c echo.Context, name string) (int, error) {
 	return v, nil
 }
 
+func parseOptionalDateQuery(c echo.Context, name string) (string, error) {
+	v := strings.TrimSpace(c.QueryParam(name))
+	if v == "" {
+		return "", nil
+	}
+	if _, err := time.Parse("2006-01-02", v); err != nil {
+		return "", fmt.Errorf("Parameter %s harus berformat YYYY-MM-DD", name)
+	}
+	return v, nil
+}
+
+func parseEmployeeFilter(c echo.Context) (domain.ListEmployeeFilter, error) {
+	compID, err := parseOptionalIntQuery(c, "company_id")
+	if err != nil {
+		return domain.ListEmployeeFilter{}, fmt.Errorf("Parameter company_id harus bilangan positif")
+	}
+	outletID, err := parseOptionalIntQuery(c, "outlet_id")
+	if err != nil {
+		return domain.ListEmployeeFilter{}, fmt.Errorf("Parameter outlet_id harus bilangan positif")
+	}
+	// If outlet header is set and no explicit outlet_id filter is provided, honor OUTLET/SELF scope.
+	if outletID == nil {
+		if authCtx, ok := iam.GetAuthContext(c); ok && authCtx.EffectiveScope != iam.ScopeGlobal && authCtx.OutletID != nil {
+			outletID = authCtx.OutletID
+		}
+	}
+
+	var isActivePtr *bool
+	if raw := strings.TrimSpace(c.QueryParam("is_active")); raw != "" {
+		b, parseErr := strconv.ParseBool(raw)
+		if parseErr != nil {
+			return domain.ListEmployeeFilter{}, fmt.Errorf("Parameter is_active harus true/false")
+		}
+		isActivePtr = &b
+	}
+
+	joinedFrom, err := parseOptionalDateQuery(c, "joined_from")
+	if err != nil {
+		return domain.ListEmployeeFilter{}, err
+	}
+	joinedTo, err := parseOptionalDateQuery(c, "joined_to")
+	if err != nil {
+		return domain.ListEmployeeFilter{}, err
+	}
+	endFrom, err := parseOptionalDateQuery(c, "end_from")
+	if err != nil {
+		return domain.ListEmployeeFilter{}, err
+	}
+	endTo, err := parseOptionalDateQuery(c, "end_to")
+	if err != nil {
+		return domain.ListEmployeeFilter{}, err
+	}
+
+	endDateType := strings.ToUpper(strings.TrimSpace(c.QueryParam("end_date_type")))
+	if endDateType != "" && endDateType != "CONTRACT" && endDateType != "TERMINATION" {
+		return domain.ListEmployeeFilter{}, fmt.Errorf("Parameter end_date_type harus CONTRACT atau TERMINATION")
+	}
+
+	return domain.ListEmployeeFilter{
+		Search:           strings.TrimSpace(c.QueryParam("search")),
+		CompanyID:        compID,
+		OutletID:         outletID,
+		EmploymentStatus: strings.ToUpper(strings.TrimSpace(c.QueryParam("employment_status"))),
+		IsActive:         isActivePtr,
+		JoinedFrom:       joinedFrom,
+		JoinedTo:         joinedTo,
+		EndDateType:      endDateType,
+		EndFrom:          endFrom,
+		EndTo:            endTo,
+	}, nil
+}
+
 func uploadPhotoError(c echo.Context, status int, message, code string) error {
 	_ = response.Error(c, status, message, code)
 	return fmt.Errorf("%s", message)
@@ -132,47 +204,36 @@ func (h *EmployeeHandler) UploadEmployeePhoto(c echo.Context) error {
 }
 
 func (h *EmployeeHandler) ListEmployees(c echo.Context) error {
+	f, err := parseEmployeeFilter(c)
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, err.Error(), "INVALID_FILTER")
+	}
+
 	page, _ := strconv.Atoi(c.QueryParam("page"))
 	limit, _ := strconv.Atoi(c.QueryParam("limit"))
-	compID, err := parseOptionalIntQuery(c, "company_id")
-	if err != nil {
-		return response.Error(c, http.StatusBadRequest, "Parameter company_id harus bilangan positif", "INVALID_FILTER")
-	}
-	outletID, err := parseOptionalIntQuery(c, "outlet_id")
-	if err != nil {
-		return response.Error(c, http.StatusBadRequest, "Parameter outlet_id harus bilangan positif", "INVALID_FILTER")
-	}
-	// If outlet header is set and no explicit outlet_id filter is provided, honor OUTLET/SELF scope.
-	if outletID == nil {
-		if authCtx, ok := iam.GetAuthContext(c); ok && authCtx.EffectiveScope != iam.ScopeGlobal && authCtx.OutletID != nil {
-			outletID = authCtx.OutletID
-		}
-	}
+	f.SortBy = c.QueryParam("sort_by")
+	f.SortOrder = c.QueryParam("sort_order")
+	f.Page = page
+	f.Limit = limit
 
-	var isActivePtr *bool
-	if raw := strings.TrimSpace(c.QueryParam("is_active")); raw != "" {
-		b, parseErr := strconv.ParseBool(raw)
-		if parseErr != nil {
-			return response.Error(c, http.StatusBadRequest, "Parameter is_active harus true/false", "INVALID_FILTER")
-		}
-		isActivePtr = &b
-	}
-
-	items, meta, err := h.svc.ListEmployees(c.Request().Context(), domain.ListEmployeeFilter{
-		Search:           c.QueryParam("search"),
-		CompanyID:        compID,
-		OutletID:         outletID,
-		EmploymentStatus: c.QueryParam("employment_status"),
-		IsActive:         isActivePtr,
-		SortBy:           c.QueryParam("sort_by"),
-		SortOrder:        c.QueryParam("sort_order"),
-		Page:             page,
-		Limit:            limit,
-	})
+	items, meta, err := h.svc.ListEmployees(c.Request().Context(), f)
 	if err != nil {
 		return handleError(c, err)
 	}
 	return response.JSONWithMeta(c, http.StatusOK, "Daftar karyawan berhasil dimuat", items, meta)
+}
+
+func (h *EmployeeHandler) GetEmployeeSummary(c echo.Context) error {
+	f, err := parseEmployeeFilter(c)
+	if err != nil {
+		return response.Error(c, http.StatusBadRequest, err.Error(), "INVALID_FILTER")
+	}
+
+	summary, err := h.svc.GetEmployeeSummary(c.Request().Context(), f)
+	if err != nil {
+		return handleError(c, err)
+	}
+	return response.JSON(c, http.StatusOK, "Ringkasan karyawan berhasil dimuat", summary)
 }
 
 func (h *EmployeeHandler) GetEmployeeProfile(c echo.Context) error {

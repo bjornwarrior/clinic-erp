@@ -277,6 +277,15 @@ func (s *Service) DecideLeaveRequest(ctx context.Context, actor attdomain.Actor,
 			&before.EmployeeID, before.OutletID, reason, oldValues, newValues); err != nil {
 			return err
 		}
+		if decision == "REJECTED" {
+			revokeReason := "Pengajuan cuti ditolak"
+			if strings.TrimSpace(req.Note) != "" {
+				revokeReason += ": " + strings.TrimSpace(req.Note)
+			}
+			if err := s.revokeSnapshot(ctx, tx, "LEAVE_REQUEST", id, revokeReason, actor.UserID); err != nil {
+				return err
+			}
+		}
 		result = updated
 		return nil
 	})

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { apiClient, type ApiEnvelope } from '../../../api/client'
 import { attendanceApi, hrApi } from '../services/hrApi'
 
@@ -22,10 +22,50 @@ export interface SimpleOption {
   employee_number?: string
 }
 
-export function useEmployees(params: { search?: string; outlet_id?: number; employment_status?: string; page?: number; limit?: number } = {}) {
+export interface EmployeeListParams {
+  search?: string
+  outlet_id?: number
+  employment_status?: string
+  joined_from?: string
+  joined_to?: string
+  end_date_type?: 'CONTRACT' | 'TERMINATION'
+  end_from?: string
+  end_to?: string
+  page?: number
+  limit?: number
+}
+
+export function useEmployees(params: EmployeeListParams = {}, options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: ['hr-employees', params],
     queryFn: () => hrApi.listEmployees(params),
+    placeholderData: keepPreviousData,
+    enabled: options.enabled ?? true,
+  })
+}
+
+export type EmployeeSummaryParams = Omit<EmployeeListParams, 'page' | 'limit'>
+
+export function useEmployeeSummary(
+  params: EmployeeSummaryParams = {},
+  options: { enabled?: boolean } = {},
+) {
+  const summaryParams: EmployeeSummaryParams = {
+    search: params.search,
+    outlet_id: params.outlet_id,
+    employment_status: params.employment_status,
+    joined_from: params.joined_from,
+    joined_to: params.joined_to,
+    end_date_type: params.end_date_type,
+    end_from: params.end_from,
+    end_to: params.end_to,
+  }
+
+  return useQuery({
+    queryKey: ['hr-employee-summary', summaryParams],
+    queryFn: () => hrApi.getEmployeeSummary(summaryParams),
+    placeholderData: keepPreviousData,
+    enabled: options.enabled ?? true,
   })
 }
 
@@ -125,3 +165,4 @@ export function useWorkSchedules(params: { outlet_id?: number; employee_id?: str
     queryFn: () => attendanceApi.listSchedules(params),
   })
 }
+

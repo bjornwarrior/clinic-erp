@@ -6,12 +6,16 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/attendance/repository"
 	"github.com/username/project-erp/backend/internal/modules/attendance/service"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 // RegisterRoutes wires every attendance endpoint under /api/v1/attendance.
-func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
+func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware, revokers ...docrevoke.Revoker) {
 	repo := repository.New(db)
 	svc := service.New(repo)
+	if len(revokers) > 0 && revokers[0] != nil {
+		svc.SetDocumentRevoker(revokers[0])
+	}
 	h := NewHandler(svc)
 
 	g := v1.Group("/attendance", mw.Authenticate)

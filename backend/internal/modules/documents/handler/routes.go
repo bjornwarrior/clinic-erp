@@ -44,6 +44,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) *servi
 	g.GET("/:docType/:sourceRef/render", h.Render)
 	g.POST("/:docType/:sourceRef/snapshot", h.Snapshot)
 	g.POST("/:docType/:sourceRef/audit-access", h.AuditAccess)
+	g.POST("/snapshots/:snapshotId/signatures", h.RecordSignature, mw.RequirePermission("documents:signature:manage"))
 
 	return svc
 }

@@ -6,10 +6,11 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/hr/repository"
 	"github.com/username/project-erp/backend/internal/modules/hr/service"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 // RegisterRoutes wires all HR endpoints under /api/v1. Attendance lives in its own package.
-func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
+func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware, revokers ...docrevoke.Revoker) {
 	empRepo := repository.NewEmployeeRepository(db)
 	medRepo := repository.NewMedicalRepository(db)
 	schedRepo := repository.NewScheduleRepository(db)
@@ -19,6 +20,9 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 
 	auditWriter := service.NewAuditService(db)
 	empSvc := service.NewEmployeeService(empRepo, medRepo, auditWriter).WithExtras(workExpRepo, empSchedRepo)
+	if len(revokers) > 0 && revokers[0] != nil {
+		empSvc.SetDocumentRevoker(revokers[0])
+	}
 	medSvc := service.NewMedicalService(medRepo, empRepo, schedRepo).WithAudit(auditWriter)
 	auditSvc := service.NewAuditQueryService(auditRepo)
 	workExpSvc := service.NewWorkExperienceService(workExpRepo, auditWriter)
@@ -42,6 +46,12 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	hrG.PUT("/employees/:id", empH.UpdateEmployee, mw.RequirePermission("hr:employee:update"))
 	hrG.POST("/uploads/photo", empH.UploadHRPhoto, mw.RequirePermission("hr:employee:update"))
 	hrG.POST("/employees/:id/photo", empH.UploadEmployeePhoto, mw.RequirePermission("hr:employee:update"))
+
+	// Employees, PII, Addresses, Families, Assignments, Contracts, Appraisal, Disciplinary, Offboarding
+	hrG.GET("/employees", empH.ListEmployees, mw.RequirePermission("hr:employee:read"))
+	hrG.GET("/employees/summary", empH.GetEmployeeSummary, mw.RequirePermission("hr:employee:read"))
+	hrG.POST("/employees", empH.CreateEmployee, mw.RequirePermission("hr:employee:create"))
+	hrG.GET("/employees/:id", empH.GetEmployeeProfile, mw.RequirePermission("hr:employee:read"))
 
 	hrG.PUT("/employees/:id/personal-details", empH.UpsertPersonalDetail, mw.RequirePermission("hr:pii:update"))
 	hrG.POST("/employees/:id/addresses", empH.CreateAddress, mw.RequirePermission("hr:employee:update"))
