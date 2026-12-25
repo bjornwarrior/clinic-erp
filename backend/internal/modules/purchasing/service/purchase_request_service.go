@@ -194,6 +194,9 @@ func (s *Service) RejectPurchaseRequest(ctx context.Context, id, actorID string,
 	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_REQUEST", id, "REJECTED", actorID, &request.DestinationOutletID, &trimmed, oldValues, newValues); err != nil {
 		return err
 	}
+	if err := s.revokeSnapshot(ctx, tx, "PURCHASE_REQUEST", id, trimmed, actorID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -233,6 +236,9 @@ func (s *Service) CancelPurchaseRequest(ctx context.Context, id, actorID string,
 	oldValues := map[string]any{"status": request.Status}
 	newValues := auditIdentity(map[string]any{"status": "CANCELLED", "cancellation_reason": trimmed}, request.PurchaseRequestNumber, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_REQUEST", id, "CANCELLED", actorID, &request.DestinationOutletID, &trimmed, oldValues, newValues); err != nil {
+		return err
+	}
+	if err := s.revokeSnapshot(ctx, tx, "PURCHASE_REQUEST", id, trimmed, actorID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

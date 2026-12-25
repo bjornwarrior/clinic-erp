@@ -60,6 +60,7 @@ import {
   VendorBillsPage,
   VendorDiscountsPage,
 } from './modules/purchasing'
+import { DocumentTemplatesPage, PublicVerifyPage } from './modules/documents'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
 import { UsersListPage } from './modules/iam/UsersListPage'
@@ -83,6 +84,17 @@ export function App() {
           <BrowserRouter>
             <Routes>
               <Route path="/login" element={<LoginPage />} />
+              <Route path="/verify/doc/:token" element={<PublicVerifyPage />} />
+              <Route
+                path="/settings/document-templates"
+                element={
+                  <ProtectedRoute permission="documents:template:read">
+                    <DashboardLayout>
+                      <DocumentTemplatesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
               <Route
                 path="/"
                 element={

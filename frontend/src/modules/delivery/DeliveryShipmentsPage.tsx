@@ -67,6 +67,7 @@ import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { EvidencePhotoUploader } from '../../components/ui/EvidencePhotoUploader'
 import { fileUrl } from '../hr/utils/fileUrl'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 
 const PAGE_SIZE = 20
 
@@ -590,6 +591,11 @@ function ShipmentDetailModal({
       footer={
         <div className="flex flex-wrap justify-end gap-2">
           <LineageLinkButton documentType="SHIPMENT" documentId={shipment.id} />
+          <DocumentActionMenu
+            docType="DELIVERY_SHIPMENT"
+            sourceRef={shipment.id}
+            documentNumber={shipment.shipment_number}
+          />
           {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && !shipment.has_active_grn && (
             <Link
               to={`/purchasing/receipts?purchase_order_id=${shipment.reference_id}&shipment_id=${shipment.id}`}

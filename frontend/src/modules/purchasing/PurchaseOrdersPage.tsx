@@ -49,6 +49,7 @@ import type {
   PurchaseRequestItem,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { DocumentActionMenu } from '../documents'
 
 const PAGE_SIZE = 20
 
@@ -695,6 +696,11 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
       footer={
         <>
           <LineageLinkButton documentType="PURCHASE_ORDER" documentId={order.id} />
+          <DocumentActionMenu
+            docType="PURCHASE_ORDER"
+            sourceRef={order.id}
+            documentNumber={order.purchase_order_number}
+          />
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>

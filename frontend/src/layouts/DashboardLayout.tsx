@@ -38,6 +38,7 @@ import {
   UserCheck,
   FlaskConical,
   Trash2,
+  FileText,
   FileWarning,
   Users,
   Wallet,
@@ -278,6 +279,19 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         { to: '/waste/manifests', label: 'Manifest Pengangkutan B3', icon: Truck, permission: 'waste:manifest:read' },
         { to: '/waste/reconciliations', label: 'Rekonsiliasi Vial Bekas', icon: FileWarning, permission: 'waste:reconciliation:read' },
         { to: '/waste/audit-logs', label: 'Jejak Audit Limbah', icon: ScrollText, permission: 'waste:audit:read' },
+      ],
+    },
+    {
+      id: 'documents',
+      label: 'Dokumen Digital',
+      anyOf: ['documents:template:read'],
+      items: [
+        {
+          to: '/settings/document-templates',
+          label: 'Master Template Dokumen',
+          icon: FileText,
+          permission: 'documents:template:read',
+        },
       ],
     },
     {

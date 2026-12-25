@@ -12,6 +12,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/inventory/repository"
 	"github.com/username/project-erp/backend/internal/modules/master/uomconv"
 	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 var (
@@ -33,11 +34,21 @@ type Service struct {
 	// writeOffs is injected at wiring time so opname damage/expiry and delivery
 	// POD damage can open a write-off in the same transaction.
 	writeOffs WriteOffCreator
+	docRevoker docrevoke.Revoker
 }
 
 // WriteOffCreator is implemented by the waste service.
 type WriteOffCreator interface {
 	CreateAutomatedWriteOff(ctx context.Context, tx repository.DBTX, input wastedomain.AutomatedWriteOffInput, actorID string) (*wastedomain.SystemWriteOffResult, error)
+}
+
+func (s *Service) SetDocumentRevoker(r docrevoke.Revoker) { s.docRevoker = r }
+
+func (s *Service) revokeSnapshot(ctx context.Context, tx repository.DBTX, docType, sourceRef, reason, actorID string) error {
+	if s.docRevoker == nil {
+		return nil
+	}
+	return s.docRevoker.RevokeSnapshot(ctx, tx, docType, sourceRef, reason, actorID)
 }
 
 func New(repo *repository.Repository, creators ...WriteOffCreator) *Service {

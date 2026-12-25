@@ -28,6 +28,7 @@ import {
   itemRequestStatusTone,
 } from '../inventory/format'
 import { inventoryApi } from '../inventory/api'
+import { DocumentActionMenu } from '../documents'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
 import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
@@ -484,6 +485,11 @@ function ItemRequestDetailModal({
       width="max-w-5xl"
       footer={
         <div className="flex flex-wrap justify-end gap-2">
+          <DocumentActionMenu
+            docType="ITEM_REQUEST"
+            sourceRef={row.id}
+            documentNumber={row.item_request_number}
+          />
           {row.status === 'DRAFT' && (
             <PermissionGuard permission="inventory:item_request:create">
               <Button variant="primary" disabled={busy} onClick={() => onSimpleAction(row, 'submit')}>Ajukan</Button>

@@ -16,6 +16,7 @@ import (
 	accountinghandler "github.com/username/project-erp/backend/internal/modules/accounting/handler"
 	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
 	deliveryhandler "github.com/username/project-erp/backend/internal/modules/delivery/handler"
+	documentshandler "github.com/username/project-erp/backend/internal/modules/documents/handler"
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	inventoryhandler "github.com/username/project-erp/backend/internal/modules/inventory/handler"
@@ -129,11 +130,12 @@ func main() {
 	accountinghandler.RegisterRoutes(v1, dbPool, iamService)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
-	inventoryhandler.RegisterRoutes(v1, dbPool, iamService)
-	purchasinghandler.RegisterRoutes(v1, dbPool, iamService)
-	deliveryhandler.RegisterRoutes(v1, dbPool, iamService)
+	documentsService := documentshandler.RegisterRoutes(v1, dbPool, iamService)
+	inventoryhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
+	purchasinghandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
+	deliveryhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
 	supplychainhandler.RegisterRoutes(v1, dbPool, iamService)
-	wastehandler.RegisterRoutes(v1, dbPool, iamService)
+	wastehandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
 	evidence.RegisterRoutes(v1, iamService)
 
 	// Reservation auto-release worker: expires stale stock locks every 5 minutes.

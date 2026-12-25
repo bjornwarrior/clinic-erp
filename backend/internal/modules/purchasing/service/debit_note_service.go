@@ -602,6 +602,9 @@ func (s *Service) RejectDebitNote(ctx context.Context, id, actorID, reason strin
 		&note.OutletID, &reason, map[string]any{"status": note.Status}, newValues); err != nil {
 		return err
 	}
+	if err := s.revokeSnapshot(ctx, tx, "DEBIT_NOTE", note.ID, reason, actorID); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit penolakan nota debit: %w", err)
 	}

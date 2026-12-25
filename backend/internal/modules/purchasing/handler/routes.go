@@ -4,6 +4,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/service"
 	wasterepo "github.com/username/project-erp/backend/internal/modules/waste/repository"
@@ -15,8 +16,13 @@ func init() {
 }
 
 // RegisterRoutes wires every purchasing MVP-1 endpoint under /api/v1/purchasing.
-func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
-	svc := service.New(repository.New(db), wastesvc.New(wasterepo.New(db)))
+func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware, revokers ...docrevoke.Revoker) {
+	wasteSvc := wastesvc.New(wasterepo.New(db))
+	svc := service.New(repository.New(db), wasteSvc)
+	if len(revokers) > 0 && revokers[0] != nil {
+		svc.SetDocumentRevoker(revokers[0])
+		wasteSvc.SetDocumentRevoker(revokers[0])
+	}
 	h := NewHandler(svc)
 
 	g := v1.Group("/purchasing", mw.Authenticate)

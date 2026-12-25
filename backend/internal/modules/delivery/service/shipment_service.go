@@ -10,6 +10,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/delivery/domain"
 	"github.com/username/project-erp/backend/internal/modules/delivery/repository"
 	inventorydomain "github.com/username/project-erp/backend/internal/modules/inventory/domain"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 var (
@@ -30,8 +31,18 @@ type TransferService interface {
 }
 
 type Service struct {
-	repo      *repository.Repository
-	transfers TransferService
+	repo       *repository.Repository
+	transfers  TransferService
+	docRevoker docrevoke.Revoker
+}
+
+func (s *Service) SetDocumentRevoker(r docrevoke.Revoker) { s.docRevoker = r }
+
+func (s *Service) revokeSnapshot(ctx context.Context, tx repository.DBTX, docType, sourceRef, reason, actorID string) error {
+	if s.docRevoker == nil {
+		return nil
+	}
+	return s.docRevoker.RevokeSnapshot(ctx, tx, docType, sourceRef, reason, actorID)
 }
 
 func New(repo *repository.Repository, transfers ...TransferService) *Service {
@@ -788,6 +799,13 @@ func (s *Service) CancelShipment(ctx context.Context, id, actorID string, reason
 	if err := s.repo.InsertAudit(ctx, tx, "SHIPMENT", id, "CANCELLED", actorID, shipment.SourceOutletID, reasonPtr,
 		map[string]any{"status": shipment.Status},
 		map[string]any{"status": "CANCELLED", "shipment_number": shipment.ShipmentNumber}); err != nil {
+		return err
+	}
+	reasonText := trimmed
+	if reasonText == "" {
+		reasonText = "Pembatalan pengiriman"
+	}
+	if err := s.revokeSnapshot(ctx, tx, "DELIVERY_SHIPMENT", id, reasonText, actorID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

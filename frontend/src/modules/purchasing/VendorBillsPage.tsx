@@ -53,6 +53,7 @@ import type {
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 import { deliveryApi } from '../delivery/api'
 import { COURIER_TYPE_LABELS, REFERENCE_TYPE_LABELS, shipmentStatusLabel } from '../delivery/format'
 import type { ShipmentRow } from '../delivery/types'
@@ -678,6 +679,11 @@ function BillDetailModal({
       footer={
         <>
           <LineageLinkButton documentType="VENDOR_BILL" documentId={data.id} />
+          <DocumentActionMenu
+            docType={isFreight ? 'VENDOR_BILL_FREIGHT' : 'VENDOR_BILL_GOODS'}
+            sourceRef={data.id}
+            documentNumber={data.vendor_bill_number}
+          />
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>
@@ -992,20 +998,26 @@ function BillDetailModal({
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          {payment.status === 'POSTED' ? (
-                            <PermissionGuard permission="purchasing:bill_payment:void">
-                              <Button
-                                variant="secondary"
-                                disabled={voidMutation.isPending}
-                                onClick={() => setVoidTarget(payment)}
-                              >
-                                <Ban className="h-3.5 w-3.5" />
-                                Batalkan (Void)
-                              </Button>
-                            </PermissionGuard>
-                          ) : (
-                            <span className="text-[10px] text-[var(--text-secondary)]">-</span>
-                          )}
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <DocumentActionMenu
+                              docType="VENDOR_BILL_PAYMENT"
+                              sourceRef={payment.id}
+                              documentNumber={payment.payment_number}
+                              variant="ghost"
+                            />
+                            {payment.status === 'POSTED' ? (
+                              <PermissionGuard permission="purchasing:bill_payment:void">
+                                <Button
+                                  variant="secondary"
+                                  disabled={voidMutation.isPending}
+                                  onClick={() => setVoidTarget(payment)}
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  Batalkan (Void)
+                                </Button>
+                              </PermissionGuard>
+                            ) : null}
+                          </div>
                         </td>
                       </tr>
                     ))}

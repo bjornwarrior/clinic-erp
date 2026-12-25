@@ -286,13 +286,16 @@ func (s *Service) RejectWriteOff(ctx context.Context, id, actorID, reason string
 		if err := s.repo.SetWriteOffStatus(ctx, tx, id, "REJECTED", actorID, &reason); err != nil {
 			return err
 		}
-		return s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "REJECT", actorID, &row.OutletID, &reason,
+		if err := s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "REJECT", actorID, &row.OutletID, &reason,
 			map[string]any{"status": labelOr(writeOffStatusLabels, "SUBMITTED", "SUBMITTED")},
 			map[string]any{
 				"document_number":  row.WriteOffNumber,
 				"status":           labelOr(writeOffStatusLabels, "REJECTED", "REJECTED"),
 				"rejection_reason": reason,
-			})
+			}); err != nil {
+			return err
+		}
+		return s.revokeSnapshot(ctx, tx, "STOCK_WRITE_OFF", id, reason, actorID)
 	})
 }
 
@@ -308,9 +311,12 @@ func (s *Service) CancelWriteOff(ctx context.Context, id, actorID string) error 
 		if err := s.repo.SetWriteOffStatus(ctx, tx, id, "CANCELLED", actorID, nil); err != nil {
 			return err
 		}
-		return s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "CANCEL", actorID, &row.OutletID, nil,
+		if err := s.repo.InsertAudit(ctx, tx, "STOCK_WRITE_OFF", id, "CANCEL", actorID, &row.OutletID, nil,
 			map[string]any{"status": labelOr(writeOffStatusLabels, "DRAFT", "DRAFT")},
-			map[string]any{"document_number": row.WriteOffNumber, "status": labelOr(writeOffStatusLabels, "CANCELLED", "CANCELLED")})
+			map[string]any{"document_number": row.WriteOffNumber, "status": labelOr(writeOffStatusLabels, "CANCELLED", "CANCELLED")}); err != nil {
+			return err
+		}
+		return s.revokeSnapshot(ctx, tx, "STOCK_WRITE_OFF", id, "Pembatalan berita acara pemusnahan", actorID)
 	})
 }
 

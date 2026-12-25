@@ -18,6 +18,7 @@ import {
   TextInput,
 } from '../catalog/ui'
 import { formatDateTime } from '../catalog/format'
+import { DocumentActionMenu } from '../documents'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
@@ -651,9 +652,16 @@ function RequestDetailModal({ row, onClose }: { row: PurchaseRequestRow; onClose
       onClose={onClose}
       width="max-w-5xl"
       footer={
-        <Button variant="secondary" onClick={onClose}>
-          Tutup
-        </Button>
+        <>
+          <DocumentActionMenu
+            docType="PURCHASE_REQUEST"
+            sourceRef={request.id}
+            documentNumber={request.purchase_request_number}
+          />
+          <Button variant="secondary" onClick={onClose}>
+            Tutup
+          </Button>
+        </>
       }
     >
       <div className="space-y-4">

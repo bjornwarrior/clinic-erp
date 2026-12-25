@@ -9,6 +9,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/waste/domain"
 	"github.com/username/project-erp/backend/internal/modules/waste/repository"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 var (
@@ -23,11 +24,21 @@ type Service struct {
 	// financialDebitNotes is injected at wiring time so a vendor credit
 	// settlement can issue a financial debit note in the same DBTX.
 	financialDebitNotes FinancialDebitNoteIssuer
+	docRevoker          docrevoke.Revoker
 }
 
 // FinancialDebitNoteIssuer is implemented by the purchasing service.
 type FinancialDebitNoteIssuer interface {
 	CreateFinancialDebitNote(ctx context.Context, tx repository.DBTX, input domain.FinancialDebitNoteInput, actorID string) (domain.FinancialDebitNoteResult, error)
+}
+
+func (s *Service) SetDocumentRevoker(r docrevoke.Revoker) { s.docRevoker = r }
+
+func (s *Service) revokeSnapshot(ctx context.Context, tx repository.DBTX, docType, sourceRef, reason, actorID string) error {
+	if s.docRevoker == nil {
+		return nil
+	}
+	return s.docRevoker.RevokeSnapshot(ctx, tx, docType, sourceRef, reason, actorID)
 }
 
 func New(repo *repository.Repository, issuers ...FinancialDebitNoteIssuer) *Service {

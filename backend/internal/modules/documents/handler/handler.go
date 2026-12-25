@@ -1,0 +1,433 @@
+package handler
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	"github.com/username/project-erp/backend/internal/modules/documents/domain"
+	"github.com/username/project-erp/backend/internal/modules/documents/repository"
+	"github.com/username/project-erp/backend/internal/modules/documents/service"
+	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/shared/response"
+	"golang.org/x/time/rate"
+)
+
+var tokenFormatRe = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+
+type Handler struct {
+	service *service.Service
+	limiter *ipRateLimiter
+}
+
+func NewHandler(s *service.Service) *Handler {
+	return &Handler{
+		service: s,
+		limiter: newIPRateLimiter(rate.Limit(2), 20, 5*time.Minute),
+	}
+}
+
+// ResourceDefinitions declares document template permissions in the IAM
+// registry so boot-time SyncPermissions keeps the RBAC catalog current.
+func ResourceDefinitions() []iam.ResourceDef {
+	return []iam.ResourceDef{
+		{
+			Module:   "documents",
+			Resource: "template",
+			Label:    "Master Template Dokumen Digital",
+			Permissions: []iam.PermissionDef{
+				{Action: "read", Name: "Lihat Master Template Dokumen", Description: "Melihat daftar jenis dan template dokumen digital"},
+				{Action: "manage", Name: "Kelola Master Template Dokumen", Description: "Membuat, menduplikasi, mengubah, dan menghapus template dokumen kustom"},
+			},
+		},
+	}
+}
+
+func actorFromContext(c echo.Context) domain.ActorContext {
+	authCtx, _ := iam.GetAuthContext(c)
+	if authCtx == nil {
+		return domain.ActorContext{}
+	}
+	return domain.ActorContext{
+		UserID:   authCtx.UserID,
+		Username: authCtx.Username,
+		OutletID: authCtx.OutletID,
+	}
+}
+
+func hashIP(ip string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(ip)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (h *Handler) writeServiceError(c echo.Context, err error, fallback string) error {
+	switch {
+	case errors.Is(err, service.ErrNotFound):
+		return response.JSON(c, http.StatusNotFound, "Dokumen tidak ditemukan", nil)
+	case errors.Is(err, service.ErrInvalidInput):
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	case errors.Is(err, service.ErrForbidden):
+		return response.JSON(c, http.StatusForbidden, err.Error(), nil)
+	case errors.Is(err, service.ErrReadOnlySystem):
+		return response.JSON(c, http.StatusForbidden, service.ErrReadOnlySystem.Error(), nil)
+	case errors.Is(err, service.ErrDuplicate):
+		return response.JSON(c, http.StatusConflict, err.Error(), nil)
+	case errors.Is(err, service.ErrInvalidState):
+		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
+	case errors.Is(err, repository.ErrNotFound):
+		return response.JSON(c, http.StatusNotFound, "Dokumen tidak ditemukan", nil)
+	default:
+		return response.JSON(c, http.StatusInternalServerError, fallback, nil)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Public QR verification (no IAM middleware)
+// -----------------------------------------------------------------------------
+
+func (h *Handler) PublicVerify(c echo.Context) error {
+	// Required security headers on every response, including errors.
+	c.Response().Header().Set("X-Robots-Tag", "noindex, nofollow")
+	c.Response().Header().Set("Referrer-Policy", "no-referrer")
+	c.Response().Header().Set("Cache-Control", "no-store")
+
+	ip := c.RealIP()
+	if !h.limiter.Allow(ip) {
+		return response.Error(c, http.StatusTooManyRequests, "Terlalu banyak permintaan verifikasi. Silakan coba lagi beberapa saat.", "RATE_LIMIT_EXCEEDED")
+	}
+	token := c.Param("token")
+	// Token format is validated before touching the database (defense in depth
+	// is also applied in the service).
+	if !tokenFormatRe.MatchString(token) {
+		return uniformPublicNotFound(c)
+	}
+	dto, err := h.service.PublicVerify(c.Request().Context(), token, hashIP(ip), c.Request().UserAgent())
+	if err != nil {
+		if errors.Is(err, service.ErrNotFound) {
+			return uniformPublicNotFound(c)
+		}
+		return uniformPublicNotFound(c)
+	}
+	return response.JSON(c, http.StatusOK, "Dokumen terverifikasi", dto)
+}
+
+func uniformPublicNotFound(c echo.Context) error {
+	return response.JSON(c, http.StatusNotFound, "Dokumen tidak ditemukan", nil)
+}
+
+// -----------------------------------------------------------------------------
+// Types & templates
+// -----------------------------------------------------------------------------
+
+func (h *Handler) ListTypes(c echo.Context) error {
+	types, err := h.service.ListTypes(c.Request().Context())
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat jenis dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "daftar jenis dokumen", types)
+}
+
+func parseOptionalIntQuery(c echo.Context, name string) (*int, error) {
+	raw := strings.TrimSpace(c.QueryParam(name))
+	if raw == "" {
+		return nil, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return nil, errors.New("parameter " + name + " harus berupa angka")
+	}
+	return &v, nil
+}
+
+func parseOptionalBoolQuery(c echo.Context, name string) (*bool, error) {
+	raw := strings.TrimSpace(c.QueryParam(name))
+	if raw == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return nil, errors.New("parameter " + name + " harus berupa boolean")
+	}
+	return &v, nil
+}
+
+func (h *Handler) ListTemplates(c echo.Context) error {
+	companyID, err := parseOptionalIntQuery(c, "company_id")
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	outletID, err := parseOptionalIntQuery(c, "outlet_id")
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	isSystem, err := parseOptionalBoolQuery(c, "is_system")
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	isActive, err := parseOptionalBoolQuery(c, "is_active")
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	filter := domain.TemplateFilter{
+		DocumentTypeCode: c.QueryParam("document_type_code"),
+		CompanyID:        companyID,
+		OutletID:         outletID,
+		IsSystem:         isSystem,
+		IsActive:         isActive,
+		Search:           c.QueryParam("search"),
+		SortBy:           c.QueryParam("sort_by"),
+		SortDir:          c.QueryParam("sort_dir"),
+	}
+	list, err := h.service.ListTemplates(c.Request().Context(), filter)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat template dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "daftar template dokumen", list)
+}
+
+func parseIDParam(c echo.Context) (int, error) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		return 0, errors.New("ID template tidak valid")
+	}
+	return id, nil
+}
+
+func (h *Handler) GetTemplate(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	tpl, err := h.service.GetTemplate(c.Request().Context(), id)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat detail template")
+	}
+	return response.JSON(c, http.StatusOK, "detail template dokumen", tpl)
+}
+
+func (h *Handler) CreateTemplate(c echo.Context) error {
+	var in domain.TemplateInput
+	if err := c.Bind(&in); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload template tidak valid", nil)
+	}
+	tpl, err := h.service.CreateTemplate(c.Request().Context(), actorFromContext(c), in)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membuat template dokumen")
+	}
+	return response.JSON(c, http.StatusCreated, "template dokumen berhasil dibuat", tpl)
+}
+
+func (h *Handler) DuplicateTemplate(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	var in domain.DuplicateTemplateInput
+	if err := decodeOptionalJSON(c, &in); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload duplikasi tidak valid", nil)
+	}
+	tpl, err := h.service.DuplicateTemplate(c.Request().Context(), actorFromContext(c), id, in)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal menduplikasi template dokumen")
+	}
+	return response.JSON(c, http.StatusCreated, "template kustom berhasil dibuat dari duplikasi", tpl)
+}
+
+func (h *Handler) UpdateTemplate(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	var in domain.TemplateInput
+	if err := c.Bind(&in); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload template tidak valid", nil)
+	}
+	tpl, err := h.service.UpdateTemplate(c.Request().Context(), actorFromContext(c), id, in)
+	if err != nil {
+		if errors.Is(err, service.ErrReadOnlySystem) {
+			return response.JSON(c, http.StatusForbidden, service.ErrReadOnlySystem.Error(), nil)
+		}
+		return h.writeServiceError(c, err, "gagal memperbarui template dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "template dokumen berhasil diperbarui", tpl)
+}
+
+func (h *Handler) SetDefault(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	tpl, err := h.service.SetDefault(c.Request().Context(), actorFromContext(c), id)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal menetapkan template default")
+	}
+	return response.JSON(c, http.StatusOK, "template berhasil dijadikan default", tpl)
+}
+
+func (h *Handler) RestoreSystemDefault(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	tpl, err := h.service.RestoreSystemDefault(c.Request().Context(), actorFromContext(c), id)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal mengembalikan template default sistem")
+	}
+	return response.JSON(c, http.StatusOK, "template dikembalikan ke default sistem", tpl)
+}
+
+func (h *Handler) DeleteTemplate(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	if err := h.service.DeleteTemplate(c.Request().Context(), actorFromContext(c), id); err != nil {
+		if errors.Is(err, service.ErrReadOnlySystem) {
+			return response.JSON(c, http.StatusUnprocessableEntity, service.ErrReadOnlySystem.Error(), nil)
+		}
+		return h.writeServiceError(c, err, "gagal menghapus template dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "template dokumen berhasil dihapus", nil)
+}
+
+func (h *Handler) PreviewSample(c echo.Context) error {
+	id, err := parseIDParam(c)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	var override domain.TemplateInput
+	hasOverride := false
+	if c.Request().Body != nil {
+		if err := decodeOptionalJSON(c, &override); err != nil {
+			return response.JSON(c, http.StatusBadRequest, "payload pratinjau tidak valid", nil)
+		}
+		if override.TitleTemplate != "" || override.HeaderText != nil || override.BodyIntroText != nil ||
+			override.BodyClosingText != nil || override.FooterText != nil || override.EndNoteText != nil ||
+			len(override.Signatories) > 0 || len(override.LayoutConfig) > 0 || len(override.ColumnsConfig) > 0 ||
+			override.SubtitleTemplate != nil || override.ConsentTitle != nil || override.ConsentText != nil ||
+			override.IsNeedConsent || override.IsNeedSign != nil {
+			hasOverride = true
+		}
+	}
+	var overridePtr *domain.TemplateInput
+	if hasOverride {
+		overridePtr = &override
+	}
+	resp, err := h.service.PreviewSample(c.Request().Context(), id, overridePtr)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membuat pratinjau contoh")
+	}
+	return response.JSON(c, http.StatusOK, "pratinjau contoh dokumen", resp)
+}
+
+// -----------------------------------------------------------------------------
+// Document render / snapshot / audit
+// -----------------------------------------------------------------------------
+
+func (h *Handler) Render(c echo.Context) error {
+	resp, err := h.service.Render(c.Request().Context(), actorFromContext(c),
+		c.Param("docType"), c.Param("sourceRef"), c.QueryParam("mode"))
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal merender dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "dokumen berhasil dirender", resp)
+}
+
+func (h *Handler) Snapshot(c echo.Context) error {
+	resp, err := h.service.CreateSnapshot(c.Request().Context(), actorFromContext(c),
+		c.Param("docType"), c.Param("sourceRef"))
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membekukan snapshot dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "snapshot dokumen berhasil dibuat", resp)
+}
+
+type auditAccessRequest struct {
+	Action     string `json:"action"`
+	SnapshotID string `json:"snapshot_id"`
+	Notes      string `json:"notes"`
+}
+
+func (h *Handler) AuditAccess(c echo.Context) error {
+	var req auditAccessRequest
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload audit tidak valid", nil)
+	}
+	ip := c.RealIP()
+	err := h.service.AuditAccess(c.Request().Context(), actorFromContext(c),
+		hashIP(ip), c.Request().UserAgent(), c.Param("docType"), c.Param("sourceRef"),
+		req.Action, req.SnapshotID, req.Notes)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal mencatat audit akses dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "audit akses dokumen tercatat", nil)
+}
+
+func decodeOptionalJSON(c echo.Context, dst interface{}) error {
+	if c.Request().Body == nil {
+		return nil
+	}
+	dec := json.NewDecoder(c.Request().Body)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// -----------------------------------------------------------------------------
+// Per-IP rate limiter for public verification
+// -----------------------------------------------------------------------------
+
+type ipRateLimiter struct {
+	mu       sync.Mutex
+	limiters map[string]*ipLimiterEntry
+	rate     rate.Limit
+	burst    int
+	ttl      time.Duration
+}
+
+type ipLimiterEntry struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
+}
+
+func newIPRateLimiter(r rate.Limit, burst int, ttl time.Duration) *ipRateLimiter {
+	return &ipRateLimiter{
+		limiters: make(map[string]*ipLimiterEntry),
+		rate:     r,
+		burst:    burst,
+		ttl:      ttl,
+	}
+}
+
+func (l *ipRateLimiter) Allow(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if len(l.limiters) > 1024 {
+		for k, e := range l.limiters {
+			if now.Sub(e.lastSeen) > l.ttl {
+				delete(l.limiters, k)
+			}
+		}
+	}
+	entry, ok := l.limiters[ip]
+	if !ok {
+		entry = &ipLimiterEntry{limiter: rate.NewLimiter(l.rate, l.burst)}
+		l.limiters[ip] = entry
+	}
+	entry.lastSeen = now
+	return entry.limiter.Allow()
+}

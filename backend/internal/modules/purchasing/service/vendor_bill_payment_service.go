@@ -297,6 +297,9 @@ func (s *Service) VoidVendorBillPayment(ctx context.Context, billID, paymentID s
 		&bill.DestinationOutletID, &reason, oldValues, newValues); err != nil {
 		return nil, err
 	}
+	if err := s.revokeSnapshot(ctx, tx, "VENDOR_BILL_PAYMENT", payment.ID, reason, actorID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit pembatalan pembayaran faktur pemasok: %w", err)
 	}

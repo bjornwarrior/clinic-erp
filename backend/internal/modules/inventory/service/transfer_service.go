@@ -958,6 +958,9 @@ func (s *Service) RejectTransfer(ctx context.Context, id, reason, actorID string
 		map[string]any{"status": transfer.Status, "transfer_number": transfer.TransferNumber}, rejectValues); err != nil {
 		return nil, err
 	}
+	if err := s.revokeSnapshot(ctx, tx, "STOCK_TRANSFER", id, trimmed, actorID); err != nil {
+		return nil, err
+	}
 	result, err := s.repo.GetTransfer(ctx, tx, id, false)
 	if err != nil {
 		return nil, err
@@ -1013,6 +1016,13 @@ func (s *Service) CancelTransfer(ctx context.Context, id, reason, actorID string
 		return nil, err
 	}
 
+	reasonText := strings.TrimSpace(reason)
+	if reasonText == "" {
+		reasonText = "Pembatalan transfer stok"
+	}
+	if err := s.revokeSnapshot(ctx, tx, "STOCK_TRANSFER", id, reasonText, actorID); err != nil {
+		return nil, err
+	}
 	result, err := s.repo.GetTransfer(ctx, tx, id, false)
 	if err != nil {
 		return nil, err

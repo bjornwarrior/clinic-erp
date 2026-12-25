@@ -366,6 +366,13 @@ func (s *Service) CancelGoodsReceipt(ctx context.Context, id, actorID string, re
 	if err := s.repo.InsertAudit(ctx, tx, "GOODS_RECEIPT", id, "CANCELLED", actorID, &receipt.DestinationOutletID, reasonPtr, oldValues, newValues); err != nil {
 		return err
 	}
+	reasonText := trimmedReason
+	if reasonText == "" {
+		reasonText = "Pembatalan penerimaan barang"
+	}
+	if err := s.revokeSnapshot(ctx, tx, "GOODS_RECEIPT", id, reasonText, actorID); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 

@@ -411,6 +411,15 @@ func (s *Service) poTransition(ctx context.Context, id, actorID, toStatus string
 	if err := s.repo.InsertAudit(ctx, tx, "PURCHASE_ORDER", id, action, actorID, &order.DestinationOutletID, reason, oldValues, newValues); err != nil {
 		return err
 	}
+	if toStatus == "CANCELLED" {
+		reasonText := "Pembatalan pesanan pembelian"
+		if reason != nil && strings.TrimSpace(*reason) != "" {
+			reasonText = strings.TrimSpace(*reason)
+		}
+		if err := s.revokeSnapshot(ctx, tx, "PURCHASE_ORDER", id, reasonText, actorID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 

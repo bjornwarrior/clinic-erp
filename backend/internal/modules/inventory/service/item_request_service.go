@@ -278,6 +278,18 @@ func (s *Service) changeItemRequestStatus(ctx context.Context, id, actorID strin
 		auditIdentity(newValues, row.ItemRequestNumber, "", "", "")); err != nil {
 		return err
 	}
+	if toStatus == "REJECTED" || toStatus == "CANCELLED" {
+		reasonText := "Pembatalan permintaan barang"
+		if toStatus == "REJECTED" {
+			reasonText = "Penolakan permintaan barang"
+		}
+		if reason != nil && strings.TrimSpace(*reason) != "" {
+			reasonText = strings.TrimSpace(*reason)
+		}
+		if err := s.revokeSnapshot(ctx, tx, "ITEM_REQUEST", id, reasonText, actorID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 

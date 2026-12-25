@@ -51,6 +51,7 @@ import type {
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 import { EvidencePhotoUploader } from '../../components/ui/EvidencePhotoUploader'
 
 const PAGE_SIZE = 20
@@ -542,6 +543,11 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
       footer={
         <>
           <LineageLinkButton documentType="GOODS_RECEIPT" documentId={receipt.id} />
+          <DocumentActionMenu
+            docType="GOODS_RECEIPT"
+            sourceRef={receipt.id}
+            documentNumber={receipt.goods_receipt_number}
+          />
           {canDestroy && (
             <Button variant="danger" onClick={() => setDestroyOpen(true)}>
               Musnahkan di Tempat

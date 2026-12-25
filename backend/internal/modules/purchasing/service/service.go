@@ -9,6 +9,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
 	wastedomain "github.com/username/project-erp/backend/internal/modules/waste/domain"
+	"github.com/username/project-erp/backend/internal/shared/docrevoke"
 )
 
 var (
@@ -23,11 +24,23 @@ type Service struct {
 	// writeOffs is injected at wiring time so the QC destroy-on-site pipeline
 	// can create a non-stock write-off in the same DBTX.
 	writeOffs WriteOffCreator
+	// docRevoker is injected at wiring time to revoke QR snapshots atomically.
+	docRevoker docrevoke.Revoker
 }
 
 // WriteOffCreator is implemented by the waste service.
 type WriteOffCreator interface {
 	CreateDestroyOnSiteWriteOff(ctx context.Context, tx repository.DBTX, input wastedomain.DestroyOnSiteInput, actorID string) (*wastedomain.SystemWriteOffResult, error)
+}
+
+// SetDocumentRevoker wires the same-transaction snapshot revocation hook.
+func (s *Service) SetDocumentRevoker(r docrevoke.Revoker) { s.docRevoker = r }
+
+func (s *Service) revokeSnapshot(ctx context.Context, tx repository.DBTX, docType, sourceRef, reason, actorID string) error {
+	if s.docRevoker == nil {
+		return nil
+	}
+	return s.docRevoker.RevokeSnapshot(ctx, tx, docType, sourceRef, reason, actorID)
 }
 
 func New(repo *repository.Repository, creators ...WriteOffCreator) *Service {

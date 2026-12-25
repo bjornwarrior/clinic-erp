@@ -49,6 +49,7 @@ import type {
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 
 const PAGE_SIZE = 20
 const RETURN_REASONS = ['DAMAGED_GOODS', 'WRONG_ITEM', 'OVER_BILLED', 'EXPIRED', 'OTHER']
@@ -643,6 +644,11 @@ function DebitNoteDetailModal({ note, onClose }: { note: DebitNoteRow; onClose: 
       footer={
         <>
           <LineageLinkButton documentType="DEBIT_NOTE" documentId={data.id} />
+          <DocumentActionMenu
+            docType="DEBIT_NOTE"
+            sourceRef={data.id}
+            documentNumber={data.debit_note_number}
+          />
           <Button variant="secondary" onClick={onClose}>
             Tutup
           </Button>

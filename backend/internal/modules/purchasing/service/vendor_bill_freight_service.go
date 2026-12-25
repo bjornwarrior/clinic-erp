@@ -394,6 +394,13 @@ func (s *Service) CancelVendorBill(ctx context.Context, id string, input domain.
 		&bill.DestinationOutletID, &reason, oldValues, newValues); err != nil {
 		return err
 	}
+	docType := "VENDOR_BILL_GOODS"
+	if strings.EqualFold(strings.TrimSpace(bill.BillType), "FREIGHT") {
+		docType = "VENDOR_BILL_FREIGHT"
+	}
+	if err := s.revokeSnapshot(ctx, tx, docType, bill.ID, reason, actorID); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit pembatalan faktur pemasok: %w", err)
 	}

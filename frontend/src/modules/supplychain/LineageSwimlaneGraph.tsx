@@ -19,6 +19,7 @@ import { useToast } from '../../components/ui/ToastProvider'
 import { Badge } from '../catalog/ui'
 import { formatDate, formatRupiah } from '../catalog/format'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 import { LINEAGE_DOCUMENT_PAGES } from './api'
 import type { LineageDocument, LineageEdge, LineageRelationType, LineageResult } from './types'
 
@@ -696,13 +697,20 @@ export function LineageSwimlaneGraph({ result, onFocusDocument }: LineageSwimlan
                     </p>
                     <ul className="mt-1.5 space-y-1">
                       {selectedJournalSummaries.map((entry) => (
-                        <li key={entry.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                        <li key={entry.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
                           <span className="font-mono font-semibold text-[var(--text-primary)]">{entry.journal_number}</span>
                           <span className="text-[var(--text-secondary)]">{journalEventLabel(entry.event_type)}</span>
                           <span className="ml-auto font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                             {formatRupiah(Number(entry.total_debit_amount))}
                           </span>
                           {entry.is_reversed ? <Badge tone="danger">Telah Dibalik</Badge> : null}
+                          <DocumentActionMenu
+                            docType="JOURNAL_ENTRY"
+                            sourceRef={entry.id}
+                            documentNumber={entry.journal_number}
+                            variant="ghost"
+                            menuPosition="bottom"
+                          />
                         </li>
                       ))}
                     </ul>

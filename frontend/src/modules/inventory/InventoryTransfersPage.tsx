@@ -41,6 +41,7 @@ import type {
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 
 const PAGE_SIZE = 20
 
@@ -870,6 +871,11 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={transferStatusTone(transfer.status)}>{transferStatusLabel(transfer.status)}</Badge>
               <LineageLinkButton documentType="STOCK_TRANSFER" documentId={transfer.id} />
+              <DocumentActionMenu
+                docType="STOCK_TRANSFER"
+                sourceRef={transfer.id}
+                documentNumber={transfer.transfer_number}
+              />
               {transfer.shipment && (
                 <>
                   <Badge tone="info">SHP {transfer.shipment.shipment_number}</Badge>

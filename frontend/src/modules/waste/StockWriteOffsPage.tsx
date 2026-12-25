@@ -25,6 +25,7 @@ import { ConfirmActionModal } from '../purchasing/components/ConfirmActionModal'
 import { usePurchasingToast } from '../purchasing/components/ToastNotification'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
 import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { DocumentActionMenu } from '../documents'
 import { fileUrl } from '../hr/utils/fileUrl'
 import { wasteApi } from './api'
 import {
@@ -529,6 +530,11 @@ function WriteOffDetailModal({
       footer={
         <div className="flex flex-wrap justify-end gap-2">
           <LineageLinkButton documentType="STOCK_WRITE_OFF" documentId={row.id} />
+          <DocumentActionMenu
+            docType="STOCK_WRITE_OFF"
+            sourceRef={row.id}
+            documentNumber={row.write_off_number}
+          />
           {row.status === 'DRAFT' && (
             <>
               <PermissionGuard permission="waste:write_off:create">
