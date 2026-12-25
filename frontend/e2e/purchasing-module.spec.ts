@@ -67,6 +67,38 @@ async function confirmAction(page: Page, confirmLabel: string, reason?: string) 
   await dialog.getByRole('button', { name: confirmLabel, exact: true }).click()
 }
 
+
+async function pickMasterOption(
+  page: Page,
+  testId: string,
+  searchText?: string,
+  optionText?: string,
+  expectedRequestUrlPart?: string,
+): Promise<void> {
+  const combo = page.getByTestId(testId).getByRole('combobox').first()
+  await combo.click()
+  if (searchText) {
+    const input = page.getByTestId(testId).locator('input[role="combobox"]')
+    const searchRequest = expectedRequestUrlPart
+      ? page.waitForRequest((req) => {
+          if (!req.url().includes(expectedRequestUrlPart)) return false
+          try {
+            return new URL(req.url()).searchParams.get('search') === searchText
+          } catch {
+            return false
+          }
+        })
+      : null
+    await input.fill(searchText)
+    if (searchRequest) await searchRequest
+  }
+  const option = optionText
+    ? page.getByTestId(testId).getByRole('option').filter({ hasText: optionText }).first()
+    : page.getByTestId(testId).getByRole('option').first()
+  await expect(option).toBeVisible({ timeout: 15_000 })
+  await option.click()
+}
+
 function today(offsetDays = 0): string {
   const date = new Date()
   date.setDate(date.getDate() + offsetDays)
@@ -775,8 +807,8 @@ test.describe.serial('Aturan Diskon Vendor Pengadaan — Empat Kategori', () => 
 
     await dialog.getByPlaceholder('Contoh: DISC-VND1-01').fill(ruleCode)
     await dialog.getByPlaceholder('Deskripsi singkat aturan').fill(ruleName)
-    await dialog.locator('select').nth(0).selectOption({ index: 1 })
-    await dialog.locator('select').nth(1).selectOption('EARLY_PAYMENT_TERM')
+    await pickMasterOption(page, 'discount-form-vendor')
+    await dialog.locator('select').nth(0).selectOption('EARLY_PAYMENT_TERM')
     await expect(dialog.getByText('Ketentuan Termin', { exact: true })).toBeVisible()
     await expect(dialog.getByText(/Termin Normal \(hari\)/).first()).toBeVisible()
     await expect(dialog.getByText(/Termin Diskon \(hari\)/).first()).toBeVisible()
@@ -1313,6 +1345,384 @@ test.describe.serial('Alur Kombinasi Dokumen Pengadaan — Combobox AJAX & Anti-
       page.getByTestId('purchasing-toast').filter({ hasText: 'Nota debit berhasil disimpan sebagai draf' }),
     ).toBeVisible({ timeout: 15_000 })
     await expect(noteDialog).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+})
+
+/**
+ * DEVICE end-to-end: PR → PO via API, lalu GRN lewat UI dengan nomor seri per
+ * unit, garansi, dan ruangan. Setelah posting, unit wajib terdaftar di
+ * master.devices dengan kode DEV- dan muncul pada matriks alur dokumen.
+ */
+test.describe.serial('Pengadaan Perangkat DEVICE End-to-End', () => {
+  const stamp = Date.now().toString().slice(-8)
+  const deviceName = `E2E Perangkat ${stamp}`
+  const serialNumber = `E2E-DEV-SN-${stamp}`
+  const prNotes = `Permintaan E2E perangkat ${stamp}`
+  const poNotes = `PO E2E perangkat ${stamp}`
+
+  let pcsUnitId = 0
+  let prId = ''
+  let prItemId = ''
+  let poId = ''
+  let poNumber = ''
+  let grnId = ''
+  let grnNumber = ''
+  let deviceCode = ''
+
+  const purgeDeviceE2E = () => {
+    if (!stamp) return
+    psql(`
+      CREATE TEMP TABLE _dev AS SELECT id FROM master.devices WHERE serial_number = '${serialNumber}';
+      CREATE TEMP TABLE _po AS SELECT id FROM purchasing.purchase_orders WHERE notes = '${poNotes}';
+      CREATE TEMP TABLE _grn AS SELECT id FROM purchasing.goods_receipts
+        WHERE purchase_order_id IN (SELECT id FROM _po);
+      CREATE TEMP TABLE _pr AS SELECT id FROM purchasing.purchase_requests WHERE notes = '${prNotes}';
+      DELETE FROM inventory.item_request_purchase_request_links WHERE purchase_request_id IN (SELECT id FROM _pr);
+      DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id IN (SELECT id FROM _grn UNION SELECT id FROM _po UNION SELECT id FROM _pr);
+      DELETE FROM purchasing.three_way_matches WHERE purchase_order_id IN (SELECT id FROM _po);
+      DELETE FROM purchasing.vendor_bills WHERE purchase_order_id IN (SELECT id FROM _po);
+      DELETE FROM inventory.stock_movement_details WHERE stock_movement_id IN
+        (SELECT id FROM inventory.stock_movements WHERE source_document_id IN (SELECT id FROM _grn));
+      DELETE FROM inventory.stock_movements WHERE source_document_id IN (SELECT id FROM _grn);
+      DELETE FROM inventory.cost_adjustments WHERE source_document_id IN (SELECT id FROM _grn);
+      DELETE FROM purchasing.goods_receipt_items WHERE goods_receipt_id IN (SELECT id FROM _grn);
+      DELETE FROM purchasing.goods_receipts WHERE id IN (SELECT id FROM _grn);
+      DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id IN (SELECT id FROM _po);
+      DELETE FROM purchasing.purchase_orders WHERE id IN (SELECT id FROM _po);
+      DELETE FROM purchasing.purchase_request_items WHERE purchase_request_id IN (SELECT id FROM _pr);
+      DELETE FROM purchasing.purchase_requests WHERE id IN (SELECT id FROM _pr);
+      DELETE FROM master.devices WHERE id IN (SELECT id FROM _dev);
+    `)
+  }
+
+  test.beforeAll(async ({ request }) => {
+    purgeDeviceE2E()
+    const response = await request.post(`${API_BASE_URL}/auth/login`, {
+      data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+    })
+    expect(response.ok()).toBeTruthy()
+    token = (await response.json())?.data?.access_token
+    expect(token).toBeTruthy()
+    pcsUnitId = Number(psql(`SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1;`))
+    expect(pcsUnitId).toBeGreaterThan(0)
+  })
+
+  test.afterAll(() => {
+    purgeDeviceE2E()
+  })
+
+  test('GRN perangkat mencatat nomor seri, garansi, ruangan, dan mendaftarkan unit DEV-', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+
+    // 1) PR DEVICE melewati L1/L2 lalu dikonversi menjadi PO yang disetujui.
+    const created = await api<IdResponse>(page.request, 'POST', '/purchasing/requests', {
+      requesting_department_id: DEPARTMENT_ID,
+      destination_outlet_id: OUTLET_ID,
+      buyer_company_id: COMPANY_ID,
+      purpose: 'STOCK_REPLENISHMENT',
+      urgency: 'NORMAL',
+      priority: 'MEDIUM',
+      notes: prNotes,
+      items: [
+        {
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_type: 'MEDICAL',
+          device_name: deviceName,
+          device_brand: 'Philips',
+          device_model: 'IntelliVue MX450',
+          reference_device_id: null,
+          unit_id: pcsUnitId,
+          quantity_requested: 1,
+          buyer_company_id: COMPANY_ID,
+          notes: null,
+        },
+      ],
+    })
+    prId = created.id
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/submit`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-1`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-2`)
+    const pr = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${prId}`)
+    prItemId = pr.items[0].id
+    expect(pr.items[0].item_type).toBe('DEVICE')
+
+    const order = await api<IdResponse>(page.request, 'POST', '/purchasing/orders', {
+      vendor_id: VENDOR_ID,
+      buyer_company_id: COMPANY_ID,
+      destination_outlet_id: OUTLET_ID,
+      purchase_request_ids: [prId],
+      currency_code: 'IDR',
+      exchange_rate: 1,
+      expected_delivery_date: today(7),
+      payment_terms: 'NET 14',
+      notes: poNotes,
+      items: [
+        {
+          purchase_request_item_id: prItemId,
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_type: 'MEDICAL',
+          device_name: deviceName,
+          device_brand: 'Philips',
+          device_model: 'IntelliVue MX450',
+          reference_device_id: null,
+          unit_id: pcsUnitId,
+          quantity_ordered: 1,
+          unit_price: 45_000_000,
+          discount_amount: 0,
+          tax_rate: 0,
+          tax_amount: 0,
+          subtotal_amount: 45_000_000,
+          buyer_company_id: COMPANY_ID,
+        },
+      ],
+    })
+    poId = order.id
+    await api(page.request, 'POST', `/purchasing/orders/${poId}/submit`)
+    await api(page.request, 'POST', `/purchasing/orders/${poId}/approve`)
+    poNumber = (await api<AnyRecord>(page.request, 'GET', `/purchasing/orders/${poId}`)).purchase_order_number
+
+    // 2) GRN lewat UI: sub-tabel unit perangkat meminta satu nomor seri per unit.
+    await signIn(page)
+    await page.goto(`/purchasing/receipts?purchase_order_id=${poId}`)
+    const receiptDialog = page.getByRole('dialog').filter({ hasText: 'Buat Penerimaan Barang' }).last()
+    await expect(receiptDialog).toBeVisible({ timeout: 15_000 })
+    await expect(receiptDialog.getByText(deviceName, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+    await expect(receiptDialog.getByText('Unit Perangkat Baik (1)', { exact: true })).toBeVisible()
+    await pickMasterOption(page, 'grn-form-courier', 'Armada', 'Armada Internal', '/master/couriers')
+
+    await receiptDialog.getByLabel(`Nomor seri unit 1 ${deviceName}`).fill(serialNumber)
+    await receiptDialog.getByLabel(`Garansi unit 1 ${deviceName}`).fill(today(730))
+    const roomSelect = receiptDialog.getByLabel(`Ruangan unit 1 ${deviceName}`)
+    const roomCount = await roomSelect.locator('option').count()
+    if (roomCount > 1) await roomSelect.selectOption({ index: 1 })
+
+    await receiptDialog.getByRole('button', { name: 'Simpan Draf Penerimaan' }).click()
+    await expect(receiptDialog).toHaveCount(0)
+    grnNumber = psql(
+      `SELECT goods_receipt_number FROM purchasing.goods_receipts WHERE purchase_order_id = '${poId}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    grnId = psql(`SELECT id FROM purchasing.goods_receipts WHERE goods_receipt_number = '${grnNumber}';`)
+    expect(grnNumber).toMatch(/^GRN-/)
+
+    await page.getByLabel('Cari penerimaan barang').fill(grnNumber)
+    const receiptRow = page.getByRole('row', { name: new RegExp(grnNumber) })
+    await expect(receiptRow).toBeVisible({ timeout: 15_000 })
+    await receiptRow.getByRole('button', { name: 'Posting', exact: true }).click()
+    await confirmAction(page, 'Posting Penerimaan')
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: `Penerimaan ${grnNumber} berhasil diposting` }),
+    ).toBeVisible({ timeout: 15_000 })
+
+    // 3) Unit terdaftar otomatis dengan kode DEV- dan biaya perolehan.
+    const registered = psql(
+      `SELECT device_code || '|' || operational_status || '|' || outlet_id FROM master.devices WHERE serial_number = '${serialNumber}';`,
+    )
+    const [code, status, outlet] = registered.split('|')
+    deviceCode = code
+    expect(code).toMatch(/^DEV-/)
+    expect(status).toBe('AVAILABLE')
+    expect(Number(outlet)).toBe(OUTLET_ID)
+    // Biaya perolehan tersimpan (harga bersih PO setelah diskon + ongkir GRN).
+    expect(
+      Number(psql(`SELECT acquisition_cost::text FROM master.devices WHERE serial_number = '${serialNumber}';`)),
+    ).toBeGreaterThan(0)
+
+    // 4) Halaman master perangkat menampilkan badge dan metadata unit.
+    await page.goto('/master/devices')
+    await page.getByLabel('Cari perangkat').fill(serialNumber)
+    const deviceRow = page.getByRole('row', { name: new RegExp(serialNumber) })
+    await expect(deviceRow).toBeVisible({ timeout: 15_000 })
+    await expect(deviceRow).toContainText(deviceCode)
+    await expect(deviceRow).toContainText(poNumber)
+    await expect(deviceRow).toContainText(grnNumber)
+
+    // 5) Matriks alur dokumen memuat kode perangkat dan nomor serinya.
+    await page.goto(`/supply-chain/lineage?type=PURCHASE_ORDER&id=${poId}`)
+    await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
+    await expect(page.getByText(deviceCode, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(new RegExp(`SN: ${serialNumber}`)).first()).toBeVisible()
+    expect(errors).toEqual([])
+  })
+})
+
+/**
+ * Form pengadaan perangkat: memastikan tombol "Tambah Perangkat" pada form PR
+ * dan Pesanan Pembelian benar-benar mengirim metadata DEVICE, serta konversi
+ * PR perangkat ke PO tidak lagi gagal dengan "nama perangkat wajib diisi"
+ * ketika pengguna tidak mengetik ulang spesifikasi.
+ */
+test.describe.serial('Form Pengadaan Perangkat — PR dan PO', () => {
+  const stamp = Date.now().toString().slice(-8)
+  const prNotes = `Permintaan E2E form perangkat ${stamp}`
+  const conversionNotes = `PO E2E form perangkat ${stamp}`
+  const directNotes = `PO E2E langsung perangkat ${stamp}`
+  const deviceName = `E2E USG Form ${stamp}`
+  const directDeviceName = `E2E Kasir Form ${stamp}`
+
+  let pcsUnitId = 0
+  let prId = ''
+  let prNumber = ''
+  let orderId = ''
+
+  const purgeFormDeviceE2E = () => {
+    psql(`
+      CREATE TEMP TABLE _fpo AS SELECT id FROM purchasing.purchase_orders
+        WHERE notes IN ('${conversionNotes}', '${directNotes}');
+      CREATE TEMP TABLE _fpr AS SELECT id FROM purchasing.purchase_requests WHERE notes = '${prNotes}';
+      DELETE FROM purchasing.purchasing_audit_logs
+        WHERE entity_id IN (SELECT id FROM _fpo UNION SELECT id FROM _fpr);
+      DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id IN (SELECT id FROM _fpo);
+      DELETE FROM purchasing.purchase_orders WHERE id IN (SELECT id FROM _fpo);
+      DELETE FROM purchasing.purchase_request_items WHERE purchase_request_id IN (SELECT id FROM _fpr);
+      DELETE FROM purchasing.purchase_requests WHERE id IN (SELECT id FROM _fpr);
+    `)
+  }
+
+  test.beforeAll(async ({ request }) => {
+    purgeFormDeviceE2E()
+    const response = await request.post(`${API_BASE_URL}/auth/login`, {
+      data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+    })
+    expect(response.ok()).toBeTruthy()
+    token = (await response.json())?.data?.access_token
+    expect(token).toBeTruthy()
+    pcsUnitId = Number(psql(`SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1;`))
+    expect(pcsUnitId).toBeGreaterThan(0)
+  })
+
+  test.afterAll(() => {
+    purgeFormDeviceE2E()
+  })
+
+  test('PR perangkat dari form UI dikonversi menjadi PO dengan spesifikasi tersalin', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/requests')
+    await expect(page.getByRole('heading', { name: 'Permintaan Pembelian' })).toBeVisible()
+    await page.getByRole('button', { name: 'Buat Permintaan' }).first().click()
+    const prDialog = page.getByRole('dialog').filter({ hasText: 'Buat Permintaan Pembelian' }).last()
+    await expect(prDialog).toBeVisible()
+
+    // Header wajib terisi; departemen & PT pembeli memakai pilihan eksplisit.
+    await prDialog.locator('select').nth(0).selectOption(String(DEPARTMENT_ID))
+    await prDialog.locator('select').nth(1).selectOption(String(COMPANY_ID))
+    await prDialog.getByPlaceholder('Keterangan tambahan (opsional)').fill(prNotes)
+
+    await prDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+    await expect(prDialog.getByText('Perangkat / Alat Klinik')).toBeVisible()
+    // Hapus baris barang kosong agar permintaan hanya berisi unit perangkat.
+    await prDialog.getByRole('button', { name: 'Hapus Baris' }).first().click()
+    await prDialog.getByLabel(/Jenis perangkat baris \d+/).last().selectOption('MEDICAL')
+    await prDialog.getByLabel(/Nama perangkat baris \d+/).last().fill(deviceName)
+    await prDialog.getByLabel(/Merek perangkat baris \d+/).last().fill('Mindray')
+    await prDialog.getByLabel(/Model perangkat baris \d+/).last().fill('DC-40')
+    await prDialog.getByLabel(/Jumlah perangkat baris \d+/).last().fill('1')
+    await expect(prDialog.getByText(/Satuan perangkat otomatis/)).toBeVisible()
+    await expect(prDialog.getByText(/kuantitas dalam unit utuh/)).toBeVisible()
+    await prDialog.getByRole('button', { name: 'Simpan Draf' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Permintaan pembelian berhasil dibuat sebagai draf.' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(prDialog).toHaveCount(0)
+
+    prNumber = psql(
+      `SELECT purchase_request_number FROM purchasing.purchase_requests WHERE notes = '${prNotes}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(prNumber).toMatch(/^PR-/)
+    prId = psql(`SELECT id FROM purchasing.purchase_requests WHERE purchase_request_number = '${prNumber}';`)
+
+    const saved = await api<AnyRecord>(page.request, 'GET', `/purchasing/requests/${prId}`)
+    expect(saved.items[0].item_type).toBe('DEVICE')
+    expect(saved.items[0].device_name).toBe(deviceName)
+    expect(saved.items[0].device_brand).toBe('Mindray')
+    expect(saved.items[0].device_model).toBe('DC-40')
+    expect(Number(saved.items[0].quantity_requested)).toBe(1)
+
+    // Setujui lewat API agar fokus skenario ada pada konversi UI.
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/submit`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-1`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-2`)
+
+    await page.goto('/purchasing/orders')
+    await page.getByRole('button', { name: 'Buat Pesanan' }).first().click()
+    const orderDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
+    await expect(orderDialog).toBeVisible()
+    await pickMasterOption(page, 'po-form-vendor', 'Medika', 'PT Medika Distribusi Nusantara', '/master/vendors')
+
+    const prLabel = orderDialog.locator('label').filter({ hasText: prNumber }).first()
+    await expect(prLabel).toBeVisible({ timeout: 15_000 })
+    await prLabel.getByRole('checkbox').check()
+
+    // Pratinjau menegaskan metadata disalin dari PR, bukan diketik ulang.
+    await expect(orderDialog.getByText('Metadata disalin dari permintaan pembelian')).toBeVisible({ timeout: 15_000 })
+    await expect(orderDialog.getByText(deviceName, { exact: true }).first()).toBeVisible()
+    await expect(orderDialog.getByText('Merek Mindray')).toBeVisible()
+    await expect(orderDialog.getByText('Model DC-40')).toBeVisible()
+    await orderDialog.getByPlaceholder('Keterangan tambahan (opsional)').fill(conversionNotes)
+    await orderDialog.getByLabel('Harga perangkat baris 1').fill('45000000')
+    await orderDialog.getByRole('button', { name: 'Simpan Draf Pesanan' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Pesanan pembelian berhasil dibuat sebagai draf.' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(orderDialog).toHaveCount(0)
+
+    orderId = psql(
+      `SELECT id FROM purchasing.purchase_orders WHERE notes = '${conversionNotes}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(orderId.length).toBeGreaterThan(0)
+    expect(
+      psql(`SELECT item_type || '|' || COALESCE(device_type, '') || '|' || COALESCE(device_name, '') || '|' ||
+                   COALESCE(device_brand, '') || '|' || COALESCE(device_model, '') || '|' || unit_id::text
+              FROM purchasing.purchase_order_items WHERE purchase_order_id = '${orderId}' LIMIT 1;`),
+    ).toBe(`DEVICE|MEDICAL|${deviceName}|Mindray|DC-40|${pcsUnitId}`)
+    expect(errors).toEqual([])
+  })
+
+  test('PO langsung dengan perangkat menyimpan spesifikasi dari form', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/orders')
+    await page.getByRole('button', { name: 'Buat Pesanan' }).first().click()
+    const orderDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pesanan Pembelian' }).last()
+    await expect(orderDialog).toBeVisible()
+    await orderDialog.getByRole('button', { name: 'Pesanan Langsung' }).click()
+    await pickMasterOption(page, 'po-form-vendor', 'Medika', 'PT Medika Distribusi Nusantara', '/master/vendors')
+    await orderDialog.getByRole('button', { name: 'Tambah Perangkat' }).click()
+    await pickMasterOption(page, 'po-device-ref-1', 'POS-BKS01-01', 'POS-BKS01-01', '/master/devices')
+    await expect(orderDialog.getByLabel('Nama perangkat baris 1')).toHaveValue('Mesin Kasir Bekasi Summarecon')
+    await orderDialog.getByTestId('po-device-ref-1').getByRole('button', { name: 'Hapus pilihan' }).click()
+
+    await orderDialog.getByLabel('Jenis perangkat baris 1').selectOption('POS')
+    await orderDialog.getByLabel('Nama perangkat baris 1').fill(directDeviceName)
+    await orderDialog.getByLabel('Merek perangkat baris 1').fill('Epson')
+    await orderDialog.getByLabel('Model perangkat baris 1').fill('TM-T82')
+    await orderDialog.getByLabel('Kuantitas perangkat baris 1').fill('2')
+    await orderDialog.getByLabel('Harga perangkat baris 1').fill('4500000')
+    await orderDialog.getByPlaceholder('Keterangan tambahan (opsional)').fill(directNotes)
+    await orderDialog.getByRole('button', { name: 'Simpan Draf Pesanan' }).click()
+    await expect(
+      page.getByTestId('purchasing-toast').filter({ hasText: 'Pesanan pembelian berhasil dibuat sebagai draf.' }),
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(orderDialog).toHaveCount(0)
+
+    orderId = psql(
+      `SELECT id FROM purchasing.purchase_orders WHERE notes = '${directNotes}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(
+      psql(`SELECT item_type || '|' || COALESCE(device_type, '') || '|' || COALESCE(device_name, '') || '|' ||
+                   COALESCE(device_brand, '') || '|' || COALESCE(device_model, '') || '|' || quantity_ordered::text
+              FROM purchasing.purchase_order_items WHERE purchase_order_id = '${orderId}' LIMIT 1;`),
+    ).toBe(`DEVICE|POS|${directDeviceName}|Epson|TM-T82|2.0000`)
     expect(errors).toEqual([])
   })
 })

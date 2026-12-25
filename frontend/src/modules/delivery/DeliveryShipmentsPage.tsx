@@ -1,13 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PackageCheck, Plus, Search, Send, Trash2, Truck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
+import {
+  DebouncedCourierSelect,
+  DebouncedDeviceSelect,
+  DebouncedOutletSelect,
+  DebouncedVendorSelect,
+} from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import type { SearchItem } from '../inventory/types'
+import type { Courier } from '../master/courier/types'
+import type { Device } from '../master/device/types'
 import {
   Alert,
   Badge,
@@ -29,6 +37,7 @@ import { deliveryApi } from './api'
 import {
   ALLOCATION_METHOD_LABELS,
   COST_TYPE_LABELS,
+  COURIER_TYPE_LABELS,
   PAYMENT_BEARER_LABELS,
   PAYMENT_STATUS_LABELS,
   REFERENCE_TYPE_LABELS,
@@ -55,11 +64,30 @@ import type {
   ShipmentInput,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { EvidencePhotoUploader } from '../../components/ui/EvidencePhotoUploader'
+import { fileUrl } from '../hr/utils/fileUrl'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
 
 const STATUS_OPTIONS = ['DRAFT', 'MANIFESTED', 'IN_TRANSIT', 'DELIVERED', 'RETURNED', 'CANCELLED']
 const REFERENCE_OPTIONS = ['PURCHASE_ORDER', 'GOODS_RECEIPT', 'STOCK_TRANSFER']
+
+const ITEM_TYPE_LABELS: Record<string, string> = {
+  PRODUCT: 'Produk',
+  INGREDIENT: 'Bahan Baku',
+  DEVICE: 'Perangkat',
+}
+
+function shipmentItemTypeLabel(itemType: string): string {
+  return labelOf(ITEM_TYPE_LABELS, itemType)
+}
+
+function shipmentItemTypeTone(itemType: string): 'info' | 'success' | 'neutral' {
+  if (itemType === 'PRODUCT') return 'info'
+  if (itemType === 'DEVICE') return 'success'
+  return 'neutral'
+}
 
 export function DeliveryShipmentsPage() {
   return (
@@ -79,6 +107,7 @@ function DeliveryShipmentsContent() {
   const initialReferenceKey = referenceTypeParam && referenceIdParam ? `${referenceTypeParam}:${referenceIdParam}` : ''
 
   const [status, setStatus] = useState('')
+  const [unbilledFreight, setUnbilledFreight] = useState('')
   const [referenceType, setReferenceType] = useState('')
   const [shipmentScope, setShipmentScope] = useState('')
   const [courierId, setCourierId] = useState<number | ''>('')
@@ -122,6 +151,7 @@ function DeliveryShipmentsContent() {
     search,
     outlet_id: activeOutletId ?? '',
     status,
+    unbilled_freight: unbilledFreight === 'unbilled',
     reference_type: referenceType,
     shipment_scope: shipmentScope,
     courier_id: courierId,
@@ -173,6 +203,7 @@ function DeliveryShipmentsContent() {
 
   const resetFilter = () => {
     setStatus('')
+    setUnbilledFreight('')
     setReferenceType('')
     setShipmentScope('')
     setCourierId('')
@@ -230,6 +261,21 @@ function DeliveryShipmentsContent() {
             </Field>
           </div>
           <div className="lg:col-span-2">
+            <Field label="Status Penagihan">
+              <SelectInput
+                aria-label="Filter status penagihan pengiriman"
+                value={unbilledFreight}
+                onChange={(event) => {
+                  setUnbilledFreight(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Semua penagihan</option>
+                <option value="unbilled">Belum Ditagih</option>
+              </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
             <Field label="Cakupan">
               <SelectInput
                 aria-label="Filter cakupan pengiriman"
@@ -267,21 +313,16 @@ function DeliveryShipmentsContent() {
           </div>
           <div className="lg:col-span-2">
             <Field label="Kurir">
-              <SelectInput
-                aria-label="Filter kurir pengiriman"
-                value={courierId}
-                onChange={(event) => {
-                  setCourierId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedCourierSelect
+                valueId={courierId}
+                onChange={(courier) => {
+                  setCourierId(courier?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua kurir</option>
-                {(options?.couriers ?? []).map((courier) => (
-                  <option key={courier.id} value={courier.id}>
-                    {courier.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Kurir"
+                ariaLabel="Filter kurir pengiriman"
+                testId="shipment-filter-courier"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -353,7 +394,7 @@ function DeliveryShipmentsContent() {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1120px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[1260px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                   <SortableHeader column="shipment_number" label="Nomor Surat Jalan" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
@@ -362,6 +403,7 @@ function DeliveryShipmentsContent() {
                   <SortableHeader column="target_outlet_name" label="Rute" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="shipped_at" label="Tanggal Kirim" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <SortableHeader column="status" label="Status" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
+                  <th className="px-3 py-3">Penagihan</th>
                   <SortableHeader column="total_shipping_cost" label="Ongkos Kirim" align="right" sortBy={sortBy} sortDir={sortDir} onSort={changeSort} />
                   <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
@@ -383,6 +425,11 @@ function DeliveryShipmentsContent() {
                     </td>
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">
                       {row.courier_name}
+                      <span className="mt-1 block">
+                        <Badge tone={row.courier_type === 'INTERNAL' ? 'info' : 'neutral'}>
+                          {labelOf(COURIER_TYPE_LABELS, row.courier_type)}
+                        </Badge>
+                      </span>
                       {row.driver_name && <span className="mt-0.5 block text-[10px]">{row.driver_name}</span>}
                       {row.vehicle_plate_number && <span className="mt-0.5 block font-mono text-[10px]">{row.vehicle_plate_number}</span>}
                     </td>
@@ -393,6 +440,19 @@ function DeliveryShipmentsContent() {
                     <td className="px-3 py-3 text-xs text-[var(--text-secondary)]">{formatDateID(row.shipped_at)}</td>
                     <td className="px-3 py-3">
                       <Badge tone={shipmentStatusTone(row.status)}>{shipmentStatusLabel(row.status)}</Badge>
+                    </td>
+                    <td className="px-3 py-3">
+                      <Badge tone={(row.billing_status ?? 'UNBILLED') === 'BILLED' ? 'success' : 'warning'}>
+                        {row.billing_status_label ?? ((row.billing_status ?? 'UNBILLED') === 'BILLED' ? 'Sudah Ditagih' : 'Belum Ditagih')}
+                      </Badge>
+                      {row.freight_bill_number && (
+                        <Link
+                          to={`/purchasing/bills?search=${encodeURIComponent(row.freight_bill_number)}`}
+                          className="mt-1 block font-mono text-[10px] font-semibold text-[var(--accent-primary)] underline"
+                        >
+                          {row.freight_bill_number}
+                        </Link>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-right text-xs font-semibold">{formatRupiah(row.total_shipping_cost)}</td>
                     <td className="px-3 py-3">
@@ -480,6 +540,7 @@ function ShipmentDetailModal({
   onChanged: () => void
   onToast: (message: string, tone: 'success' | 'error') => void
 }) {
+  const navigate = useNavigate()
   const [freightOpen, setFreightOpen] = useState(false)
   const [deliverOpen, setDeliverOpen] = useState(false)
   const [allocationOpen, setAllocationOpen] = useState(false)
@@ -516,19 +577,55 @@ function ShipmentDetailModal({
     <Modal
       title={shipment.shipment_number}
       description={`${labelOf(REFERENCE_TYPE_LABELS, shipment.reference_type)} ${shipment.reference_number}`}
-      badge={<Badge tone={shipmentStatusTone(shipment.status)}>{shipmentStatusLabel(shipment.status)}</Badge>}
+      badge={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone={shipmentStatusTone(shipment.status)}>{shipmentStatusLabel(shipment.status)}</Badge>
+          <Badge tone={(shipment.billing_status ?? 'UNBILLED') === 'BILLED' ? 'success' : 'warning'}>
+            {shipment.billing_status_label ?? ((shipment.billing_status ?? 'UNBILLED') === 'BILLED' ? 'Sudah Ditagih' : 'Belum Ditagih')}
+          </Badge>
+        </div>
+      }
       onClose={onClose}
       width="max-w-5xl"
       footer={
         <div className="flex flex-wrap justify-end gap-2">
           <LineageLinkButton documentType="SHIPMENT" documentId={shipment.id} />
-          {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && (
+          {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && !shipment.has_active_grn && (
             <Link
               to={`/purchasing/receipts?purchase_order_id=${shipment.reference_id}&shipment_id=${shipment.id}`}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--primary)]/30 bg-[var(--primary-soft-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:border-[var(--primary)]"
             >
               <PackageCheck className="h-4 w-4" />
               Lanjut Buat Penerimaan Barang (GRN)
+            </Link>
+          )}
+          {shipment.status === 'DELIVERED' && shipment.reference_type === 'PURCHASE_ORDER' && shipment.has_active_grn && (
+            <Link
+              to={`/purchasing/receipts?search=${encodeURIComponent(shipment.grn_number ?? '')}`}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+            >
+              <Badge tone="success">GRN Tercatat</Badge>
+              <span className="font-mono">{shipment.grn_number ?? 'Lihat GRN'}</span>
+            </Link>
+          )}
+          {shipment.courier_type === 'EXTERNAL' && shipment.status !== 'CANCELLED' && (shipment.billing_status ?? 'UNBILLED') !== 'BILLED' && freightTotal > 0 && (
+            <PermissionGuard permission="purchasing:bill:create">
+              <Button
+                variant="secondary"
+                onClick={() => navigate(`/purchasing/bills?create_freight_shipment_id=${shipment.id}`)}
+              >
+                <Truck className="h-4 w-4" />
+                Buat Faktur Ekspedisi
+              </Button>
+            </PermissionGuard>
+          )}
+          {shipment.courier_type === 'EXTERNAL' && (shipment.billing_status ?? 'UNBILLED') === 'BILLED' && shipment.freight_bill_number && (
+            <Link
+              to={`/purchasing/bills?search=${encodeURIComponent(shipment.freight_bill_number)}`}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-card)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--primary)]"
+            >
+              <Badge tone="success">Ditagih</Badge>
+              <span className="font-mono">{shipment.freight_bill_number}</span>
             </Link>
           )}
           {canManifest && (
@@ -568,6 +665,50 @@ function ShipmentDetailModal({
       }
     >
       <div className="space-y-4">
+        <section
+          aria-label="Dokumen Terkait"
+          className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/20 px-4 py-3"
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Dokumen Terkait</h3>
+            <Link
+              to={`/supply-chain/lineage?type=SHIPMENT&id=${shipment.id}`}
+              className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+            >
+              Lihat Alur Dokumen
+            </Link>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {shipment.reference_type === 'PURCHASE_ORDER' && shipment.reference_number && (
+              <Link
+                to={`/purchasing/orders?search=${encodeURIComponent(shipment.reference_number)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--primary)]"
+              >
+                {shipment.reference_number}
+              </Link>
+            )}
+            {shipment.has_active_grn && shipment.grn_number && (
+              <Link
+                to={`/purchasing/receipts?search=${encodeURIComponent(shipment.grn_number)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                {shipment.grn_number}
+              </Link>
+            )}
+            {shipment.freight_bill_number && (
+              <Link
+                to={`/purchasing/bills?search=${encodeURIComponent(shipment.freight_bill_number)}`}
+                className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+              >
+                {shipment.freight_bill_number}
+              </Link>
+            )}
+            {!shipment.grn_number && !shipment.freight_bill_number && shipment.reference_type !== 'PURCHASE_ORDER' && (
+              <span className="text-[11px] text-[var(--text-secondary)]">Belum ada dokumen turunan yang tertaut.</span>
+            )}
+          </div>
+        </section>
+
         <MetaList>
           <MetaItem label="Cakupan" value={labelOf(SHIPMENT_SCOPE_LABELS, shipment.shipment_scope)} />
           <MetaItem label="Referensi" value={`${labelOf(REFERENCE_TYPE_LABELS, shipment.reference_type)} · ${shipment.reference_number}`} />
@@ -590,6 +731,15 @@ function ShipmentDetailModal({
             </>
           )}
           <MetaItem label="Kurir" value={`${shipment.courier_name}${shipment.driver_name ? ` · ${shipment.driver_name}` : ''}`} />
+          <MetaItem label="Jenis Armada" value={labelOf(COURIER_TYPE_LABELS, shipment.courier_type)} />
+          <MetaItem
+            label="Status Penagihan"
+            value={
+              shipment.freight_bill_number
+                ? `${shipment.billing_status_label ?? 'Sudah Ditagih'} · ${shipment.freight_bill_number}`
+                : shipment.billing_status_label ?? 'Belum Ditagih'
+            }
+          />
           {shipment.vehicle_plate_number && (
             <MetaItem label="Kendaraan" value={`${shipment.vehicle_plate_number}${shipment.vehicle_type ? ` · ${shipment.vehicle_type}` : ''}`} />
           )}
@@ -609,7 +759,8 @@ function ShipmentDetailModal({
                   <th className="px-3 py-2 text-right">Dikirim</th>
                   <th className="px-3 py-2 text-right">Diterima</th>
                   <th className="px-3 py-2 text-right">Rusak</th>
-                  <th className="px-3 py-2 text-right">Nilai Satuan</th>
+                  <th className="px-3 py-2 text-right">Nilai Satuan (Neto)</th>
+                  <th className="px-3 py-2 text-right">Nilai Barang (Neto)</th>
                 </tr>
               </thead>
               <tbody>
@@ -618,15 +769,40 @@ function ShipmentDetailModal({
                     <td className="px-3 py-2">
                       <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                       <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
+                      {item.item_type === 'DEVICE' && item.serial_number && (
+                        <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">SN: {item.serial_number}</span>
+                      )}
+                      <span className="mt-1 block">
+                        <Badge tone={shipmentItemTypeTone(item.item_type)}>{shipmentItemTypeLabel(item.item_type)}</Badge>
+                      </span>
                     </td>
                     <td className="px-3 py-2 font-mono text-[10px] text-[var(--text-secondary)]">{item.batch_number || '-'}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_shipped)} {item.unit_code}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_received)}</td>
                     <td className="px-3 py-2 text-right">{formatQty(item.quantity_damaged)}</td>
-                    <td className="px-3 py-2 text-right">{formatRupiah(item.unit_value_amount)}</td>
+                    <td className="px-3 py-2 text-right">
+                      {formatRupiah(item.unit_value_amount)}
+                      <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">Setelah diskon PO (tanpa PPN)</span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold">
+                      {formatRupiah(toNumber(item.unit_value_amount) * toNumber(item.quantity_shipped))}
+                    </td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40 text-xs font-semibold">
+                  <td colSpan={6} className="px-3 py-2 text-right text-[var(--text-secondary)]">Total Nilai Barang (Neto)</td>
+                  <td className="px-3 py-2 text-right">
+                    {formatRupiah(
+                      (shipment.items ?? []).reduce(
+                        (sum, item) => sum + toNumber(item.unit_value_amount) * toNumber(item.quantity_shipped),
+                        0,
+                      ),
+                    )}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </section>
@@ -651,7 +827,12 @@ function ShipmentDetailModal({
                     <tr key={cost.id} className="border-t border-[var(--border-card)]">
                       <td className="px-3 py-2">{labelOf(COST_TYPE_LABELS, cost.cost_type)}</td>
                       <td className="px-3 py-2">{labelOf(PAYMENT_BEARER_LABELS, cost.payment_bearer)}</td>
-                      <td className="px-3 py-2">{labelOf(PAYMENT_STATUS_LABELS, cost.payment_status)}</td>
+                      <td className="px-3 py-2">
+                        {labelOf(PAYMENT_STATUS_LABELS, cost.payment_status)}
+                        {cost.vendor_bill_id && (
+                          <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">Tertaut faktur ekspedisi</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right font-semibold">{formatRupiah(toNumber(cost.amount) * toNumber(cost.exchange_rate || 1))}</td>
                     </tr>
                   ))}
@@ -708,14 +889,11 @@ function ShipmentDetailModal({
             {shipment.proof_of_delivery.damage_evidence_photo_url && (
               <div className="mt-3 space-y-1">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Foto Bukti Kerusakan</p>
-                <a
-                  href={shipment.proof_of_delivery.damage_evidence_photo_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block text-xs font-semibold text-[var(--accent-primary)] underline"
-                >
-                  Lihat foto bukti kerusakan
-                </a>
+                <img
+                  src={fileUrl(shipment.proof_of_delivery.damage_evidence_photo_url)}
+                  alt="Foto bukti kerusakan"
+                  className="h-28 w-28 rounded-xl border border-[var(--border-card)] object-cover"
+                />
               </div>
             )}
             {(shipment.write_offs ?? []).length > 0 && (
@@ -737,6 +915,10 @@ function ShipmentDetailModal({
             )}
           </section>
         )}
+
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="SHIPMENT" documentId={shipment.id} />
+        </PermissionGuard>
       </div>
 
       {freightOpen && (
@@ -978,13 +1160,13 @@ function DeliverModal({
             pemusnahan stok di lokasi tujuan.
           </Alert>
         )}
-        <Field label={anyDamaged ? 'URL Foto Bukti Kerusakan' : 'URL Foto Bukti Kerusakan (opsional)'} required={anyDamaged}>
-          <TextInput
-            value={damagePhoto}
-            onChange={(event) => setDamagePhoto(event.target.value)}
-            placeholder={anyDamaged ? 'Tempel tautan foto kerusakan barang' : 'Opsional bila tidak ada barang rusak'}
-          />
-        </Field>
+        <EvidencePhotoUploader
+          label="Foto Bukti Kerusakan"
+          value={damagePhoto}
+          onChange={setDamagePhoto}
+          required={anyDamaged}
+          hint={anyDamaged ? 'Unggah foto barang rusak (JPG/PNG/WEBP, maks. 5MB).' : 'Opsional bila tidak ada barang rusak.'}
+        />
       </div>
     </Modal>
   )
@@ -1170,9 +1352,11 @@ function CreateShipmentModal({
   const [selectedReferenceOption, setSelectedReferenceOption] =
     useState<DocumentSelectOption<DeliveryReferenceOption> | null>(null)
   const [manualMode, setManualMode] = useState(false)
+  const [manualKind, setManualKind] = useState<'ITEM' | 'DEVICE'>('ITEM')
   const [manualItem, setManualItem] = useState<SearchItem | null>(null)
+  const [manualDevice, setManualDevice] = useState<Device | null>(null)
   const [manualQuantity, setManualQuantity] = useState('1')
-  const [courierId, setCourierId] = useState<number | ''>('')
+  const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
   const [companyId, setCompanyId] = useState<number | ''>(options.companies[0]?.id ?? '')
   const [sourceOutletId, setSourceOutletId] = useState<number | ''>('')
   const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
@@ -1227,28 +1411,43 @@ function CreateShipmentModal({
   useEffect(() => {
     const detail = referenceDetailQuery.data
     if (!detail) return
+    if (detail.company_id) setCompanyId(detail.company_id)
     setItems(
-      detail.items.map<DraftShipmentItem>((item) => {
-        const remaining = toNumber(item.remaining_quantity)
-        return {
-          item_type: item.item_type,
-          product_id: item.product_id,
-          ingredient_id: item.ingredient_id,
-          unit_id: item.unit_id,
-          batch_id: item.batch_id,
-          quantity_shipped: remaining > 0 ? remaining : toNumber(item.quantity_reference),
-          unit_value_amount: toNumber(item.unit_value_amount),
-          weight_gram: toNumber(item.weight_gram),
-          volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
-          item_code: item.item_code,
-          item_name: item.item_name,
-          unit_code: item.unit_code,
-          batch_number: item.batch_number,
-          expiry_date: item.expiry_date,
-          quantity_reference: toNumber(item.quantity_reference),
-          remaining_quantity: remaining,
-        }
-      }),
+      detail.items
+        .filter((item) => {
+          if (item.item_type !== 'DEVICE') return true
+          // Unit perangkat yang sudah tercakup surat jalan aktif tidak boleh
+          // ditawarkan ulang pada surat jalan baru.
+          return toNumber(item.remaining_quantity) > 0
+        })
+        .map<DraftShipmentItem>((item) => {
+          const remaining = toNumber(item.remaining_quantity)
+          const isDevice = item.item_type === 'DEVICE'
+          const lockedDevice = isDevice && item.device_id != null
+          const itemName = item.item_name || item.device_name || (isDevice ? 'Perangkat' : '')
+          return {
+            item_type: item.item_type,
+            product_id: item.product_id,
+            ingredient_id: item.ingredient_id,
+            device_id: item.device_id ?? null,
+            device_type: item.device_type ?? null,
+            device_name: item.device_name ?? (isDevice ? itemName : null),
+            serial_number: item.serial_number ?? item.device_serial_number ?? null,
+            unit_id: item.unit_id,
+            batch_id: item.batch_id,
+            quantity_shipped: lockedDevice ? 1 : remaining > 0 ? remaining : toNumber(item.quantity_reference),
+            unit_value_amount: toNumber(item.unit_value_amount),
+            weight_gram: toNumber(item.weight_gram),
+            volume_cubic_centimeter: toNumber(item.volume_cubic_centimeter),
+            item_code: item.item_code || (isDevice ? 'DEV' : ''),
+            item_name: itemName,
+            unit_code: item.unit_code || (isDevice ? 'PCS' : ''),
+            batch_number: item.batch_number,
+            expiry_date: item.expiry_date,
+            quantity_reference: toNumber(item.quantity_reference),
+            remaining_quantity: remaining,
+          }
+        }),
     )
     if (scope === 'INTERNAL_TRANSFER') {
       setSourceOutletId(detail.source_outlet_id ?? '')
@@ -1277,8 +1476,6 @@ function CreateShipmentModal({
       setExternalPartyPhone(detail.partner_phone || '')
     }
   }, [referenceDetailQuery.data, scope])
-
-  const selectedCourier = options.couriers.find((courier) => courier.id === courierId)
 
   useEffect(() => {
     if (!selectedCourier || selectedCourier.courier_type !== 'INTERNAL') return
@@ -1309,6 +1506,45 @@ function CreateShipmentModal({
     Number(sourceOutletId) || Number(targetOutletId) || options.central_warehouse?.id || options.outlets[0]?.id || ''
 
   const addManualItem = () => {
+    if (manualKind === 'DEVICE') {
+      const device = manualDevice
+      if (!device) {
+        onError('Pilih unit perangkat terlebih dahulu.')
+        return
+      }
+      if (items.some((row) => row.item_type === 'DEVICE' && row.device_id === device.id)) {
+        onError('Unit perangkat tersebut sudah ditambahkan pada surat jalan ini.')
+        return
+      }
+      const deviceName = device.device_name || 'Perangkat'
+      setItems((current) => [
+        ...current,
+        {
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_id: device.id,
+          device_type: device.device_type,
+          device_name: deviceName,
+          serial_number: device.serial_number,
+          unit_id: 0,
+          batch_id: null,
+          quantity_shipped: 1,
+          unit_value_amount: 0,
+          weight_gram: 0,
+          volume_cubic_centimeter: 0,
+          item_code: device.device_code || 'DEV',
+          item_name: deviceName,
+          unit_code: 'PCS',
+          batch_number: null,
+          expiry_date: null,
+          quantity_reference: 1,
+          remaining_quantity: 1,
+        },
+      ])
+      setManualDevice(null)
+      return
+    }
     if (!manualItem) return
     const quantity = Number(manualQuantity)
     if (!Number.isFinite(quantity) || quantity <= 0) {
@@ -1361,7 +1597,13 @@ function CreateShipmentModal({
   }
 
   const updateItemQuantity = (index: number, value: number) => {
-    setItems((current) => current.map((row, i) => (i === index ? { ...row, quantity_shipped: value } : row)))
+    setItems((current) =>
+      current.map((row, i) => {
+        if (i !== index) return row
+        if (row.device_id != null) return { ...row, quantity_shipped: 1 }
+        return { ...row, quantity_shipped: value }
+      }),
+    )
   }
 
   const mutation = useMutation({
@@ -1384,7 +1626,7 @@ function CreateShipmentModal({
       onError('Pilih dokumen referensi atau mode input manual terlebih dahulu.')
       return
     }
-    if (!courierId || !companyId) {
+    if (!selectedCourier || !companyId) {
       onError('Perusahaan dan kurir wajib dipilih.')
       return
     }
@@ -1422,7 +1664,7 @@ function CreateShipmentModal({
       reference_type: manualMode ? 'MANUAL' : (selectedReference as DeliveryReferenceOption).reference_type,
       reference_id: manualMode ? '' : (selectedReference as DeliveryReferenceOption).id,
       shipment_scope: scope,
-      courier_id: Number(courierId),
+      courier_id: selectedCourier.id,
       company_id: Number(companyId),
       driver_name: driverName.trim() || null,
       driver_phone: driverPhone.trim() || null,
@@ -1446,6 +1688,10 @@ function CreateShipmentModal({
         item_type: item.item_type,
         product_id: item.product_id,
         ingredient_id: item.ingredient_id,
+        device_id: item.device_id ?? null,
+        device_type: item.device_type ?? null,
+        device_name: item.device_name ?? null,
+        serial_number: item.serial_number ?? null,
         unit_id: item.unit_id,
         batch_id: item.batch_id,
         quantity_shipped: item.quantity_shipped,
@@ -1515,16 +1761,15 @@ function CreateShipmentModal({
             </Field>
           </div>
           <Field label="Kurir" required>
-            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih kurir</option>
-              {options.couriers.map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}{courier.courier_type === 'INTERNAL' ? ' · Armada Internal' : ''}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              value={selectedCourier}
+              onChange={setSelectedCourier}
+              placeholder="Cari nama kurir, pengemudi, atau nomor polisi..."
+              ariaLabel="Pilih kurir surat jalan"
+              testId="shipment-courier-select"
+            />
           </Field>
-          <Field label="PT Pengirim" required>
+          <Field label={scope === 'EXTERNAL_INBOUND' ? 'PT Pembeli / Penerima' : 'PT Pengirim'} required>
             <SelectInput value={companyId} onChange={(event) => setCompanyId(event.target.value === '' ? '' : Number(event.target.value))}>
               <option value="">Pilih PT</option>
               {options.companies.map((company) => (
@@ -1536,38 +1781,32 @@ function CreateShipmentModal({
             <>
               <Field label="Cabang Asal" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={sourceOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setSourceOutletId(next)
-                      setOriginAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={sourceOutletId}
+                    onChange={(outlet) => {
+                      setSourceOutletId(outlet?.id ?? '')
+                      setOriginAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang asal</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang asal"
+                    ariaLabel="Pilih cabang asal transfer manual"
+                    testId="shipment-source-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === sourceOutletId)?.name ?? ''} readOnly disabled />
                 )}
               </Field>
               <Field label="Cabang Tujuan" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={targetOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setTargetOutletId(next)
-                      setDestinationAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={targetOutletId}
+                    onChange={(outlet) => {
+                      setTargetOutletId(outlet?.id ?? '')
+                      setDestinationAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang tujuan</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang tujuan"
+                    ariaLabel="Pilih cabang tujuan transfer manual"
+                    testId="shipment-target-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === targetOutletId)?.name ?? ''} readOnly disabled />
                 )}
@@ -1578,38 +1817,32 @@ function CreateShipmentModal({
             <>
               <Field label="Vendor Asal" required={manualMode}>
                 {manualMode ? (
-                  <SelectInput
-                    value={vendorId ?? ''}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? null : Number(event.target.value)
-                      setVendorId(next)
-                      setVendorName(options.vendors.find((vendor) => vendor.id === next)?.name ?? '')
+                  <DebouncedVendorSelect
+                    valueId={vendorId}
+                    onChange={(vendor) => {
+                      setVendorId(vendor?.id ?? null)
+                      setVendorName(vendor?.name ?? '')
                     }}
-                  >
-                    <option value="">Pilih vendor asal</option>
-                    {options.vendors.map((vendor) => (
-                      <option key={vendor.id} value={vendor.id}>{vendor.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih vendor asal"
+                    ariaLabel="Pilih vendor asal pengiriman masuk"
+                    testId="shipment-vendor-select"
+                  />
                 ) : (
                   <TextInput value={vendorName} readOnly disabled placeholder="Terisi dari dokumen pembelian" />
                 )}
               </Field>
               <Field label="Cabang Tujuan" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={targetOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setTargetOutletId(next)
-                      setDestinationAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={targetOutletId}
+                    onChange={(outlet) => {
+                      setTargetOutletId(outlet?.id ?? '')
+                      setDestinationAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang tujuan</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang tujuan"
+                    ariaLabel="Pilih cabang tujuan pengiriman masuk"
+                    testId="shipment-target-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === targetOutletId)?.name ?? ''} readOnly disabled />
                 )}
@@ -1620,19 +1853,16 @@ function CreateShipmentModal({
             <>
               <Field label="Cabang Asal" required>
                 {manualMode ? (
-                  <SelectInput
-                    value={sourceOutletId}
-                    onChange={(event) => {
-                      const next = event.target.value === '' ? '' : Number(event.target.value)
-                      setSourceOutletId(next)
-                      setOriginAddress(outletAddress(next === '' ? null : next))
+                  <DebouncedOutletSelect
+                    valueId={sourceOutletId}
+                    onChange={(outlet) => {
+                      setSourceOutletId(outlet?.id ?? '')
+                      setOriginAddress(outlet ? outlet.address || outlet.region_name || outlet.name : '')
                     }}
-                  >
-                    <option value="">Pilih cabang asal</option>
-                    {options.outlets.map((outlet) => (
-                      <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                    ))}
-                  </SelectInput>
+                    placeholder="Pilih cabang asal"
+                    ariaLabel="Pilih cabang asal pengiriman keluar"
+                    testId="shipment-source-outlet-select"
+                  />
                 ) : (
                   <TextInput value={options.outlets.find((outlet) => outlet.id === sourceOutletId)?.name ?? ''} readOnly disabled />
                 )}
@@ -1696,26 +1926,60 @@ function CreateShipmentModal({
           </div>
           {manualMode && !selectedReference && (
             <div className="mb-3 rounded-xl border border-dashed border-[var(--border-card)] bg-[var(--bg-muted)]/30 p-3">
-              <div className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_140px_auto]">
-                <Field label="Tambah Barang Manual">
-                  <DebouncedItemSelect
-                    outletId={manualOutletId}
-                    value={manualItem}
-                    onChange={setManualItem}
-                    ariaLabel="Cari barang untuk surat jalan manual"
-                    placeholder="Cari nama atau kode barang..."
-                  />
+              <div className="grid items-end gap-3 md:grid-cols-2 lg:grid-cols-[180px_minmax(0,1fr)_140px_auto]">
+                <Field label="Jenis Item Manual">
+                  <SelectInput
+                    value={manualKind}
+                    onChange={(event) => {
+                      setManualKind(event.target.value as 'ITEM' | 'DEVICE')
+                      setManualItem(null)
+                      setManualDevice(null)
+                      setManualQuantity('1')
+                    }}
+                  >
+                    <option value="ITEM">Produk / Bahan Baku</option>
+                    <option value="DEVICE">Unit Perangkat</option>
+                  </SelectInput>
                 </Field>
+                {manualKind === 'DEVICE' ? (
+                  <Field label="Unit Perangkat">
+                    <DebouncedDeviceSelect
+                      value={manualDevice}
+                      onChange={setManualDevice}
+                      outletId={sourceOutletId}
+                      operationalStatus="AVAILABLE"
+                      excludeDeviceIds={items.filter((item) => item.item_type === 'DEVICE').map((item) => item.device_id)}
+                      ariaLabel="Pilih unit perangkat untuk surat jalan manual"
+                      testId="shipment-manual-device-select"
+                    />
+                  </Field>
+                ) : (
+                  <Field label="Tambah Barang Manual">
+                    <DebouncedItemSelect
+                      outletId={manualOutletId}
+                      value={manualItem}
+                      onChange={setManualItem}
+                      ariaLabel="Cari barang untuk surat jalan manual"
+                      placeholder="Cari nama atau kode barang..."
+                    />
+                  </Field>
+                )}
                 <Field label="Kuantitas">
                   <TextInput
                     type="number"
                     min={0}
                     step="any"
-                    value={manualQuantity}
+                    value={manualKind === 'DEVICE' ? '1' : manualQuantity}
+                    disabled={manualKind === 'DEVICE'}
                     onChange={(event) => setManualQuantity(event.target.value)}
                   />
                 </Field>
-                <Button type="button" variant="secondary" disabled={!manualItem} onClick={addManualItem}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={manualKind === 'DEVICE' ? !manualDevice : !manualItem}
+                  onClick={addManualItem}
+                >
                   <Plus className="h-3.5 w-3.5" />
                   Tambah Barang
                 </Button>
@@ -1756,7 +2020,12 @@ function CreateShipmentModal({
                       <td className="px-3 py-2">
                         <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                         <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
-                        <Badge tone={item.item_type === 'PRODUCT' ? 'info' : 'neutral'}>{item.item_type === 'PRODUCT' ? 'Produk' : 'Bahan Baku'}</Badge>
+                        {item.item_type === 'DEVICE' && item.serial_number && (
+                          <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">SN: {item.serial_number}</span>
+                        )}
+                        <span className="mt-1 block">
+                          <Badge tone={shipmentItemTypeTone(item.item_type)}>{shipmentItemTypeLabel(item.item_type)}</Badge>
+                        </span>
                       </td>
                       <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
                         <span className="block font-mono">{item.batch_number || '-'}</span>
@@ -1770,8 +2039,9 @@ function CreateShipmentModal({
                         <TextInput
                           type="number"
                           min={0}
-                          max={item.remaining_quantity || undefined}
+                          max={item.device_id != null ? 1 : item.remaining_quantity || undefined}
                           value={item.quantity_shipped}
+                          disabled={item.device_id != null}
                           onChange={(event) => updateItemQuantity(index, Number(event.target.value) || 0)}
                           className="min-w-[90px] text-right"
                         />

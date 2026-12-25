@@ -331,6 +331,10 @@ func (h *Handler) SetBatchQuarantine(c echo.Context) error {
 
 func (h *Handler) writeServiceError(c echo.Context, err error, fallback string) error {
 	switch {
+	case errors.Is(err, service.ErrInsufficientDeviceUnits):
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	case errors.Is(err, service.ErrInvalidDeviceUnit):
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
 	case errors.Is(err, service.ErrNotFound):
 		return response.JSON(c, http.StatusNotFound, err.Error(), nil)
 	case errors.Is(err, service.ErrDuplicate):

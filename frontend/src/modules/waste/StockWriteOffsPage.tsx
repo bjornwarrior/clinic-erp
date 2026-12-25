@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, FileText, PackageX, Plus, Search, ShieldCheck, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -24,6 +24,8 @@ import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
 import { ConfirmActionModal } from '../purchasing/components/ConfirmActionModal'
 import { usePurchasingToast } from '../purchasing/components/ToastNotification'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { fileUrl } from '../hr/utils/fileUrl'
 import { wasteApi } from './api'
 import {
   formatDateTimeID,
@@ -585,16 +587,28 @@ function WriteOffDetailModal({
 
         {!row.deducts_inventory && (
           <Alert tone="info">
-            Dokumen ini tidak memotong stok karena barang ditolak QC tidak pernah masuk persediaan. Nilai kerugian
-            bersifat informasi untuk penyelesaian dengan pemasok.
+            Pemusnahan ini berasal dari penolakan QC saat penerimaan barang (GRN). Barang tidak pernah masuk persediaan
+            aktif sehingga tidak memotong stok dan tidak menerbitkan jurnal beban (0 jurnal WRITE_OFF_APPROVE). Nilai
+            kerugian bersifat informasi untuk penyelesaian klaim dengan pemasok melalui Nota Debit.{' '}
+            <Link
+              to={row.source_document_number ? `/purchasing/returns?search=${encodeURIComponent(row.source_document_number)}` : '/purchasing/returns'}
+              className="font-semibold underline"
+            >
+              Buka Nota Debit terkait
+            </Link>
           </Alert>
         )}
 
         {row.evidence_photo_url && (
           <div className="rounded-xl border border-[var(--border-card)] p-4">
             <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Foto Bukti</p>
+            <img
+              src={fileUrl(row.evidence_photo_url)}
+              alt="Foto bukti pemusnahan"
+              className="mt-2 h-28 w-28 rounded-xl border border-[var(--border-card)] object-cover"
+            />
             <a
-              href={row.evidence_photo_url}
+              href={fileUrl(row.evidence_photo_url)}
               target="_blank"
               rel="noreferrer"
               className="mt-1 inline-block text-xs font-semibold text-[var(--accent-primary)] underline"
@@ -655,6 +669,10 @@ function WriteOffDetailModal({
             </table>
           </div>
         </section>
+
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="STOCK_WRITE_OFF" documentId={row.id} />
+        </PermissionGuard>
       </div>
     </Modal>
   )

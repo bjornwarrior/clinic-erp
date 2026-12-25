@@ -36,6 +36,7 @@ let referenceNumber = ''
 let referenceId = ''
 
 type AnyRecord = Record<string, any>
+type IdResponse = { id: string }
 
 async function api<T = AnyRecord>(
   request: APIRequestContext,
@@ -62,6 +63,43 @@ function psql(sql: string): string {
     ['exec', 'erp_postgres', 'psql', '-U', 'erp_user', '-d', 'erp_db', '-v', 'ON_ERROR_STOP=1', '-Atc', sql],
     { encoding: 'utf8' },
   ).trim()
+}
+
+
+async function pickMasterOption(
+  page: Page,
+  testId: string,
+  searchText?: string,
+  optionText?: string,
+  expectedRequestUrlPart?: string,
+): Promise<void> {
+  const combo = page.getByTestId(testId).getByRole('combobox').first()
+  await combo.click()
+  if (searchText) {
+    const input = page.getByTestId(testId).locator('input[role="combobox"]')
+    const searchRequest = expectedRequestUrlPart
+      ? page.waitForRequest((req) => {
+          if (!req.url().includes(expectedRequestUrlPart)) return false
+          try {
+            return new URL(req.url()).searchParams.get('search') === searchText
+          } catch {
+            return false
+          }
+        })
+      : null
+    await input.fill(searchText)
+    if (searchRequest) await searchRequest
+  }
+  const option = optionText
+    ? page.getByTestId(testId).getByRole('option').filter({ hasText: optionText }).first()
+    : page.getByTestId(testId).getByRole('option').first()
+  await expect(option).toBeVisible({ timeout: 15_000 })
+  await option.click()
+}
+
+async function pickOutletById(page: Page, testId: string, outletId: number): Promise<void> {
+  const name = psql(`SELECT name FROM master.outlets WHERE id = ${outletId};`)
+  await pickMasterOption(page, testId, name, name, '/master/outlets')
 }
 
 /** Membersihkan surat jalan E2E beserta seluruh dokumen turunannya. */
@@ -204,15 +242,8 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await expect(dialog.getByText(/^(Produk|Bahan Baku)$/).first()).toBeVisible({ timeout: 15_000 })
     await dialog.locator('table tbody tr').first().waitFor()
 
-    // Kurir internal mengisi pengemudi dan nomor polisi otomatis.
-    const courierSelect = dialog.locator('select').nth(2)
-    const internalCourierValue = await courierSelect
-      .locator('option')
-      .filter({ hasText: 'Armada Internal' })
-      .first()
-      .getAttribute('value')
-    expect(internalCourierValue).toBeTruthy()
-    await courierSelect.selectOption(internalCourierValue as string)
+    // Kurir internal mengisi pengemudi dan nomor polisi otomatis melalui AJAX select.
+    await pickMasterOption(page, 'shipment-courier-select', 'Armada', 'Armada Internal', '/master/couriers')
     await expect(dialog.getByPlaceholder('Terisi dari armada internal')).toHaveValue(/.+/)
 
     await dialog.getByPlaceholder('Opsional').first().fill(NOTE_PREFIX)
@@ -377,7 +408,7 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await expect(page.getByText('Dari Tanggal', { exact: true })).toBeVisible()
     await expect(page.getByText('Sampai', { exact: true }).first()).toBeVisible()
 
-    await page.getByLabel('Filter cabang peminta').selectOption('16')
+    await pickOutletById(page, 'item-request-filter-outlet', 16)
     await page.getByPlaceholder('Nomor permintaan / item...').fill('IR-202612-0001')
     const row = page.locator('table tbody tr').filter({ hasText: 'IR-202612-0001' })
     await expect(row).toBeVisible({ timeout: 15_000 })
@@ -412,7 +443,7 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
       await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
     }
 
-    await page.getByLabel('Filter cabang peminta triage').selectOption('15')
+    await pickOutletById(page, 'triage-filter-outlet', 15)
     const row = page.locator('table tbody tr').filter({ hasText: 'IR-202612-0002' })
     await expect(row).toBeVisible({ timeout: 15_000 })
     await row.getByRole('button', { name: 'Proses' }).click()
@@ -520,5 +551,376 @@ test.describe.serial('Modul Pengiriman & Alur Dokumen Sprint 3.3', () => {
     await expect(page.getByText(/Dicocokkan Ulang|Terkirim|Diterima|Dibuat/).first()).toBeVisible()
 
     await expectHumanFriendly(page)
+  })
+})
+
+/**
+ * Gelombang perbaikan alur DEVICE — rantai ujung ke ujung:
+ * IR (DEVICE) → triage ke PR → PO (tautan otomatis purchase_request_item_id) →
+ * GRN bernomor seri → Faktur Pemasok, lalu graf alur dokumen dan distribusi
+ * pasca-GRN menuju Item Transit.
+ */
+test.describe.serial('Alur Perangkat Ujung ke Ujung — Permintaan Barang hingga Faktur', () => {
+  const stamp = Date.now().toString().slice(-8)
+  const deviceName = `E2E USG Lineage ${stamp}`
+  const serialOne = `E2E-SN-LIN-1-${stamp}`
+  const serialTwo = `E2E-SN-LIN-2-${stamp}`
+  const irNotes = `Permintaan E2E lineage perangkat ${stamp}`
+  const prNotes = `PR E2E lineage perangkat ${stamp}`
+  const poNotes = `PO E2E lineage perangkat ${stamp}`
+  const grnNotes = `GRN E2E lineage perangkat ${stamp}`
+  const invoiceNumber = `INV-E2E-LIN-${stamp}`
+
+  const CENTRAL_ID = 14
+  const BRANCH_ID = 15
+  const COMPANY_ID = 1
+  const DEPARTMENT_ID = 6
+  const UNIT_PRICE = 45_000_000
+
+  let pcsUnitId = 0
+  let irId = ''
+  let irNumber = ''
+  let irLineId = ''
+  let prId = ''
+  let prNumber = ''
+  let poId = ''
+  let poNumber = ''
+  let poItemId = ''
+  let grnId = ''
+  let grnNumber = ''
+  let billNumber = ''
+  const deviceCodes: string[] = []
+
+  const today = (offsetDays = 0): string => {
+    const date = new Date()
+    date.setDate(date.getDate() + offsetDays)
+    return date.toISOString().slice(0, 10)
+  }
+
+  const purgeDeviceChain = () => {
+    psql(`
+      CREATE TEMP TABLE _dl_ir AS SELECT id FROM inventory.item_requests WHERE notes = '${irNotes}';
+      CREATE TEMP TABLE _dl_pr AS SELECT id FROM purchasing.purchase_requests WHERE notes = '${prNotes}';
+      CREATE TEMP TABLE _dl_po AS SELECT id FROM purchasing.purchase_orders WHERE notes = '${poNotes}';
+      CREATE TEMP TABLE _dl_grn AS SELECT id FROM purchasing.goods_receipts
+ WHERE purchase_order_id IN (SELECT id FROM _dl_po) OR notes = '${grnNotes}';
+      CREATE TEMP TABLE _dl_bill AS SELECT id FROM purchasing.vendor_bills
+ WHERE purchase_order_id IN (SELECT id FROM _dl_po) OR vendor_invoice_number = '${invoiceNumber}';
+      CREATE TEMP TABLE _dl_dev AS SELECT id FROM master.devices
+ WHERE goods_receipt_id IN (SELECT id FROM _dl_grn)
+        OR serial_number IN ('${serialOne}', '${serialTwo}');
+      CREATE TEMP TABLE _dl_trf AS SELECT DISTINCT st.id FROM inventory.stock_transfers st
+ WHERE st.goods_receipt_id IN (SELECT id FROM _dl_grn)
+        OR st.item_request_id IN (SELECT id FROM _dl_ir)
+        OR EXISTS (SELECT 1 FROM inventory.stock_transfer_items sti
+                   WHERE sti.stock_transfer_id = st.id AND sti.device_id IN (SELECT id FROM _dl_dev));
+      DELETE FROM purchasing.three_way_matches
+ WHERE vendor_bill_id IN (SELECT id FROM _dl_bill)
+        OR purchase_order_id IN (SELECT id FROM _dl_po)
+        OR goods_receipt_id IN (SELECT id FROM _dl_grn);
+      DELETE FROM purchasing.purchasing_audit_logs
+ WHERE entity_id IN (SELECT id FROM _dl_bill UNION SELECT id FROM _dl_grn
+                     UNION SELECT id FROM _dl_po UNION SELECT id FROM _dl_pr);
+      DELETE FROM purchasing.vendor_bills WHERE id IN (SELECT id FROM _dl_bill);
+      DELETE FROM inventory.stock_movements
+ WHERE source_document_id IN (SELECT id FROM _dl_grn)
+    OR id IN (SELECT stock_movement_id FROM inventory.stock_movement_details WHERE device_id IN (SELECT id FROM _dl_dev));
+      DELETE FROM inventory.cost_adjustments WHERE source_document_id IN (SELECT id FROM _dl_grn);
+      DELETE FROM inventory.inventory_audit_logs
+ WHERE entity_type = 'STOCK_TRANSFER' AND entity_id IN (SELECT id FROM _dl_trf);
+      DELETE FROM inventory.item_request_transfer_links WHERE stock_transfer_id IN (SELECT id FROM _dl_trf);
+      DELETE FROM inventory.stock_transfer_items WHERE stock_transfer_id IN (SELECT id FROM _dl_trf);
+      DELETE FROM inventory.stock_transfers WHERE id IN (SELECT id FROM _dl_trf);
+      DELETE FROM master.devices WHERE id IN (SELECT id FROM _dl_dev);
+      DELETE FROM purchasing.goods_receipt_items WHERE goods_receipt_id IN (SELECT id FROM _dl_grn);
+      DELETE FROM purchasing.goods_receipts WHERE id IN (SELECT id FROM _dl_grn);
+      DELETE FROM purchasing.purchase_order_applied_discounts WHERE purchase_order_id IN (SELECT id FROM _dl_po);
+      DELETE FROM purchasing.purchase_order_items WHERE purchase_order_id IN (SELECT id FROM _dl_po);
+      DELETE FROM purchasing.purchase_request_order_links
+ WHERE purchase_order_id IN (SELECT id FROM _dl_po) OR purchase_request_id IN (SELECT id FROM _dl_pr);
+      DELETE FROM purchasing.purchase_orders WHERE id IN (SELECT id FROM _dl_po);
+      DELETE FROM purchasing.purchase_request_items WHERE purchase_request_id IN (SELECT id FROM _dl_pr);
+      DELETE FROM purchasing.purchase_requests WHERE id IN (SELECT id FROM _dl_pr);
+      DELETE FROM inventory.item_request_purchase_request_links
+ WHERE item_request_id IN (SELECT id FROM _dl_ir) OR purchase_request_id IN (SELECT id FROM _dl_pr);
+      DELETE FROM inventory.item_request_fulfillments
+ WHERE item_request_item_id IN (SELECT id FROM inventory.item_request_items WHERE item_request_id IN (SELECT id FROM _dl_ir));
+      DELETE FROM inventory.inventory_audit_logs WHERE entity_id IN (SELECT id FROM _dl_ir);
+      DELETE FROM inventory.item_request_items WHERE item_request_id IN (SELECT id FROM _dl_ir);
+      DELETE FROM inventory.item_requests WHERE id IN (SELECT id FROM _dl_ir);
+    `)
+  }
+
+  test.beforeAll(async ({ request }) => {
+    purgeDeviceChain()
+    const response = await request.post(`${API_BASE_URL}/auth/login`, {
+      data: { identifier: 'superadmin', password: 'GloryAdmin2026!', force_takeover: true },
+    })
+    expect(response.ok()).toBeTruthy()
+    token = (await response.json())?.data?.access_token
+    expect(token).toBeTruthy()
+    pcsUnitId = Number(psql(`SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1;`))
+    expect(pcsUnitId).toBeGreaterThan(0)
+  })
+
+  test.afterAll(() => {
+    purgeDeviceChain()
+  })
+
+  test('IR DEVICE ditriage ke PR lalu PO, GRN, dan faktur terlacak pada alur dokumen', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+
+    // 1) Permintaan barang DEVICE dari cabang Kemang, disetujui Head Office.
+    const created = await api<IdResponse>(page.request, 'POST', '/inventory/item-requests', {
+      requesting_outlet_id: BRANCH_ID,
+      requesting_department_id: DEPARTMENT_ID,
+      purpose: 'OUTLET_REPLENISHMENT',
+      urgency: 'NORMAL',
+      needed_by_date: today(7),
+      notes: irNotes,
+      items: [
+        {
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_type: 'MEDICAL',
+          device_name: deviceName,
+          device_brand: 'Philips',
+          device_model: 'IntelliVue MX450',
+          reference_device_id: null,
+          unit_id: pcsUnitId,
+          quantity_requested: 2,
+          notes: null,
+        },
+      ],
+    })
+    irId = created.id
+    await api(page.request, 'POST', `/inventory/item-requests/${irId}/submit`)
+    await api(page.request, 'POST', `/inventory/item-requests/${irId}/approve`)
+    const ir = await api<AnyRecord>(page.request, 'GET', `/inventory/item-requests/${irId}`)
+    irNumber = ir.item_request_number
+    irLineId = ir.items[0].id
+    expect(ir.status).toBe('APPROVED')
+    expect(ir.items[0].item_type).toBe('DEVICE')
+
+    // 2) Triage ke Permintaan Pembelian gabungan.
+    await api(page.request, 'POST', '/inventory/item-requests/bulk/purchase-request', {
+      line_ids: [irLineId],
+      destination_outlet_id: CENTRAL_ID,
+      buyer_company_id: COMPANY_ID,
+      requesting_department_id: DEPARTMENT_ID,
+      urgency: 'NORMAL',
+      expected_delivery_date: today(7),
+      notes: prNotes,
+      items: [{ item_request_item_id: irLineId, quantity: 2 }],
+    })
+    prId = psql(`SELECT id FROM purchasing.purchase_requests WHERE notes = '${prNotes}' ORDER BY created_at DESC LIMIT 1;`)
+    expect(prId).toBeTruthy()
+    prNumber = psql(`SELECT purchase_request_number FROM purchasing.purchase_requests WHERE id = '${prId}';`)
+    expect(prNumber).toMatch(/^PR-/)
+
+    // 3) PR hasil triage sudah berstatus SUBMITTED; setujui dua tingkat lalu
+    // konversi ke PO tanpa tautan baris eksplisit.
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-1`)
+    await api(page.request, 'POST', `/purchasing/requests/${prId}/approve-level-2`)
+
+    const order = await api<IdResponse>(page.request, 'POST', '/purchasing/orders', {
+      vendor_id: Number(psql(`SELECT id FROM master.vendors ORDER BY id LIMIT 1;`)),
+      buyer_company_id: COMPANY_ID,
+      destination_outlet_id: CENTRAL_ID,
+      purchase_request_ids: [prId],
+      currency_code: 'IDR',
+      exchange_rate: 1,
+      expected_delivery_date: today(7),
+      payment_terms: 'NET 14',
+      notes: poNotes,
+      items: [
+        {
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          device_type: 'MEDICAL',
+          device_name: deviceName,
+          device_brand: 'Philips',
+          device_model: 'IntelliVue MX450',
+          reference_device_id: null,
+          unit_id: pcsUnitId,
+          quantity_ordered: 2,
+          unit_price: UNIT_PRICE,
+          discount_amount: 0,
+          tax_rate: 0,
+          tax_amount: 0,
+          subtotal_amount: UNIT_PRICE * 2,
+          buyer_company_id: COMPANY_ID,
+        },
+      ],
+    })
+    poId = order.id
+    poItemId = psql(`SELECT id FROM purchasing.purchase_order_items WHERE purchase_order_id = '${poId}' LIMIT 1;`)
+    // Tautan PR → PO tersimpan otomatis meski payload tidak membawa baris PR.
+    expect(
+      psql(`SELECT COALESCE(purchase_request_item_id::text, 'KOSONG') FROM purchasing.purchase_order_items WHERE id = '${poItemId}';`),
+    ).not.toBe('KOSONG')
+
+    await api(page.request, 'POST', `/purchasing/orders/${poId}/submit`)
+    await api(page.request, 'POST', `/purchasing/orders/${poId}/approve`)
+    poNumber = (await api<AnyRecord>(page.request, 'GET', `/purchasing/orders/${poId}`)).purchase_order_number
+
+    // 4) Penerimaan barang dengan dua nomor seri perangkat.
+    const receipt = await api<IdResponse>(page.request, 'POST', '/purchasing/receipts', {
+      purchase_order_id: poId,
+      receiver_company_id: COMPANY_ID,
+      destination_outlet_id: CENTRAL_ID,
+      courier_id: null,
+      shipping_carrier_name: 'Kurir E2E Lineage',
+      tracking_number: `RESI-LIN-${stamp}`,
+      shipping_cost: 0,
+      shipping_cost_paid_by: 'BUYER',
+      cost_allocation_method: 'BY_QUANTITY',
+      notes: grnNotes,
+      items: [
+        {
+          purchase_order_item_id: poItemId,
+          item_type: 'DEVICE',
+          product_id: null,
+          ingredient_id: null,
+          unit_id: pcsUnitId,
+          quantity_received: 2,
+          quantity_accepted: 2,
+          quantity_rejected: 0,
+          batch_number: null,
+          expiry_date: null,
+          rejection_reason: null,
+          serial_numbers: [serialOne, serialTwo],
+          device_units: [
+            { serial_number: serialOne, warranty_expires_at: today(730), room_id: null },
+            { serial_number: serialTwo, warranty_expires_at: today(730), room_id: null },
+          ],
+        },
+      ],
+    })
+    grnId = receipt.id
+    await api(page.request, 'POST', `/purchasing/receipts/${grnId}/post`)
+    const savedReceipt = await api<AnyRecord>(page.request, 'GET', `/purchasing/receipts/${grnId}`)
+    grnNumber = savedReceipt.goods_receipt_number
+    expect(savedReceipt.status).toBe('RECEIVED')
+    expect(savedReceipt.registered_devices ?? []).toHaveLength(2)
+    for (const unit of savedReceipt.registered_devices ?? []) {
+      expect(String(unit.device_code)).toMatch(/^DEV-/)
+      expect(unit.operational_status).toBe('AVAILABLE')
+      expect(Number(unit.current_outlet_id)).toBe(CENTRAL_ID)
+      expect(Number(unit.target_ir_outlet_id)).toBe(BRANCH_ID)
+      deviceCodes.push(String(unit.device_code))
+    }
+
+    // 5) Faktur pemasok tiga-arah.
+    const bill = await api<IdResponse>(page.request, 'POST', '/purchasing/bills', {
+      vendor_invoice_number: invoiceNumber,
+      purchase_order_id: poId,
+      bill_date: today(),
+      due_date: today(14),
+      subtotal_amount: UNIT_PRICE * 2,
+      tax_amount: 0,
+      shipping_fee_amount: 0,
+    })
+    billNumber = (await api<AnyRecord>(page.request, 'GET', `/purchasing/bills/${bill.id}`)).vendor_bill_number
+    expect(billNumber).toMatch(/^BILL-/)
+
+    // 6) Graf alur dokumen dari perspektif permintaan barang.
+    await signIn(page)
+    await page.goto(`/supply-chain/lineage?type=ITEM_REQUEST&id=${irId}`)
+    await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
+    for (const number of [irNumber, prNumber, poNumber, grnNumber, billNumber]) {
+      await expect(
+        page.locator('[data-dag-card="true"]').filter({ hasText: number }).first(),
+        `dokumen ${number} harus tampil pada graf alur`,
+      ).toBeVisible({ timeout: 20_000 })
+    }
+    await expect(page.getByText(new RegExp(deviceCodes[0])).first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(new RegExp(`SN: ${serialOne}`)).first()).toBeVisible()
+    expect(errors).toEqual([])
+  })
+
+  test('Surat jalan manual memilih unit perangkat melalui pencarian AJAX', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/logistics/shipments')
+    await expect(page.getByRole('heading', { name: 'Pengiriman & Surat Jalan' })).toBeVisible()
+    await page.getByRole('button', { name: 'Buat Surat Jalan' }).first().click()
+    const dialog = page.getByRole('dialog').filter({ hasText: 'Buat Surat Jalan' }).last()
+    await expect(dialog).toBeVisible()
+
+    const referenceCombo = dialog.getByRole('combobox', { name: 'Cari dokumen referensi pengiriman' })
+    await referenceCombo.click()
+    const manualOption = page.getByRole('option').filter({ hasText: 'Tanpa Dokumen Referensi (Input Manual)' })
+    await expect(manualOption).toBeVisible({ timeout: 15_000 })
+    await manualOption.click()
+
+    await pickOutletById(page, 'shipment-source-outlet-select', CENTRAL_OUTLET_ID)
+    const kindSelect = dialog.locator('select').filter({ has: page.locator('option[value="DEVICE"]') }).first()
+    await kindSelect.selectOption('DEVICE')
+    const deviceCode = deviceCodes[0]
+    await pickMasterOption(page, 'shipment-manual-device-select', deviceCode, deviceCode, '/master/devices')
+    await expect(dialog.getByTestId('shipment-manual-device-select')).toContainText(deviceCode)
+
+    await dialog.getByRole('button', { name: 'Batal', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expectHumanFriendly(page)
+    expect(errors).toEqual([])
+  })
+
+  test('Detail GRN menawarkan distribusi unit perangkat ke Item Transit', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await signIn(page)
+
+    await page.goto('/purchasing/receipts')
+    await expect(page.getByRole('heading', { name: 'Penerimaan Barang' })).toBeVisible()
+    await page.getByLabel('Cari penerimaan barang').fill(grnNumber)
+    const row = page.getByRole('row', { name: new RegExp(grnNumber) })
+    await expect(row).toBeVisible({ timeout: 15_000 })
+    await row.getByRole('button', { name: 'Detail' }).click()
+
+    const detail = page.getByRole('dialog').filter({ hasText: grnNumber }).last()
+    await expect(detail).toBeVisible()
+    await expect(detail.getByText('Unit Perangkat Terdaftar & Distribusi Pasca-GRN', { exact: true })).toBeVisible()
+    for (const code of deviceCodes) {
+      await expect(detail.getByText(code, { exact: true })).toBeVisible()
+    }
+    await expect(detail.getByText(serialOne).first()).toBeVisible()
+    await expect(detail.getByText('Tersedia', { exact: true }).first()).toBeVisible()
+    await expect(detail.getByText('Kirim ke Cabang (Item Transit)', { exact: true })).toBeVisible()
+    await expectHumanFriendly(page)
+
+    await detail.getByText('Kirim ke Cabang (Item Transit)', { exact: true }).click()
+    await expect(page).toHaveURL(/\/inventory\/transfers\?create=1/)
+    const transferDialog = page.getByRole('dialog').filter({ hasText: 'Buat Pengajuan Transfer' }).last()
+    await expect(transferDialog).toBeVisible({ timeout: 15_000 })
+    await expect(transferDialog.getByLabel('Cabang asal transfer')).toBeVisible()
+    await expect(transferDialog.getByLabel('Cabang tujuan transfer')).toBeVisible()
+    for (const code of deviceCodes) {
+      await expect(transferDialog.getByText(code, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+    }
+    await expect(transferDialog.getByLabel('Catatan')).toHaveValue('Distribusi unit perangkat hasil penerimaan barang.')
+    await transferDialog.getByRole('button', { name: 'Simpan Pengajuan' }).click()
+    await expect(transferDialog).toHaveCount(0, { timeout: 15_000 })
+    await expectHumanFriendly(page)
+
+    const transferNumber = psql(
+      `SELECT transfer_number FROM inventory.stock_transfers WHERE goods_receipt_id = '${grnId}' ORDER BY created_at DESC LIMIT 1;`,
+    )
+    expect(transferNumber).toMatch(/^TRF-/)
+
+    // Alur dokumen dari GRN harus menampilkan kartu transfer di Lajur 7.
+    await page.goto(`/supply-chain/lineage?type=GOODS_RECEIPT&id=${grnId}`)
+    await expect(page.getByRole('heading', { name: 'Alur Dokumen Terpadu' })).toBeVisible()
+    const postGRNLane = page.locator('[data-testid="lineage-lane"][data-lane-key="STAGE_7_POST_GRN_DISTRIBUTION"]')
+    await expect(postGRNLane).toBeVisible({ timeout: 20_000 })
+    await expect(postGRNLane.getByText(transferNumber, { exact: true }).first()).toBeVisible({ timeout: 20_000 })
+    await expectHumanFriendly(page)
+    expect(errors).toEqual([])
   })
 })

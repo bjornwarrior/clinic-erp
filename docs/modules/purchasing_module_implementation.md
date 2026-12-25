@@ -815,3 +815,75 @@ Penerimaan barang dengan kuantitas ditolak kini dapat langsung dimusnahkan di lo
 - UI `/purchasing/receipts`: banner peringatan **sisa barang ditolak**, tombol **Musnahkan di Tempat**, modal berisi skema penyelesaian, foto bukti, kuantitas per baris, dan catatan; setelah sukses muncul toast serta badge **Pemusnahan di Tempat Terkait** berisi tautan `WOF-...`.
 
 Pengujian: `TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote`, `TestDebitNoteConsumesRemainingRejectedQuantity` (Go) dan skenario Playwright `QC menolak barang lalu memusnahkan di tempat dan menerbitkan nota debit otomatis` — PASS.
+
+## 15. Pengadaan Perangkat (DEVICE) End-to-End (Gelombang 2)
+
+Baris **DEVICE** kini mengalir penuh dari Item Request hingga faktur pemasok dan alur dokumen. Metadata perangkat (`device_type`, `device_name`, `device_brand`, `device_model`, `reference_device_id`) disimpan pada item PR, PO, GRN, dan nota debit; kolom tersebut `NULL` untuk baris `PRODUCT`/`INGREDIENT` sehingga perilaku lama tidak berubah.
+
+```mermaid
+flowchart LR
+    IR[IR DEVICE] --> T[Triage]
+    T -->|transit| TR[Transfer unit]
+    T -->|pengadaan| PR[PR DEVICE]
+    PR --> PO[PO DEVICE]
+    PO --> GRN[GRN + nomor seri per unit]
+    GRN --> D[master.devices<br/>DEV-YYYYMM-XXXX]
+    GRN --> VB[Faktur Pemasok<br/>3-way match]
+    D --> LIN[Alur Dokumen 8 tahap]
+    VB --> LIN
+```
+
+- **PR → PO:** metadata perangkat diteruskan apa adanya; PO tetap menyimpan `purchase_request_item_id` untuk penelusuran.
+- **GRN:** untuk `DEVICE`, `PostGoodsReceipt` mewajibkan `len(device_units) == quantity_accepted` (bilangan bulat), nomor seri unik di dalam penerimaan dan terhadap registri, lalu **tidak** menyentuh batch, saldo, atau valuasi. Setiap unit dicatat sebagai `master.devices` dengan kode `DEV-YYYYMM-XXXX`, status `AVAILABLE`, metadata pabrikan/ruangan/garansi, `acquisition_cost` = harga satuan bersih PO + porsi ongkir GRN, serta tautan `item_request_id`/`purchase_order_id`/`goods_receipt_id`. Daftar id disimpan pada `goods_receipt_items.created_device_ids`.
+- **Faktur Pemasok:** three-way match membandingkan kuantitas/nilai PO ↔ GRN ↔ faktur untuk baris perangkat melalui fallback identitas `DEVICE` (tanpa `product_id`/`ingredient_id`).
+- **Alur Dokumen:** baris matriks perangkat menampilkan kode `DEV-...`, daftar nomor seri, dan label **Perangkat** pada seluruh delapan tahap.
+
+Pengujian Go: `TestDeviceProcurementGrantsRegisteredUnits` (IR → PR → PO → GRN 2 unit → registri perangkat → faktur MATCHED → lineage) — PASS.
+
+## 16. Form Pengadaan Perangkat DEVICE (PR, Konversi PR→PO, PO Langsung)
+
+Gelombang 2 lanjutan menutup celah form: sebelumnya baris DEVICE hanya bisa dibuat lewat API/triage, sehingga pengguna yang membuat PR atau PO langsung dari UI tidak dapat mengisi spesifikasi perangkat. Kini form PR dan PO memiliki jalur perangkat penuh.
+
+### 16.1 Form PR — Baris Perangkat
+- Tombol **Tambah Perangkat** menambahkan baris `kind = 'device'` terpisah dari baris barang, ditandai badge **Perangkat / Alat Klinik**; baris perangkat dapat dihapus lewat ikon tempat sampah (minimal satu baris tetap ada).
+- Field baris perangkat: **Spesifikasi Acuan** (opsional, memuat `GET /master/devices` dan menyalin `device_type`/`device_name`/`device_brand`/`device_model`), **Jenis Perangkat** (`MEDICAL`, `POS`, `EDC`, `SCANNER`, `RFID`, `PRINTER`, `OTHER`), **Nama Perangkat** (wajib), **Jumlah** (bilangan bulat ≥ 1), **Merek**, **Model**, dan **Catatan Baris**.
+- Satuan perangkat dikunci ke unit dasar `PCS` yang diambil dari `GET /purchasing/options` (`units[].code = 'PCS'`); teks bantuan menampilkan nama satuan aktual (`Pieces`) dan menegaskan kuantitas dalam unit utuh.
+- Payload `items[]` mengirim `item_type = 'DEVICE'`, `reference_device_id`, `device_type`, `device_name`, `device_brand`, `device_model`, `quantity_requested`, dan `unit_id` PCS. Validasi klien menolak nama kosong atau jumlah < 1 sebelum request dikirim.
+
+### 16.2 Konversi PR → PO
+- `CreatePurchaseOrder` kini me-resolve baris PR (`purchase_request_item_id`) **sebelum** `normalizeDeviceMetadata`, sehingga metadata perangkat yang tidak diketik ulang pada modal konversi diwarisi dari PR (nama, merek, model, jenis, unit acuan).
+- Modal konversi menampilkan pratinjau baris perangkat: label **Metadata disalin dari permintaan pembelian**, nama perangkat, **Merek ...**, **Model ...**, dan input **Harga perangkat baris N** (harga tetap diisi saat PO karena PR tidak menyimpan harga).
+- Baris hasil konversi tetap menyimpan `purchase_request_item_id` untuk lineage dan three-way matching.
+
+### 16.3 PO Langsung
+- Mode **Pesanan Langsung** menyediakan **Tambah Perangkat** dengan pemilih **Spesifikasi Acuan** (`GET /master/devices`), jenis, nama wajib, merek, model, **Kuantitas perangkat** (bilangan bulat), dan **Harga perangkat**.
+- Satuan perangkat otomatis PCS; label `aria-label` per baris (`Jenis perangkat baris N`, `Nama perangkat baris N`, `Kuantitas perangkat baris N`, `Harga perangkat baris N`) menjaga form tetap dapat diuji dan diakses.
+- `normalizeDeviceMetadata` memvalidasi nama perangkat tidak kosong untuk setiap baris `DEVICE` dan mengabaikan metadata perangkat pada baris `PRODUCT`/`INGREDIENT` sehingga perilaku lama tidak berubah.
+
+### 16.4 Pengujian
+- Go: `TestDevicePurchaseRequestToOrderInheritsSpecification`, `TestDeviceDirectPurchaseOrderStoresSpecification` — PASS (termasuk penolakan nama perangkat kosong).
+- Playwright `purchasing-module.spec.ts` grup **Form Pengadaan Perangkat — PR dan PO**: PR perangkat dari form UI → konversi PO menyalin spesifikasi (dicek langsung di `purchasing.purchase_order_items`), dan PO langsung menyimpan 2 unit perangkat — PASS.
+
+## 17. Faktur Ekspedisi Mandiri & Pembatalan Faktur (Finalisasi Sprint 3 — Des 2026)
+
+Migrasi `20261226120000_sprint_3_accounting_freight_bills` menambahkan `bill_type` (`GOODS`/`FREIGHT`) pada `purchasing.vendor_bills` dan tabel `purchasing.vendor_bill_shipments` untuk klaim penagihan surat jalan (unik satu klaim aktif per surat jalan).
+
+### 17.1 API Baru & Perubahan
+| Method | Endpoint | Izin | Keterangan |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/purchasing/bills` | `purchasing:bill:create` | Menerima `bill_type` dan `shipment_ids[]` untuk `FREIGHT`; `GOODS` memisahkan ongkos kirim ke `2110`/`5400` dan membuat klaim surat jalan |
+| `POST` | `/api/v1/purchasing/bills/:id/cancel` | `purchasing:bill:create` | Wajib `reason`; membalik jurnal, merilis klaim, melepas biaya kirim, status `CANCELLED` |
+| `GET` | `/api/v1/purchasing/bills` | `purchasing:bill:read` | Filter `bill_type`, pencarian mencakup nomor surat jalan, `match_status = FREIGHT` untuk faktur ekspedisi |
+| `GET` | `/api/v1/delivery/shipments` | `delivery:shipment:read` | `unbilled_freight=true` untuk surat jalan eksternal belum ditagih; field `billing_status`, `billing_status_label`, `freight_bill_id`, `freight_bill_number` |
+
+Validasi `FREIGHT`: menolak armada `INTERNAL`, surat jalan yang sudah ditagih/diklaim, dan lintas PT pembayar (`422`); PT pembeli/cabang diambil dari surat jalan; PPN opsional. Alokasi nilai tagih per surat jalan proporsional terhadap akrual `2110` (sisa pembulatan di surat jalan terakhir).
+
+### 17.2 UI `/purchasing/bills`
+- Filter **Jenis Faktur** (`Semua`, `Faktur Barang`, `Faktur Ekspedisi`) dan badge jenis pada daftar/detail.
+- Modal **Catat Faktur** memiliki pemilih dua kartu `Faktur Barang (GOODS)` / `Faktur Ekspedisi (FREIGHT)`. Mode ekspedisi memakai `DebouncedVendorSelect`, multi-pilih surat jalan via `DebouncedDocumentSelect`, pratinjau akrual `2110`, selisih `5400`, PPN, dan total.
+- Prefill dari halaman pengiriman melalui query `?create_freight_shipment_id=<id>`.
+- Detail faktur ekspedisi menampilkan tabel surat jalan (akrual, nilai ditagih, selisih), ringkasan nilai, riwayat pembayaran, panel jurnal, serta tombol **Batalkan Faktur** beralasan (`ConfirmActionModal`).
+
+### 17.3 Pengujian
+- Go: `TestGoodsVendorBillShippingUsesFreightAccrualAndClaims`, `TestFreightVendorBillMultiShipmentCancelAndRebill` — PASS.
+- Live HTTP/Playwright `[UJI-ACC-FIX]`: faktur ekspedisi multi-surat jalan + PPN + pelunasan, pembatalan + reversal + rilis klaim + terbit ulang, penolakan armada internal `422`, RBAC `INVENTORY_MGR` `403`, prefill dan pratinjau modal — PASS.

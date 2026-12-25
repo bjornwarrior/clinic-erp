@@ -123,7 +123,7 @@ func (s *Service) prepareWriteOff(ctx context.Context, exec repository.DBTX, inp
 		resolvedWasteTypeID := wasteTypeID
 		preparedItem.WasteTypeID = &resolvedWasteTypeID
 
-		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, exec, preparedItem, input.OutletID)
+		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, exec, preparedItem, input.OutletID, false)
 		if err != nil {
 			return nil, err
 		}
@@ -332,6 +332,7 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 		movementNumber := ""
 		movementID := ""
 		batchUsage := map[string]decimal.Decimal{}
+		lossByType := map[string]decimal.Decimal{}
 		firstBatch := ""
 		firstItemName := ""
 		firstItemCode := ""
@@ -363,7 +364,7 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 						return err
 					}
 				}
-				unitCost, loss, err := s.repo.ConsumeWriteOffValuation(ctx, tx, it, row.OutletID)
+				unitCost, loss, err := s.repo.ConsumeWriteOffValuation(ctx, tx, it, row.OutletID, row.SourceType == "DELIVERY_POD")
 				if err != nil {
 					return err
 				}
@@ -379,6 +380,8 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 					return err
 				}
 				totalLoss = totalLoss.Add(loss)
+				itemTypeKey := strings.ToUpper(strings.TrimSpace(it.ItemType))
+				lossByType[itemTypeKey] = lossByType[itemTypeKey].Add(loss)
 				totalWeight = totalWeight.Add(it.EstimatedWeight)
 				if firstBatch == "" {
 					firstBatch = it.BatchNumber
@@ -397,7 +400,10 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 						return err
 					}
 				}
-				totalLoss = totalLoss.Add(it.TotalLoss)
+				loss := it.TotalLoss
+				totalLoss = totalLoss.Add(loss)
+				itemTypeKey := strings.ToUpper(strings.TrimSpace(it.ItemType))
+				lossByType[itemTypeKey] = lossByType[itemTypeKey].Add(loss)
 				totalWeight = totalWeight.Add(it.EstimatedWeight)
 				if firstItemName == "" {
 					firstItemName = it.ItemName
@@ -418,6 +424,9 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 			return err
 		}
 		if err := s.repo.SetWriteOffStatus(ctx, tx, row.ID, "APPROVED", actorID, nil); err != nil {
+			return err
+		}
+		if err := s.postWriteOffJournal(ctx, tx, row, lossByType, totalLoss, actorID); err != nil {
 			return err
 		}
 
@@ -471,10 +480,43 @@ func (s *Service) ApproveWriteOff(ctx context.Context, id, actorID string) error
 					UnitPrice:    it.UnitCostOfGoodsSold,
 				})
 			}
+			dnSubtotal := decimal.Zero
+			for _, it := range items {
+				dnSubtotal = dnSubtotal.Add(it.Quantity.Mul(it.UnitPrice))
+			}
+			dnSubtotal = roundValue(dnSubtotal, 4)
+			dnTax := decimal.Zero
+			var billID *string
+			supplierBill, err := s.repo.SupplierBillForGoodsReceipt(ctx, tx, *row.SourceDocumentID)
+			if err != nil {
+				return err
+			}
+			if supplierBill != nil {
+				billID = &supplierBill.ID
+				if supplierBill.TaxAmount.GreaterThan(decimal.Zero) && supplierBill.SubtotalAmount.GreaterThan(decimal.Zero) {
+					dnTax = roundValue(supplierBill.TaxAmount.Mul(dnSubtotal).Div(supplierBill.SubtotalAmount), 4)
+					if dnTax.GreaterThan(supplierBill.RemainingTax) {
+						dnTax = supplierBill.RemainingTax
+					}
+					remainingValue := supplierBill.RemainingValue
+					if remainingValue.LessThan(decimal.Zero) {
+						remainingValue = decimal.Zero
+					}
+					maxTaxForValue := remainingValue.Sub(dnSubtotal)
+					if dnTax.GreaterThan(maxTaxForValue) {
+						dnTax = maxTaxForValue
+					}
+					if dnTax.LessThan(decimal.Zero) {
+						dnTax = decimal.Zero
+					}
+				}
+			}
 			result, err := s.financialDebitNotes.CreateFinancialDebitNote(ctx, tx, domain.FinancialDebitNoteInput{
 				GoodsReceiptID: *row.SourceDocumentID,
+				VendorBillID:   billID,
 				ReturnReason:   "DAMAGED_GOODS",
 				Notes:          "Kredit finansial atas pemusnahan di tempat " + row.WriteOffNumber,
+				TaxAmount:      dnTax,
 				Items:          items,
 			}, actorID)
 			if err != nil {
@@ -547,10 +589,11 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 	totalLoss := decimal.Zero
 	totalWeight := decimal.Zero
 	batchUsage := map[string]decimal.Decimal{}
+	deviceCount := 0
 
 	for idx, raw := range input.Items {
 		itemType := strings.ToUpper(strings.TrimSpace(raw.ItemType))
-		if itemType != "PRODUCT" && itemType != "INGREDIENT" {
+		if itemType != "PRODUCT" && itemType != "INGREDIENT" && itemType != "DEVICE" {
 			return nil, fmt.Errorf("%w: jenis item baris %d tidak valid", ErrInvalidInput, idx+1)
 		}
 		if raw.Quantity.LessThanOrEqual(decimal.Zero) {
@@ -558,6 +601,36 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		}
 		if raw.EstimatedWeight.LessThan(decimal.Zero) {
 			return nil, fmt.Errorf("%w: perkiraan berat baris %d tidak boleh negatif", ErrInvalidInput, idx+1)
+		}
+		if itemType == "DEVICE" {
+			if raw.DeviceID == nil || *raw.DeviceID <= 0 {
+				return nil, fmt.Errorf("%w: perangkat baris %d belum dipilih", ErrInvalidInput, idx+1)
+			}
+			device, err := s.repo.DeviceForWriteOff(ctx, tx, *raw.DeviceID, input.OutletID)
+			if err != nil {
+				return nil, err
+			}
+			wasteTypeID, err := s.resolveWasteType(ctx, tx, raw.WasteTypeID, itemType, nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			preparedItem := domain.AutomatedWriteOffItem{
+				ItemType:        "DEVICE",
+				DeviceID:        raw.DeviceID,
+				UnitID:          device.UnitID,
+				WasteTypeID:     &wasteTypeID,
+				Quantity:        raw.Quantity,
+				EstimatedWeight: raw.EstimatedWeight,
+			}
+			loss := roundValue(device.AcquisitionCost.Mul(preparedItem.Quantity), 4)
+			prepared = append(prepared, preparedItem)
+			wasteTypeIDs = append(wasteTypeIDs, wasteTypeID)
+			unitCosts = append(unitCosts, device.AcquisitionCost)
+			losses = append(losses, loss)
+			totalLoss = totalLoss.Add(loss)
+			totalWeight = totalWeight.Add(preparedItem.EstimatedWeight)
+			deviceCount++
+			continue
 		}
 		batch, err := s.repo.BatchForWriteOff(ctx, tx, raw.BatchID, input.OutletID)
 		if err != nil {
@@ -589,7 +662,7 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		}
 		unitCost, err := s.repo.PreviewBatchUnitCost(ctx, tx, domain.StockWriteOffItemInput{
 			ItemType: itemType, ProductID: batch.ProductID, IngredientID: batch.IngredientID, BatchID: batch.BatchID,
-		}, input.OutletID)
+		}, input.OutletID, input.SourceType == "DELIVERY_POD")
 		if err != nil {
 			return nil, err
 		}
@@ -606,7 +679,12 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.repo.CreateAutomatedWriteOff(ctx, tx, number, input, actorID, totalLoss, totalWeight)
+	var id string
+	if deviceCount == len(prepared) {
+		id, err = s.repo.CreateAutomatedDeviceWriteOff(ctx, tx, number, input, actorID, totalLoss, totalWeight)
+	} else {
+		id, err = s.repo.CreateAutomatedWriteOff(ctx, tx, number, input, actorID, totalLoss, totalWeight)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +692,9 @@ func (s *Service) CreateAutomatedWriteOff(ctx context.Context, tx repository.DBT
 		itemID, err := s.repo.InsertAutomatedWriteOffItem(ctx, tx, id, item, wasteTypeIDs[idx], unitCosts[idx], losses[idx])
 		if err != nil {
 			return nil, err
+		}
+		if item.ItemType == "DEVICE" {
+			continue
 		}
 		line := domain.StockWriteOffItem{
 			ID: itemID, ItemType: item.ItemType, ProductID: item.ProductID, IngredientID: item.IngredientID,
@@ -666,9 +747,11 @@ func (s *Service) resolveWasteType(ctx context.Context, tx repository.DBTX, requ
 		}
 		return *requested, nil
 	}
-	if _, _, defaultID, err := s.repo.ProductIdentity(ctx, tx, itemType, productID, ingredientID); err == nil && defaultID != nil && *defaultID > 0 {
-		if _, err := s.repo.WasteTypeByID(ctx, tx, *defaultID); err == nil {
-			return *defaultID, nil
+	if itemType == "PRODUCT" || itemType == "INGREDIENT" {
+		if _, _, defaultID, err := s.repo.ProductIdentity(ctx, tx, itemType, productID, ingredientID); err == nil && defaultID != nil && *defaultID > 0 {
+			if _, err := s.repo.WasteTypeByID(ctx, tx, *defaultID); err == nil {
+				return *defaultID, nil
+			}
 		}
 	}
 	defaultType, err := s.repo.WasteTypeByCode(ctx, tx, "A337-2")

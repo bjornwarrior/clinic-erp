@@ -217,7 +217,8 @@ func (s *Service) Lineage(ctx context.Context, f domain.LineageFilter) (*domain.
 	root.IsRoot = true
 
 	nodes, order, edges := s.collectGraph(ctx, root)
-	lanes := buildLanes(nodes, order)
+	postGRNTransfers := postGRNTransferKeys(nodes, edges)
+	lanes := buildLanes(nodes, order, postGRNTransfers)
 	stageOf := map[string]int{}
 	for index, lane := range lanes {
 		for _, doc := range lane.Documents {
@@ -415,7 +416,27 @@ func relationTypeCode(label string) string {
 // LANE & KARTU DOKUMEN
 // -----------------------------------------------------------------------------
 
-func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
+// postGRNTransferKeys menandai transfer yang terhubung ke penerimaan barang
+// lewat edge GOODS_RECEIPT <-> STOCK_TRANSFER (baik dari goods_receipt_id
+// maupun unit perangkat), sehingga selalu tampil pada Lajur 7.
+func postGRNTransferKeys(nodes map[string]*domain.Node, edges []domain.Edge) map[string]bool {
+	keys := map[string]bool{}
+	for _, edge := range edges {
+		from, to := nodes[edge.FromID], nodes[edge.ToID]
+		if from == nil || to == nil {
+			continue
+		}
+		if from.DocumentType == "GOODS_RECEIPT" && to.DocumentType == "STOCK_TRANSFER" {
+			keys[to.Key] = true
+		}
+		if to.DocumentType == "GOODS_RECEIPT" && from.DocumentType == "STOCK_TRANSFER" {
+			keys[from.Key] = true
+		}
+	}
+	return keys
+}
+
+func classifyStage(node *domain.Node, byKey map[string]*domain.Node, postGRNTransfers map[string]bool) string {
 	switch node.DocumentType {
 	case "ITEM_REQUEST":
 		return stageItemRequest
@@ -430,7 +451,9 @@ func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
 	case "STOCK_OPNAME", "STOCK_WRITE_OFF", "WASTE_MANIFEST":
 		return stageWaste
 	case "STOCK_TRANSFER":
-		if strings.TrimSpace(node.SourcePurchaseOrderID) != "" {
+		if strings.TrimSpace(node.SourcePurchaseOrderID) != "" ||
+			strings.TrimSpace(node.SourceGoodsReceiptID) != "" ||
+			postGRNTransfers[node.Key] {
 			return stagePostGRNDistribution
 		}
 		return stageInternalTransit
@@ -439,7 +462,12 @@ func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
 		case "GOODS_RECEIPT", "PURCHASE_ORDER":
 			return stageDeliveryReceipt
 		case "STOCK_TRANSFER":
-			if transfer, ok := byKey["STOCK_TRANSFER:"+node.ReferenceID]; ok && strings.TrimSpace(transfer.SourcePurchaseOrderID) != "" {
+			transferKey := "STOCK_TRANSFER:" + node.ReferenceID
+			if postGRNTransfers[transferKey] || strings.TrimSpace(node.SourceGoodsReceiptID) != "" {
+				return stagePostGRNDistribution
+			}
+			if transfer, ok := byKey[transferKey]; ok &&
+				(strings.TrimSpace(transfer.SourcePurchaseOrderID) != "" || strings.TrimSpace(transfer.SourceGoodsReceiptID) != "") {
 				return stagePostGRNDistribution
 			}
 			return stageInternalTransit
@@ -450,7 +478,7 @@ func classifyStage(node *domain.Node, byKey map[string]*domain.Node) string {
 	return ""
 }
 
-func buildLanes(nodes map[string]*domain.Node, order []string) []domain.LineageLane {
+func buildLanes(nodes map[string]*domain.Node, order []string, postGRNTransfers map[string]bool) []domain.LineageLane {
 	keyByNumber := map[string]string{}
 	for _, key := range order {
 		keyByNumber[nodes[key].DocumentNumber] = key
@@ -458,7 +486,7 @@ func buildLanes(nodes map[string]*domain.Node, order []string) []domain.LineageL
 	buckets := map[string][]domain.LineageDocument{}
 	for _, key := range order {
 		node := nodes[key]
-		stage := classifyStage(node, nodes)
+		stage := classifyStage(node, nodes, postGRNTransfers)
 		if stage == "" {
 			continue
 		}
@@ -762,14 +790,21 @@ type threeWayAggregate struct {
 	poAmount     decimal.Decimal
 	grnQuantity  decimal.Decimal
 	grnAmount    decimal.Decimal
+	deviceCodes  map[string]bool
+	deviceSerial map[string]bool
 }
 
-func itemKey(itemType string, productID, ingredientID *int) string {
+func itemKey(itemType string, productID, ingredientID *int, name string) string {
 	if strings.EqualFold(itemType, "PRODUCT") && productID != nil {
 		return "PRODUCT:" + intToString(*productID)
 	}
 	if strings.EqualFold(itemType, "INGREDIENT") && ingredientID != nil {
 		return "INGREDIENT:" + intToString(*ingredientID)
+	}
+	if strings.EqualFold(itemType, "DEVICE") {
+		// Device lines are identified by their specification name because each
+		// unit carries its own generated DEV- code but many units share a line.
+		return "DEVICE:" + strings.ToLower(strings.TrimSpace(name))
 	}
 	return strings.ToUpper(strings.TrimSpace(itemType)) + ":0"
 }
@@ -788,16 +823,27 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 	aggregates := map[string]*threeWayAggregate{}
 	order := make([]string, 0)
 	for _, row := range rows {
-		key := itemKey(row.ItemType, row.ProductID, row.IngredientID)
+		key := itemKey(row.ItemType, row.ProductID, row.IngredientID, row.ItemName)
 		aggregate, ok := aggregates[key]
 		if !ok {
 			aggregate = &threeWayAggregate{
 				itemType: row.ItemType, productID: row.ProductID, ingredientID: row.IngredientID,
 				code: row.ItemCode, name: row.ItemName, unit: row.UnitCode,
 				irNumbers: map[string]bool{}, prNumbers: map[string]bool{}, grnNumbers: map[string]bool{}, poIDs: map[string]bool{},
+				deviceCodes: map[string]bool{}, deviceSerial: map[string]bool{},
 			}
 			aggregates[key] = aggregate
 			order = append(order, key)
+		}
+		for _, code := range row.DeviceCodes {
+			if strings.TrimSpace(code) != "" {
+				aggregate.deviceCodes[code] = true
+			}
+		}
+		for _, serial := range row.DeviceSerials {
+			if strings.TrimSpace(serial) != "" {
+				aggregate.deviceSerial[serial] = true
+			}
 		}
 		if row.IRNumber != "" {
 			aggregate.irNumbers[row.IRNumber] = true
@@ -822,7 +868,7 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 		amount  decimal.Decimal
 	}{}
 	for _, row := range debitRows {
-		key := itemKey(row.ItemType, row.ProductID, row.IngredientID)
+		key := itemKey(row.ItemType, row.ProductID, row.IngredientID, row.ItemName)
 		entry := debitByItem[key]
 		if entry.numbers == nil {
 			entry.numbers = map[string]bool{}
@@ -834,7 +880,7 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 
 	destinationsByItem := map[string][]domain.PostGRNDestination{}
 	for _, row := range transferRows {
-		key := itemKey(row.ItemType, row.ProductID, row.IngredientID)
+		key := itemKey(row.ItemType, row.ProductID, row.IngredientID, row.ItemName)
 		destinationsByItem[key] = append(destinationsByItem[key], domain.PostGRNDestination{
 			DocumentNumber: row.TransferNumber,
 			OutletName:     row.OutletName,
@@ -870,6 +916,9 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 		if strings.EqualFold(aggregate.itemType, "INGREDIENT") {
 			itemTypeLabel = "Bahan"
 		}
+		if strings.EqualFold(aggregate.itemType, "DEVICE") {
+			itemTypeLabel = "Perangkat"
+		}
 		destinations := destinationsByItem[key]
 		if destinations == nil {
 			destinations = []domain.PostGRNDestination{}
@@ -879,6 +928,8 @@ func buildThreeWayItems(rows []repository.ThreeWayItemRow, bills []repository.Bi
 			ItemName:            aggregate.name,
 			ItemTypeLabel:       itemTypeLabel,
 			UnitCode:            aggregate.unit,
+			DeviceCodes:         sortedKeys(aggregate.deviceCodes),
+			DeviceSerials:       sortedKeys(aggregate.deviceSerial),
 			SourceIRNumbers:     sortedKeys(aggregate.irNumbers),
 			SourcePRNumbers:     sortedKeys(aggregate.prNumbers),
 			POQuantity:          aggregate.poQuantity,

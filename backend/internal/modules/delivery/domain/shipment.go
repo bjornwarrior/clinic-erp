@@ -50,8 +50,19 @@ type ShipmentRow struct {
 	CreatedAt                  time.Time       `json:"created_at"`
 	UpdatedAt                  time.Time       `json:"updated_at"`
 
-	TotalShippingCost decimal.Decimal `json:"total_shipping_cost"`
-	ItemCount         int             `json:"item_count"`
+	TotalShippingCost  decimal.Decimal `json:"total_shipping_cost"`
+	ItemCount          int             `json:"item_count"`
+	BillingStatus      string          `json:"billing_status"`
+	BillingStatusLabel string          `json:"billing_status_label"`
+	FreightBillID      *string         `json:"freight_bill_id"`
+	FreightBillNumber  *string         `json:"freight_bill_number"`
+
+	HasActiveGRN      bool            `json:"has_active_grn"`
+	GRNID             *string         `json:"grn_id"`
+	GRNNumber         *string         `json:"grn_number"`
+	TotalOrderedQty   decimal.Decimal `json:"total_ordered_qty"`
+	TotalReceivedQty  decimal.Decimal `json:"total_received_qty"`
+	TotalRemainingQty decimal.Decimal `json:"total_remaining_qty"`
 
 	Items           []ShipmentItemRow   `json:"items,omitempty"`
 	FreightCosts    []FreightCostRow    `json:"freight_costs,omitempty"`
@@ -76,6 +87,11 @@ type ShipmentItemRow struct {
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
+	DeviceID              *int            `json:"device_id,omitempty"`
+	DeviceName            *string         `json:"device_name,omitempty"`
+	DeviceType            *string         `json:"device_type,omitempty"`
+	DeviceSerialNumber    *string         `json:"device_serial_number,omitempty"`
+	SerialNumber          *string         `json:"serial_number,omitempty"`
 	ItemCode              string          `json:"item_code"`
 	ItemName              string          `json:"item_name"`
 	UnitID                int             `json:"unit_id"`
@@ -101,6 +117,7 @@ type FreightCostRow struct {
 	ExchangeRate  decimal.Decimal `json:"exchange_rate"`
 	PaymentBearer string          `json:"payment_bearer"`
 	PaymentStatus string          `json:"payment_status"`
+	VendorBillID  *string         `json:"vendor_bill_id"`
 	Notes         *string         `json:"notes"`
 	CreatedAt     time.Time       `json:"created_at"`
 }
@@ -139,20 +156,21 @@ type ProofOfDeliveryRow struct {
 }
 
 type ShipmentFilter struct {
-	Search         string `query:"search"`
-	OutletID       *int   `query:"outlet_id"`
-	SourceOutletID *int   `query:"source_outlet_id"`
-	TargetOutletID *int   `query:"target_outlet_id"`
-	ReferenceType  string `query:"reference_type"`
-	ShipmentScope  string `query:"shipment_scope"`
-	CourierID      *int   `query:"courier_id"`
-	Status         string `query:"status"`
-	DateFrom       string `query:"date_from"`
-	DateTo         string `query:"date_to"`
-	Page           int    `query:"page"`
-	Limit          int    `query:"limit"`
-	SortBy         string `query:"sort_by"`
-	SortDir        string `query:"sort_dir"`
+	Search          string `query:"search"`
+	OutletID        *int   `query:"outlet_id"`
+	SourceOutletID  *int   `query:"source_outlet_id"`
+	TargetOutletID  *int   `query:"target_outlet_id"`
+	ReferenceType   string `query:"reference_type"`
+	ShipmentScope   string `query:"shipment_scope"`
+	CourierID       *int   `query:"courier_id"`
+	Status          string `query:"status"`
+	DateFrom        string `query:"date_from"`
+	DateTo          string `query:"date_to"`
+	UnbilledFreight bool   `query:"unbilled_freight"`
+	Page            int    `query:"page"`
+	Limit           int    `query:"limit"`
+	SortBy          string `query:"sort_by"`
+	SortDir         string `query:"sort_dir"`
 }
 
 type ShipmentSummary struct {
@@ -166,6 +184,10 @@ type ShipmentItemInput struct {
 	ItemType              string          `json:"item_type"`
 	ProductID             *int            `json:"product_id"`
 	IngredientID          *int            `json:"ingredient_id"`
+	DeviceID              *int            `json:"device_id"`
+	DeviceName            *string         `json:"device_name"`
+	DeviceType            *string         `json:"device_type"`
+	SerialNumber          *string         `json:"serial_number"`
 	UnitID                int             `json:"unit_id"`
 	BatchID               *string         `json:"batch_id"`
 	QuantityShipped       decimal.Decimal `json:"quantity_shipped"`
@@ -311,6 +333,11 @@ type ReferenceItem struct {
 	ItemType              string  `json:"item_type"`
 	ProductID             *int    `json:"product_id"`
 	IngredientID          *int    `json:"ingredient_id"`
+	DeviceID              *int    `json:"device_id,omitempty"`
+	DeviceName            *string `json:"device_name,omitempty"`
+	DeviceType            *string `json:"device_type,omitempty"`
+	DeviceSerialNumber    *string `json:"device_serial_number,omitempty"`
+	SerialNumber          *string `json:"serial_number,omitempty"`
 	ItemCode              string  `json:"item_code"`
 	ItemName              string  `json:"item_name"`
 	UnitID                int     `json:"unit_id"`
@@ -343,7 +370,19 @@ type ReferenceDetail struct {
 	PartnerName      *string         `json:"partner_name"`
 	PartnerAddress   *string         `json:"partner_address"`
 	PartnerPhone     *string         `json:"partner_phone"`
+	CompanyID        *int            `json:"company_id"`
 	Items            []ReferenceItem `json:"items"`
+}
+
+// DeviceSnapshot is the canonical metadata used to validate and enrich a
+// physical device line on a shipment.
+type DeviceSnapshot struct {
+	ID           int
+	Code         string
+	Name         string
+	DeviceType   string
+	SerialNumber *string
+	UnitID       int
 }
 
 type OptionItem struct {

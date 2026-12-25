@@ -3,7 +3,18 @@
 // pada format.ts sebelum melakukan aritmetika presentasi.
 
 export type DecimalValue = string | number
-export type ItemType = 'PRODUCT' | 'INGREDIENT'
+export type ItemType = 'PRODUCT' | 'INGREDIENT' | 'DEVICE'
+
+/** Metadata carried by DEVICE procurement lines (null/absent for PRODUCT & INGREDIENT). */
+export interface DeviceLineMeta {
+  device_type?: string | null
+  device_name?: string | null
+  device_brand?: string | null
+  device_model?: string | null
+  reference_device_id?: number | null
+  device_serial_numbers?: string[] | null
+  created_device_ids?: number[] | null
+}
 
 export interface MasterOption {
   id: number
@@ -27,6 +38,9 @@ export interface PurchasingOptions {
   outlets: MasterOption[]
   couriers: MasterOption[]
   units: UnitOption[]
+  payment_methods: MasterOption[]
+  banks: MasterOption[]
+  payment_gateways: MasterOption[]
   default_department_id?: number | null
   default_company_id?: number | null
   default_outlet_id?: number | null
@@ -34,7 +48,7 @@ export interface PurchasingOptions {
 
 // --- Purchase Request -------------------------------------------------------
 
-export interface PurchaseRequestItem {
+export interface PurchaseRequestItem extends DeviceLineMeta {
   id: string
   purchase_request_id: string
   item_type: ItemType
@@ -81,6 +95,7 @@ export interface PurchaseRequestRow {
   total_quantity_requested: DecimalValue
   total_quantity_ordered: DecimalValue
   source_item_request_numbers: string[]
+  has_active_po?: boolean
   items?: PurchaseRequestItem[]
   created_at: string
   updated_at: string
@@ -100,7 +115,7 @@ export interface PurchaseRequestFilter {
   limit?: number
 }
 
-export interface PurchaseRequestItemPayload {
+export interface PurchaseRequestItemPayload extends DeviceLineMeta {
   item_type: ItemType
   product_id: number | null
   ingredient_id: number | null
@@ -131,7 +146,7 @@ export interface PurchaseRequestSummary {
 
 // --- Purchase Order ---------------------------------------------------------
 
-export interface PurchaseOrderItem {
+export interface PurchaseOrderItem extends DeviceLineMeta {
   id: string
   purchase_order_id: string
   purchase_request_item_id: string | null
@@ -145,11 +160,18 @@ export interface PurchaseOrderItem {
   unit_name: string
   quantity_ordered: DecimalValue
   unit_price: DecimalValue
+  gross_amount: DecimalValue
   discount_amount: DecimalValue
+  discount_percent: DecimalValue
   tax_rate: DecimalValue
   tax_amount: DecimalValue
   subtotal_amount: DecimalValue
+  line_total: DecimalValue
   quantity_received: DecimalValue
+  quantity_accepted: DecimalValue
+  quantity_rejected: DecimalValue
+  rejected_settled_qty: DecimalValue
+  rejected_unsettled_qty: DecimalValue
   remaining_quantity: DecimalValue
   buyer_company_id: number
   weight_gram: DecimalValue
@@ -195,12 +217,21 @@ export interface PurchaseOrderRow {
   purchase_request_numbers: string[] | null
   currency_code: string
   exchange_rate: DecimalValue
+  gross_amount: DecimalValue
   subtotal_amount: DecimalValue
+  item_discount_amount: DecimalValue
   discount_amount: DecimalValue
   tax_amount: DecimalValue
   total_amount: DecimalValue
   status: string
   status_label?: string
+  total_ordered_qty?: DecimalValue
+  total_received_qty?: DecimalValue
+  total_remaining_qty?: DecimalValue
+  shipment_id?: string | null
+  has_active_grn?: boolean
+  grn_id?: string | null
+  grn_number?: string | null
   has_delivery_freight?: boolean
   delivery_freight_total?: DecimalValue
   linked_shipments?: LinkedDeliveryShipment[]
@@ -248,7 +279,7 @@ export interface PurchaseOrderFilter {
   limit?: number
 }
 
-export interface PurchaseOrderItemPayload {
+export interface PurchaseOrderItemPayload extends DeviceLineMeta {
   purchase_request_item_id: string | null
   item_type: ItemType
   product_id: number | null
@@ -283,11 +314,13 @@ export interface PurchaseOrderSummary {
 
 // --- Goods Receipt ----------------------------------------------------------
 
-export interface GoodsReceiptItem {
+export interface GoodsReceiptItem extends DeviceLineMeta {
   id: string
   goods_receipt_id: string
   purchase_order_item_id: string
   item_type: ItemType
+  device_units?: DeviceUnitPayload[]
+  created_device_ids?: number[]
   product_id: number | null
   ingredient_id: number | null
   item_code: string
@@ -345,6 +378,7 @@ export interface GoodsReceiptRow {
   total_rejected: DecimalValue
   items?: GoodsReceiptItem[]
   write_offs?: GoodsReceiptWriteOff[]
+  registered_devices?: RegisteredDeviceRow[]
   created_at: string
   updated_at: string
 }
@@ -358,10 +392,25 @@ export interface GoodsReceiptWriteOff {
   settlement_scheme_label: string
 }
 
+export interface RegisteredDeviceRow {
+  id: number
+  device_code: string
+  device_name: string
+  device_type: string
+  serial_number: string | null
+  operational_status: string
+  current_outlet_id: number
+  current_outlet_name: string
+  item_request_id?: string | null
+  target_ir_outlet_id: number | null
+  target_ir_outlet_name: string | null
+}
+
 export interface GoodsReceiptFilter {
   search?: string
   outlet_id?: number | ''
   vendor_id?: number | ''
+  courier_id?: number | ''
   cost_allocation_method?: string
   status?: string
   date_from?: string
@@ -372,7 +421,13 @@ export interface GoodsReceiptFilter {
   limit?: number
 }
 
-export interface GoodsReceiptItemPayload {
+export interface DeviceUnitPayload {
+  serial_number: string
+  warranty_expires_at: string | null
+  room_id: number | null
+}
+
+export interface GoodsReceiptItemPayload extends DeviceLineMeta {
   purchase_order_item_id: string
   item_type: ItemType
   product_id: number | null
@@ -385,6 +440,7 @@ export interface GoodsReceiptItemPayload {
   expiry_date: string | null
   rejection_reason: string | null
   serial_numbers: string[]
+  device_units?: DeviceUnitPayload[]
 }
 
 export interface GoodsReceiptPayload {
@@ -455,7 +511,7 @@ export interface PurchasingAuditRow {
 
 // --- Vendor Bill & Three-Way Matching ---------------------------------------
 
-export interface VendorBillItemComparison {
+export interface VendorBillItemComparison extends DeviceLineMeta {
   item_type: ItemType
   product_id: number | null
   ingredient_id: number | null
@@ -465,7 +521,14 @@ export interface VendorBillItemComparison {
   unit_code: string
   unit_name: string
   unit_price: DecimalValue
+  gross_unit_price: DecimalValue
+  discount_amount: DecimalValue
+  discount_percent: DecimalValue
+  net_unit_price: DecimalValue
+  line_subtotal: DecimalValue
   tax_rate: DecimalValue
+  tax_amount: DecimalValue
+  line_total: DecimalValue
   quantity_ordered: DecimalValue
   quantity_accepted: DecimalValue
   quantity_billed: DecimalValue
@@ -476,10 +539,30 @@ export interface VendorBillItemComparison {
   value_variance: DecimalValue
 }
 
+export interface VendorBillShipmentRow {
+  id: string
+  vendor_bill_id: string
+  shipment_id: string
+  shipment_number: string
+  reference_type: string
+  reference_number: string
+  courier_name: string
+  courier_type: string
+  source_outlet_id: number | null
+  source_outlet_name: string | null
+  target_outlet_id: number | null
+  target_outlet_name: string | null
+  accrued_amount: DecimalValue
+  billed_amount: DecimalValue
+  variance_amount: DecimalValue
+  created_at: string
+}
+
 export interface VendorBillRow {
   id: string
   vendor_bill_number: string
   vendor_invoice_number: string
+  bill_type?: string
   purchase_order_id: string
   purchase_order_number: string
   vendor_id: number
@@ -492,11 +575,15 @@ export interface VendorBillRow {
   goods_receipt_number: string | null
   bill_date: string
   due_date: string
+  gross_amount: DecimalValue
+  discount_amount: DecimalValue
   subtotal_amount: DecimalValue
   tax_amount: DecimalValue
   shipping_fee_amount: DecimalValue
   total_amount: DecimalValue
   credited_amount: DecimalValue
+  paid_amount: DecimalValue
+  remaining_amount: DecimalValue
   payment_status: string
   match_status: string
   is_quantity_matched: boolean
@@ -515,10 +602,12 @@ export interface VendorBillRow {
   created_at: string
   updated_at: string
   items?: VendorBillItemComparison[]
+  shipments?: VendorBillShipmentRow[]
 }
 
 export interface VendorBillFilter {
   search?: string
+  bill_type?: string
   outlet_id?: number | ''
   vendor_id?: number | ''
   buyer_company_id?: number | ''
@@ -534,7 +623,9 @@ export interface VendorBillFilter {
 
 export interface VendorBillPayload {
   vendor_invoice_number: string
+  bill_type?: 'GOODS' | 'FREIGHT'
   purchase_order_id: string
+  shipment_ids?: string[]
   vendor_id: number | null
   buyer_company_id: number | null
   bill_date: string
@@ -551,6 +642,48 @@ export interface VendorBillSummary {
   discrepancy_or_pending_count: number
   overdue_or_due_soon_count: number
   total_payable_amount: DecimalValue
+  total_paid_this_month_amount: DecimalValue
+}
+
+export interface VendorBillPaymentRow {
+  id: string
+  payment_number: string
+  vendor_bill_id: string
+  vendor_bill_number?: string
+  company_id: number
+  outlet_id: number | null
+  outlet_name: string | null
+  vendor_id: number
+  vendor_name: string
+  payment_date: string
+  amount: DecimalValue
+  payment_method_id: number
+  payment_method_name: string
+  payment_gateway_id: number | null
+  payment_gateway_name: string | null
+  bank_id: number | null
+  bank_name: string | null
+  reference_number: string | null
+  notes: string | null
+  status: string
+  void_reason: string | null
+  voided_at: string | null
+  voided_by_user_id: string | null
+  voided_by_name: string | null
+  created_by_user_id: string
+  created_by_name: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorBillPaymentInput {
+  payment_date: string
+  amount: number
+  payment_method_id: number | null
+  payment_gateway_id: number | null
+  bank_id: number | null
+  reference_number: string | null
+  notes: string | null
 }
 
 export interface BillingOrderOption {
@@ -646,6 +779,10 @@ export interface DebitNoteRow {
   tax_amount: DecimalValue
   total_amount: DecimalValue
   notes: string | null
+  dispute_reason?: string | null
+  dispute_at?: string | null
+  rejection_reason?: string | null
+  rejected_at?: string | null
   created_by_user_id: string
   created_by_name: string | null
   item_count: number

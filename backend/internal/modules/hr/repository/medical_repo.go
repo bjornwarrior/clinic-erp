@@ -1,10 +1,10 @@
 package repository
 
 import (
-	"strings"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,7 +21,7 @@ func NewMedicalRepository(db *pgxpool.Pool) *MedicalRepository {
 }
 
 func (r *MedicalRepository) Begin(ctx context.Context) (pgx.Tx, error) { return r.db.Begin(ctx) }
-func (r *MedicalRepository) DB() *pgxpool.Pool { return r.db }
+func (r *MedicalRepository) DB() *pgxpool.Pool                         { return r.db }
 
 func (r *MedicalRepository) ListMedicalDetails(ctx context.Context, filter domain.MedicalComplianceFilter) ([]domain.MedicalPractitionerDetail, error) {
 	return r.listMedicalDetails(ctx, nil, filter)
@@ -111,7 +111,9 @@ func (r *MedicalRepository) GetMedicalDetailByEmployee(ctx context.Context, empl
 func (r *MedicalRepository) getMedicalDetailByEmployee(ctx context.Context, exec DBTX, employeeID string) (*domain.MedicalPractitionerDetail, error) {
 	var m domain.MedicalPractitionerDetail
 	var q DBTX = r.db
-	if exec != nil { q = exec }
+	if exec != nil {
+		q = exec
+	}
 	err := q.QueryRow(ctx, `
 		SELECT m.id::text, m.employee_id::text, e.full_name, e.employee_number,
 			   m.str_number, m.str_expiry_date::text, m.sip_number, m.sip_expiry_date::text,
@@ -139,7 +141,9 @@ func (r *MedicalRepository) getMedicalDetailByEmployee(ctx context.Context, exec
 }
 
 func (r *MedicalRepository) UpsertMedicalDetail(ctx context.Context, exec DBTX, employeeID string, req domain.UpsertMedicalDetailRequest) (*domain.MedicalPractitionerDetail, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	_, err := exec.Exec(ctx, `
 		INSERT INTO hr.medical_practitioner_details (
 			employee_id, str_number, str_expiry_date, sip_number, sip_expiry_date,
@@ -169,10 +173,16 @@ func (r *MedicalRepository) UpsertMedicalDetail(ctx context.Context, exec DBTX, 
 }
 
 func (r *MedicalRepository) DeleteMedicalDetail(ctx context.Context, exec DBTX, employeeID string) error {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	tag, err := exec.Exec(ctx, `DELETE FROM hr.medical_practitioner_details WHERE employee_id=$1::uuid`, employeeID)
-	if err != nil { return err }
-	if tag.RowsAffected() == 0 { return domain.NewAppError(domain.ErrNotFound, "MEDICAL_DETAIL_NOT_FOUND", "Data medis praktisi tidak ditemukan") }
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.NewAppError(domain.ErrNotFound, "MEDICAL_DETAIL_NOT_FOUND", "Data medis praktisi tidak ditemukan")
+	}
 	return nil
 }
 
@@ -182,7 +192,9 @@ func (r *MedicalRepository) ListScheduleConfigs(ctx context.Context, employeeID 
 
 func (r *MedicalRepository) listScheduleConfigs(ctx context.Context, exec DBTX, employeeID *string, outletID *int) ([]domain.PractitionerScheduleConfig, error) {
 	var q DBTX = r.db
-	if exec != nil { q = exec }
+	if exec != nil {
+		q = exec
+	}
 	rows, err := q.Query(ctx, `
 		SELECT c.id::text, c.employee_id::text, e.full_name, c.outlet_id, o.name,
 			   c.max_daily_slots, c.max_weekly_hours, c.day_of_week,
@@ -214,7 +226,9 @@ func (r *MedicalRepository) listScheduleConfigs(ctx context.Context, exec DBTX, 
 }
 
 func (r *MedicalRepository) CreateScheduleConfig(ctx context.Context, exec DBTX, req domain.UpsertScheduleConfigRequest) (*domain.PractitionerScheduleConfig, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	var id string
 	err := exec.QueryRow(ctx, `
 		INSERT INTO hr.practitioner_schedules_config (
@@ -247,22 +261,39 @@ func (r *MedicalRepository) GetScheduleConfigByID(ctx context.Context, id string
 
 func (r *MedicalRepository) getScheduleConfigByID(ctx context.Context, exec DBTX, id string) (*domain.PractitionerScheduleConfig, error) {
 	list, err := r.listScheduleConfigs(ctx, exec, nil, nil)
-	if err != nil { return nil, err }
-	for _, c := range list { if c.ID == id { return &c, nil } }
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range list {
+		if c.ID == id {
+			return &c, nil
+		}
+	}
 	return nil, domain.NewAppError(domain.ErrNotFound, "SCHEDULE_CFG_NOT_FOUND", "Konfigurasi kuota praktik tidak ditemukan")
 }
 func (r *MedicalRepository) UpdateScheduleConfig(ctx context.Context, exec DBTX, id string, req domain.UpsertScheduleConfigRequest) (*domain.PractitionerScheduleConfig, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	tag, err := exec.Exec(ctx, `
 		UPDATE hr.practitioner_schedules_config SET employee_id=$2::uuid, outlet_id=$3, max_daily_slots=$4, max_weekly_hours=$5, day_of_week=$6, start_time=$7::time, end_time=$8::time, is_active=$9, updated_at=NOW()
 		WHERE id=$1::uuid
-	`, id, req.EmployeeID, req.OutletID, req.MaxDailySlots, req.MaxWeeklyHours, req.DayOfWeek, nullableStr(req.StartTime), nullableStr(req.EndTime), boolOrDefault(req.IsActive,true))
-	if err != nil { if isCheckViolation(err) || isForeignKeyViolation(err) { return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SCHEDULE_CFG", "Aturan kuota atau jam praktik tidak valid") }; return nil, err }
-	if tag.RowsAffected()==0 { return nil, domain.NewAppError(domain.ErrNotFound, "SCHEDULE_CFG_NOT_FOUND", "Konfigurasi kuota praktik tidak ditemukan") }
+	`, id, req.EmployeeID, req.OutletID, req.MaxDailySlots, req.MaxWeeklyHours, req.DayOfWeek, nullableStr(req.StartTime), nullableStr(req.EndTime), boolOrDefault(req.IsActive, true))
+	if err != nil {
+		if isCheckViolation(err) || isForeignKeyViolation(err) {
+			return nil, domain.NewAppError(domain.ErrValidation, "INVALID_SCHEDULE_CFG", "Aturan kuota atau jam praktik tidak valid")
+		}
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, domain.NewAppError(domain.ErrNotFound, "SCHEDULE_CFG_NOT_FOUND", "Konfigurasi kuota praktik tidak ditemukan")
+	}
 	return r.getScheduleConfigByID(ctx, exec, id)
 }
 func (r *MedicalRepository) DeleteScheduleConfig(ctx context.Context, exec DBTX, id string) error {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	tag, err := exec.Exec(ctx, `DELETE FROM hr.practitioner_schedules_config WHERE id = $1::uuid`, id)
 	if err != nil {
 		return err
@@ -296,8 +327,6 @@ func (r *MedicalRepository) ListCertifications(ctx context.Context, employeeID s
 	return out, rows.Err()
 }
 
-
-
 func (r *MedicalRepository) ListEducations(ctx context.Context, employeeID string) ([]domain.EmployeeEducation, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT id::text, employee_id::text, institution_name, degree, major, start_year, end_year, is_graduated, created_at
@@ -320,79 +349,109 @@ func (r *MedicalRepository) ListEducations(ctx context.Context, employeeID strin
 	return out, rows.Err()
 }
 
-
-
 func (r *MedicalRepository) GetCertificationByID(ctx context.Context, employeeID, certID string) (*domain.EmployeeCertification, error) {
 	var c domain.EmployeeCertification
 	err := r.db.QueryRow(ctx, `SELECT id::text, employee_id::text, certificate_name, issuer, certificate_number, issued_at::text, expiry_date::text, document_url, created_at, updated_at FROM hr.employee_certifications WHERE id=$1::uuid AND employee_id=$2::uuid`, certID, employeeID).
-		Scan(&c.ID,&c.EmployeeID,&c.CertificateName,&c.Issuer,&c.CertificateNumber,&c.IssuedAt,&c.ExpiryDate,&c.DocumentURL,&c.CreatedAt,&c.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "CERTIFICATION_NOT_FOUND", "Sertifikasi tidak ditemukan") }
-	if err != nil { return nil, err }
+		Scan(&c.ID, &c.EmployeeID, &c.CertificateName, &c.Issuer, &c.CertificateNumber, &c.IssuedAt, &c.ExpiryDate, &c.DocumentURL, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewAppError(domain.ErrNotFound, "CERTIFICATION_NOT_FOUND", "Sertifikasi tidak ditemukan")
+	}
+	if err != nil {
+		return nil, err
+	}
 	return &c, nil
 }
 func (r *MedicalRepository) CreateCertification(ctx context.Context, exec DBTX, employeeID string, req domain.UpsertCertificationRequest) (*domain.EmployeeCertification, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	var c domain.EmployeeCertification
 	err := exec.QueryRow(ctx, `
 		INSERT INTO hr.employee_certifications (employee_id, certificate_name, issuer, certificate_number, issued_at, expiry_date, document_url)
 		VALUES ($1::uuid, $2, $3, $4, $5::date, $6::date, $7)
 		RETURNING id::text, employee_id::text, certificate_name, issuer, certificate_number, issued_at::text, expiry_date::text, document_url, created_at, updated_at
-	`, employeeID, strings.TrimSpace(req.CertificateName), nullableStr(req.Issuer), nullableStr(req.CertificateNumber), nullableStr(req.IssuedAt), nullableStr(req.ExpiryDate), nullableStr(req.DocumentURL)).Scan(&c.ID,&c.EmployeeID,&c.CertificateName,&c.Issuer,&c.CertificateNumber,&c.IssuedAt,&c.ExpiryDate,&c.DocumentURL,&c.CreatedAt,&c.UpdatedAt)
+	`, employeeID, strings.TrimSpace(req.CertificateName), nullableStr(req.Issuer), nullableStr(req.CertificateNumber), nullableStr(req.IssuedAt), nullableStr(req.ExpiryDate), nullableStr(req.DocumentURL)).Scan(&c.ID, &c.EmployeeID, &c.CertificateName, &c.Issuer, &c.CertificateNumber, &c.IssuedAt, &c.ExpiryDate, &c.DocumentURL, &c.CreatedAt, &c.UpdatedAt)
 	return &c, err
 }
 func (r *MedicalRepository) UpdateCertification(ctx context.Context, exec DBTX, employeeID, certID string, req domain.UpsertCertificationRequest) (*domain.EmployeeCertification, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	var c domain.EmployeeCertification
 	err := exec.QueryRow(ctx, `
 		UPDATE hr.employee_certifications SET certificate_name=$3, issuer=$4, certificate_number=$5, issued_at=$6::date, expiry_date=$7::date, document_url=$8, updated_at=NOW()
 		WHERE id=$1::uuid AND employee_id=$2::uuid
 		RETURNING id::text, employee_id::text, certificate_name, issuer, certificate_number, issued_at::text, expiry_date::text, document_url, created_at, updated_at
-	`, certID, employeeID, strings.TrimSpace(req.CertificateName), nullableStr(req.Issuer), nullableStr(req.CertificateNumber), nullableStr(req.IssuedAt), nullableStr(req.ExpiryDate), nullableStr(req.DocumentURL)).Scan(&c.ID,&c.EmployeeID,&c.CertificateName,&c.Issuer,&c.CertificateNumber,&c.IssuedAt,&c.ExpiryDate,&c.DocumentURL,&c.CreatedAt,&c.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "CERTIFICATION_NOT_FOUND", "Sertifikasi tidak ditemukan") }
+	`, certID, employeeID, strings.TrimSpace(req.CertificateName), nullableStr(req.Issuer), nullableStr(req.CertificateNumber), nullableStr(req.IssuedAt), nullableStr(req.ExpiryDate), nullableStr(req.DocumentURL)).Scan(&c.ID, &c.EmployeeID, &c.CertificateName, &c.Issuer, &c.CertificateNumber, &c.IssuedAt, &c.ExpiryDate, &c.DocumentURL, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewAppError(domain.ErrNotFound, "CERTIFICATION_NOT_FOUND", "Sertifikasi tidak ditemukan")
+	}
 	return &c, err
 }
 func (r *MedicalRepository) DeleteCertification(ctx context.Context, exec DBTX, employeeID, certID string) error {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	tag, err := exec.Exec(ctx, `DELETE FROM hr.employee_certifications WHERE id=$1::uuid AND employee_id=$2::uuid`, certID, employeeID)
-	if err != nil { return err }
-	if tag.RowsAffected()==0 { return domain.NewAppError(domain.ErrNotFound, "CERTIFICATION_NOT_FOUND", "Sertifikasi tidak ditemukan") }
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.NewAppError(domain.ErrNotFound, "CERTIFICATION_NOT_FOUND", "Sertifikasi tidak ditemukan")
+	}
 	return nil
 }
 
 func (r *MedicalRepository) GetEducationByID(ctx context.Context, employeeID, eduID string) (*domain.EmployeeEducation, error) {
 	var e domain.EmployeeEducation
 	err := r.db.QueryRow(ctx, `SELECT id::text, employee_id::text, institution_name, degree, major, start_year, end_year, is_graduated, created_at FROM hr.employee_educations WHERE id=$1::uuid AND employee_id=$2::uuid`, eduID, employeeID).
-		Scan(&e.ID,&e.EmployeeID,&e.InstitutionName,&e.Degree,&e.Major,&e.StartYear,&e.EndYear,&e.IsGraduated,&e.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "EDUCATION_NOT_FOUND", "Data pendidikan tidak ditemukan") }
-	if err != nil { return nil, err }
+		Scan(&e.ID, &e.EmployeeID, &e.InstitutionName, &e.Degree, &e.Major, &e.StartYear, &e.EndYear, &e.IsGraduated, &e.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewAppError(domain.ErrNotFound, "EDUCATION_NOT_FOUND", "Data pendidikan tidak ditemukan")
+	}
+	if err != nil {
+		return nil, err
+	}
 	return &e, nil
 }
 func (r *MedicalRepository) CreateEducation(ctx context.Context, exec DBTX, employeeID string, req domain.UpsertEducationRequest) (*domain.EmployeeEducation, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	var e domain.EmployeeEducation
 	err := exec.QueryRow(ctx, `
 		INSERT INTO hr.employee_educations (employee_id, institution_name, degree, major, start_year, end_year, is_graduated)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)
 		RETURNING id::text, employee_id::text, institution_name, degree, major, start_year, end_year, is_graduated, created_at
-	`, employeeID, strings.TrimSpace(req.InstitutionName), nullableStr(req.Degree), nullableStr(req.Major), req.StartYear, req.EndYear, boolOrDefault(req.IsGraduated, true)).Scan(&e.ID,&e.EmployeeID,&e.InstitutionName,&e.Degree,&e.Major,&e.StartYear,&e.EndYear,&e.IsGraduated,&e.CreatedAt)
+	`, employeeID, strings.TrimSpace(req.InstitutionName), nullableStr(req.Degree), nullableStr(req.Major), req.StartYear, req.EndYear, boolOrDefault(req.IsGraduated, true)).Scan(&e.ID, &e.EmployeeID, &e.InstitutionName, &e.Degree, &e.Major, &e.StartYear, &e.EndYear, &e.IsGraduated, &e.CreatedAt)
 	return &e, err
 }
 func (r *MedicalRepository) UpdateEducation(ctx context.Context, exec DBTX, employeeID, eduID string, req domain.UpsertEducationRequest) (*domain.EmployeeEducation, error) {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	var e domain.EmployeeEducation
 	err := exec.QueryRow(ctx, `
 		UPDATE hr.employee_educations SET institution_name=$3, degree=$4, major=$5, start_year=$6, end_year=$7, is_graduated=$8
 		WHERE id=$1::uuid AND employee_id=$2::uuid
 		RETURNING id::text, employee_id::text, institution_name, degree, major, start_year, end_year, is_graduated, created_at
-	`, eduID, employeeID, strings.TrimSpace(req.InstitutionName), nullableStr(req.Degree), nullableStr(req.Major), req.StartYear, req.EndYear, boolOrDefault(req.IsGraduated, true)).Scan(&e.ID,&e.EmployeeID,&e.InstitutionName,&e.Degree,&e.Major,&e.StartYear,&e.EndYear,&e.IsGraduated,&e.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) { return nil, domain.NewAppError(domain.ErrNotFound, "EDUCATION_NOT_FOUND", "Data pendidikan tidak ditemukan") }
+	`, eduID, employeeID, strings.TrimSpace(req.InstitutionName), nullableStr(req.Degree), nullableStr(req.Major), req.StartYear, req.EndYear, boolOrDefault(req.IsGraduated, true)).Scan(&e.ID, &e.EmployeeID, &e.InstitutionName, &e.Degree, &e.Major, &e.StartYear, &e.EndYear, &e.IsGraduated, &e.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewAppError(domain.ErrNotFound, "EDUCATION_NOT_FOUND", "Data pendidikan tidak ditemukan")
+	}
 	return &e, err
 }
 func (r *MedicalRepository) DeleteEducation(ctx context.Context, exec DBTX, employeeID, eduID string) error {
-	if exec == nil { exec = r.db }
+	if exec == nil {
+		exec = r.db
+	}
 	tag, err := exec.Exec(ctx, `DELETE FROM hr.employee_educations WHERE id=$1::uuid AND employee_id=$2::uuid`, eduID, employeeID)
-	if err != nil { return err }
-	if tag.RowsAffected()==0 { return domain.NewAppError(domain.ErrNotFound, "EDUCATION_NOT_FOUND", "Data pendidikan tidak ditemukan") }
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.NewAppError(domain.ErrNotFound, "EDUCATION_NOT_FOUND", "Data pendidikan tidak ditemukan")
+	}
 	return nil
 }
 

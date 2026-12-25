@@ -5,23 +5,42 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/shared/queryutil"
-	"strconv"
-	"strings"
 )
+
+var timeNow = time.Now
 
 var (
 	ErrNotFound  = errors.New("data device tidak ditemukan")
 	ErrDuplicate = errors.New("data device sudah terdaftar (duplikat)")
+	ErrInvalid   = errors.New("data device tidak valid")
 )
 
 const (
-	selectColumnsSQL = `t."id", t."outlet_id", t."device_code", t."device_name", t."device_type", t."serial_number", t."is_active", t."last_seen_at", t."created_at", t."updated_at", fk_outlet_id."code" AS "outlet_code", fk_outlet_id."name" AS "outlet_name"`
-	fromClauseSQL    = `"master"."devices" t
-LEFT JOIN "master"."outlets" fk_outlet_id ON t."outlet_id" = fk_outlet_id.id`
+	selectColumnsSQL = `t."id", t."outlet_id", fk_outlet_id."code", fk_outlet_id."name",
+		t."device_code", t."device_name", t."device_type", t."serial_number",
+		t."brand", t."model_name", t."room_id", fk_room_id."name",
+		t."operational_status",
+		to_char(t."purchase_date", 'YYYY-MM-DD'), to_char(t."warranty_expires_at", 'YYYY-MM-DD'),
+		t."acquisition_cost"::text,
+		t."item_request_id"::text, ir."item_request_number",
+		t."purchase_order_id"::text, po."purchase_order_number",
+		t."goods_receipt_id"::text, gr."goods_receipt_number",
+		t."is_active", t."last_seen_at", t."created_at", t."updated_at"`
+	fromClauseSQL = `"master"."devices" t
+LEFT JOIN "master"."outlets" fk_outlet_id ON t."outlet_id" = fk_outlet_id.id
+LEFT JOIN "master"."rooms" fk_room_id ON t."room_id" = fk_room_id.id
+LEFT JOIN "inventory"."item_requests" ir ON ir.id = t."item_request_id"
+LEFT JOIN "purchasing"."purchase_orders" po ON po.id = t."purchase_order_id"
+LEFT JOIN "purchasing"."goods_receipts" gr ON gr.id = t."goods_receipt_id"`
 )
 
 type Repository struct {
@@ -32,10 +51,45 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 	return &Repository{db: db}
 }
 
+func scanDevice(row interface{ Scan(dest ...any) error }) (*Device, error) {
+	var item Device
+	var acquisition *string
+	if err := row.Scan(
+		&item.ID, &item.OutletID, &item.OutletCode, &item.OutletName,
+		&item.DeviceCode, &item.DeviceName, &item.DeviceType, &item.SerialNumber,
+		&item.Brand, &item.ModelName, &item.RoomID, &item.RoomName,
+		&item.OperationalStatus,
+		&item.PurchaseDate, &item.WarrantyExpiresAt,
+		&acquisition,
+		&item.ItemRequestID, &item.ItemRequestNumber,
+		&item.PurchaseOrderID, &item.PurchaseOrderNumber,
+		&item.GoodsReceiptID, &item.GoodsReceiptNumber,
+		&item.IsActive, &item.LastSeenAt, &item.CreatedAt, &item.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if acquisition != nil && strings.TrimSpace(*acquisition) != "" {
+		if parsed, err := decimal.NewFromString(*acquisition); err == nil {
+			item.AcquisitionCost = &parsed
+		}
+	}
+	return &item, nil
+}
+
 func (r *Repository) Create(ctx context.Context, req CreateDeviceRequest) (*Device, error) {
+	status := strings.ToUpper(strings.TrimSpace(req.OperationalStatus))
+	if status == "" {
+		status = "AVAILABLE"
+	}
+	deviceType := strings.ToUpper(strings.TrimSpace(req.DeviceType))
+	if deviceType == "" {
+		deviceType = "OTHER"
+	}
 	query := `
-		INSERT INTO master.devices ("outlet_id", "device_code", "device_name", "device_type", "serial_number", "is_active", "last_seen_at")
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO master.devices ("outlet_id", "device_code", "device_name", "device_type", "serial_number",
+			"brand", "model_name", "room_id", "operational_status", "purchase_date", "warranty_expires_at",
+			"acquisition_cost", "is_active", "last_seen_at")
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::date, NULLIF($11, '')::date, $12, $13, $14)
 		RETURNING id`
 
 	var id int
@@ -43,8 +97,15 @@ func (r *Repository) Create(ctx context.Context, req CreateDeviceRequest) (*Devi
 		req.OutletID,
 		req.DeviceCode,
 		req.DeviceName,
-		req.DeviceType,
+		deviceType,
 		req.SerialNumber,
+		req.Brand,
+		req.ModelName,
+		req.RoomID,
+		status,
+		optionalString(req.PurchaseDate),
+		optionalString(req.WarrantyExpiresAt),
+		req.AcquisitionCost,
 		req.IsActive,
 		req.LastSeenAt,
 	).Scan(&id)
@@ -59,29 +120,14 @@ func (r *Repository) Create(ctx context.Context, req CreateDeviceRequest) (*Devi
 
 func (r *Repository) GetByID(ctx context.Context, id int) (*Device, error) {
 	query := fmt.Sprintf("SELECT %s FROM %s WHERE t.id = $1", selectColumnsSQL, fromClauseSQL)
-
-	var item Device
-	err := r.db.QueryRow(ctx, query, id).Scan(
-		&item.ID,
-		&item.OutletID,
-		&item.DeviceCode,
-		&item.DeviceName,
-		&item.DeviceType,
-		&item.SerialNumber,
-		&item.IsActive,
-		&item.LastSeenAt,
-		&item.CreatedAt,
-		&item.UpdatedAt,
-		&item.OutletCode,
-		&item.OutletName,
-	)
+	item, err := scanDevice(r.db.QueryRow(ctx, query, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get devices by id: %w", err)
 	}
-	return &item, nil
+	return item, nil
 }
 
 func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Device, int64, error) {
@@ -96,6 +142,8 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 			`t."device_name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`t."device_type" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`t."serial_number" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`COALESCE(t."brand", '') ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
+			`COALESCE(t."model_name", '') ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_outlet_id."code" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 			`fk_outlet_id."name" ILIKE '%' || ` + placeholder + ` || '%' ESCAPE '\'`,
 		}
@@ -103,6 +151,12 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 		args = append(args, escaped)
 		argIdx++
 	}
+	add := func(condition string, value any) {
+		conditions = append(conditions, condition)
+		args = append(args, value)
+		argIdx++
+	}
+	_ = add
 	if filter.OutletID != nil {
 		conditions = append(conditions, `t.outlet_id = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.OutletID)
@@ -111,6 +165,43 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 	if filter.IsActive != nil {
 		conditions = append(conditions, `t.is_active = $`+strconv.Itoa(argIdx))
 		args = append(args, *filter.IsActive)
+		argIdx++
+	}
+	if v := strings.ToUpper(strings.TrimSpace(filter.DeviceType)); v != "" {
+		conditions = append(conditions, `t.device_type = $`+strconv.Itoa(argIdx))
+		args = append(args, v)
+		argIdx++
+	}
+	if v := strings.ToUpper(strings.TrimSpace(filter.OperationalStatus)); v != "" {
+		conditions = append(conditions, `t.operational_status = $`+strconv.Itoa(argIdx))
+		args = append(args, v)
+		argIdx++
+	}
+	if filter.RoomID != nil {
+		conditions = append(conditions, `t.room_id = $`+strconv.Itoa(argIdx))
+		args = append(args, *filter.RoomID)
+		argIdx++
+	}
+	if filter.UnassignedRoom != nil {
+		if *filter.UnassignedRoom {
+			conditions = append(conditions, `t.room_id IS NULL`)
+		} else {
+			conditions = append(conditions, `t.room_id IS NOT NULL`)
+		}
+	}
+	if v := strings.TrimSpace(filter.Brand); v != "" {
+		conditions = append(conditions, `t.brand ILIKE '%' || $`+strconv.Itoa(argIdx)+` || '%'`)
+		args = append(args, v)
+		argIdx++
+	}
+	if v := strings.TrimSpace(filter.WarrantyExpiresFrom); v != "" {
+		conditions = append(conditions, `t.warranty_expires_at >= $`+strconv.Itoa(argIdx)+`::date`)
+		args = append(args, v)
+		argIdx++
+	}
+	if v := strings.TrimSpace(filter.WarrantyExpiresTo); v != "" {
+		conditions = append(conditions, `t.warranty_expires_at <= $`+strconv.Itoa(argIdx)+`::date`)
+		args = append(args, v)
 		argIdx++
 	}
 
@@ -123,18 +214,25 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 	}
 
 	allowedSort := map[string]string{
-		"id":            `t."id"`,
-		"outlet_id":     `t."outlet_id"`,
-		"device_code":   `t."device_code"`,
-		"device_name":   `t."device_name"`,
-		"device_type":   `t."device_type"`,
-		"serial_number": `t."serial_number"`,
-		"is_active":     `t."is_active"`,
-		"last_seen_at":  `t."last_seen_at"`,
-		"created_at":    `t."created_at"`,
-		"updated_at":    `t."updated_at"`,
-		"outlet_code":   `fk_outlet_id."code"`,
-		"outlet_name":   `fk_outlet_id."name"`,
+		"id":                  `t."id"`,
+		"outlet_id":           `t."outlet_id"`,
+		"device_code":         `t."device_code"`,
+		"device_name":         `t."device_name"`,
+		"device_type":         `t."device_type"`,
+		"serial_number":       `t."serial_number"`,
+		"brand":               `t."brand"`,
+		"model_name":          `t."model_name"`,
+		"room_name":           `fk_room_id."name"`,
+		"operational_status":  `t."operational_status"`,
+		"purchase_date":       `t."purchase_date"`,
+		"warranty_expires_at": `t."warranty_expires_at"`,
+		"acquisition_cost":    `t."acquisition_cost"`,
+		"is_active":           `t."is_active"`,
+		"last_seen_at":        `t."last_seen_at"`,
+		"created_at":          `t."created_at"`,
+		"updated_at":          `t."updated_at"`,
+		"outlet_code":         `fk_outlet_id."code"`,
+		"outlet_name":         `fk_outlet_id."name"`,
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
 
@@ -153,41 +251,46 @@ func (r *Repository) List(ctx context.Context, filter ListDeviceFilter) ([]Devic
 
 	items := make([]Device, 0)
 	for rows.Next() {
-		var item Device
-		if err := rows.Scan(
-			&item.ID,
-			&item.OutletID,
-			&item.DeviceCode,
-			&item.DeviceName,
-			&item.DeviceType,
-			&item.SerialNumber,
-			&item.IsActive,
-			&item.LastSeenAt,
-			&item.CreatedAt,
-			&item.UpdatedAt,
-			&item.OutletCode,
-			&item.OutletName,
-		); err != nil {
+		item, err := scanDevice(rows)
+		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, item)
+		items = append(items, *item)
 	}
 
 	return items, total, rows.Err()
 }
 
 func (r *Repository) Update(ctx context.Context, id int, req UpdateDeviceRequest) (*Device, error) {
+	status := strings.ToUpper(strings.TrimSpace(req.OperationalStatus))
+	if status == "" {
+		status = "AVAILABLE"
+	}
+	deviceType := strings.ToUpper(strings.TrimSpace(req.DeviceType))
+	if deviceType == "" {
+		deviceType = "OTHER"
+	}
 	query := `
 		UPDATE master.devices
-		SET "outlet_id" = $1, "device_code" = $2, "device_name" = $3, "device_type" = $4, "serial_number" = $5, "is_active" = $6, "last_seen_at" = $7, updated_at = NOW()
-		WHERE id = $8`
+		SET "outlet_id" = $1, "device_code" = $2, "device_name" = $3, "device_type" = $4, "serial_number" = $5,
+			"brand" = $6, "model_name" = $7, "room_id" = $8, "operational_status" = $9,
+			"purchase_date" = NULLIF($10, '')::date, "warranty_expires_at" = NULLIF($11, '')::date,
+			"acquisition_cost" = $12, "is_active" = $13, "last_seen_at" = $14, updated_at = NOW()
+		WHERE id = $15`
 
 	tag, err := r.db.Exec(ctx, query,
 		req.OutletID,
 		req.DeviceCode,
 		req.DeviceName,
-		req.DeviceType,
+		deviceType,
 		req.SerialNumber,
+		req.Brand,
+		req.ModelName,
+		req.RoomID,
+		status,
+		optionalString(req.PurchaseDate),
+		optionalString(req.WarrantyExpiresAt),
+		req.AcquisitionCost,
 		req.IsActive,
 		req.LastSeenAt,
 		id,
@@ -215,6 +318,136 @@ func (r *Repository) Delete(ctx context.Context, id int) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// Retire marks a device as RETIRED and records its disposal in the B3/e-waste
+// ledger so retired medical hardware never disappears from compliance reports.
+func (r *Repository) Retire(ctx context.Context, id int, req RetireDeviceRequest, actorID string) (*Device, error) {
+	if req.WasteTypeID == nil || *req.WasteTypeID <= 0 {
+		return nil, fmt.Errorf("%w: jenis limbah wajib dipilih", ErrInvalid)
+	}
+	if !req.WeightKg.GreaterThan(decimal.Zero) {
+		return nil, fmt.Errorf("%w: berat perangkat harus lebih dari 0 kg", ErrInvalid)
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var outletID int
+	var code, name, status string
+	if err := tx.QueryRow(ctx, `SELECT outlet_id, device_code, device_name, operational_status
+		FROM master.devices WHERE id = $1 FOR UPDATE`, id).Scan(&outletID, &code, &name, &status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("ambil perangkat: %w", err)
+	}
+	if status == "RETIRED" {
+		return nil, fmt.Errorf("%w: perangkat sudah dipensiunkan", ErrInvalid)
+	}
+	var wasteTypeName string
+	if err := tx.QueryRow(ctx, `SELECT name FROM master.waste_types WHERE id = $1`, *req.WasteTypeID).Scan(&wasteTypeName); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: jenis limbah tidak ditemukan", ErrInvalid)
+		}
+		return nil, err
+	}
+	var companyID int
+	if err := tx.QueryRow(ctx, `SELECT company_id FROM master.outlets WHERE id = $1`, outletID).Scan(&companyID); err != nil {
+		return nil, fmt.Errorf("ambil perusahaan outlet: %w", err)
+	}
+	number, err := nextWasteLogNumber(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	notes := fmt.Sprintf("Pensiun perangkat %s (%s) - %s", name, code, wasteTypeName)
+	if req.Notes != nil && strings.TrimSpace(*req.Notes) != "" {
+		notes = strings.TrimSpace(*req.Notes)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE master.devices
+		SET operational_status = 'RETIRED', is_active = false, updated_at = NOW() WHERE id = $1`, id); err != nil {
+		return nil, fmt.Errorf("pensiunkan perangkat: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO waste.clinical_waste_logs
+		(waste_log_number, company_id, outlet_id, source_type, source_document_number,
+		 weight_kilogram, container_count, container_type, storage_deadline_at,
+		 waste_type_id, recorded_by_user_id, notes)
+		VALUES ($1, $2, $3, 'DEVICE_RETIREMENT', $4, $5, 1, 'KANTONG_KUNING',
+			NOW() + INTERVAL '90 days', $6, $7::uuid, $8)`,
+		number, companyID, outletID, code, req.WeightKg, *req.WasteTypeID, actorID, notes); err != nil {
+		return nil, fmt.Errorf("catat limbah perangkat: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetByID(ctx, id)
+}
+
+func nextWasteLogNumber(ctx context.Context, tx pgx.Tx) (string, error) {
+	prefix := "WST-" + timeNow().Format("200601") + "-"
+	var last string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX((regexp_match(waste_log_number, '(\d{4})$'))[1]::int), 0)::text
+		FROM waste.clinical_waste_logs WHERE waste_log_number LIKE $1`, prefix+"%").Scan(&last); err != nil {
+		return "", fmt.Errorf("nomor limbah: %w", err)
+	}
+	n, _ := strconv.Atoi(last)
+	return fmt.Sprintf("%s%04d", prefix, n+1), nil
+}
+
+// Options returns room and waste-type lookups for the form.
+func (r *Repository) Options(ctx context.Context, outletID *int) (*DeviceOptions, error) {
+	out := &DeviceOptions{
+		Rooms:       []RoomOption{},
+		WasteTypes:  []WasteTypeOption{},
+		DeviceTypes: []string{"POS", "EDC", "SCANNER", "RFID", "PRINTER", "MEDICAL", "OTHER"},
+		Statuses:    []string{"AVAILABLE", "IN_TRANSIT", "IN_USE", "MAINTENANCE", "RETIRED"},
+	}
+	roomQuery := `SELECT id, code, name, outlet_id FROM master.rooms WHERE is_active = true`
+	args := []any{}
+	if outletID != nil && *outletID > 0 {
+		roomQuery += ` AND outlet_id = $1`
+		args = append(args, *outletID)
+	}
+	roomQuery += ` ORDER BY name`
+	rows, err := r.db.Query(ctx, roomQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("ambil ruangan: %w", err)
+	}
+	for rows.Next() {
+		var room RoomOption
+		if err := rows.Scan(&room.ID, &room.Code, &room.Name, &room.OutletID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out.Rooms = append(out.Rooms, room)
+	}
+	rows.Close()
+	wRows, err := r.db.Query(ctx, `SELECT id, code, name FROM master.waste_types WHERE is_active = true ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("ambil jenis limbah: %w", err)
+	}
+	defer wRows.Close()
+	for wRows.Next() {
+		var wt WasteTypeOption
+		if err := wRows.Scan(&wt.ID, &wt.Code, &wt.Name); err != nil {
+			return nil, err
+		}
+		out.WasteTypes = append(out.WasteTypes, wt)
+	}
+	return out, wRows.Err()
+}
+
+func optionalString(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
 }
 
 func isUniqueViolation(err error) bool {

@@ -81,6 +81,7 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
   CLINICAL_TREATMENT: 'Tindakan Klinis',
   MANUAL_TPS_ENTRY: 'Input Manual TPS',
   EMPTY_VIAL_COLLECTION: 'Pengumpulan Vial Bekas',
+  DEVICE_RETIREMENT: 'Pensiun Perangkat / E-Waste',
 }
 
 export const CONTAINER_TYPE_LABELS: Record<string, string> = {

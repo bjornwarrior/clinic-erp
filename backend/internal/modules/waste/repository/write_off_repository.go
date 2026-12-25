@@ -170,8 +170,8 @@ func (r *Repository) GetWriteOff(ctx context.Context, exec DBTX, id string) (*do
 }
 
 func (r *Repository) writeOffItems(ctx context.Context, exec DBTX, writeOffID string) ([]domain.StockWriteOffItem, error) {
-	rows, err := exec.Query(ctx, `SELECT i.id::text, i.item_type, i.product_id, i.ingredient_id,
-		COALESCE(p.sku, g.code, ''), COALESCE(p.name, g.name, ''),
+	rows, err := exec.Query(ctx, `SELECT i.id::text, i.item_type, i.product_id, i.ingredient_id, i.device_id,
+		COALESCE(p.sku, g.code, dv.device_code, ''), COALESCE(p.name, g.name, dv.device_name, ''),
 		i.unit_id, COALESCE(u.code, ''), COALESCE(u.name, ''),
 		COALESCE(i.batch_id::text, ''), COALESCE(b.batch_number, ''), to_char(b.expiry_date, 'YYYY-MM-DD'),
 		i.waste_type_id, COALESCE(wt.code, ''), COALESCE(wt.name, ''),
@@ -181,11 +181,12 @@ func (r *Repository) writeOffItems(ctx context.Context, exec DBTX, writeOffID st
 		FROM waste.stock_write_off_items i
 		LEFT JOIN master.products p ON p.id = i.product_id
 		LEFT JOIN master.ingredients g ON g.id = i.ingredient_id
+		LEFT JOIN master.devices dv ON dv.id = i.device_id
 		LEFT JOIN master.units u ON u.id = i.unit_id
 		LEFT JOIN inventory.item_batches b ON b.id = i.batch_id
 		LEFT JOIN master.waste_types wt ON wt.id = i.waste_type_id
 		WHERE i.stock_write_off_id = $1::uuid
-		ORDER BY COALESCE(p.name, g.name, ''), b.batch_number`, writeOffID)
+		ORDER BY COALESCE(p.name, g.name, dv.device_name, ''), b.batch_number`, writeOffID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil rincian pemusnahan stok: %w", err)
 	}
@@ -194,7 +195,7 @@ func (r *Repository) writeOffItems(ctx context.Context, exec DBTX, writeOffID st
 	for rows.Next() {
 		var it domain.StockWriteOffItem
 		var qty, unitCost, totalLoss, weight string
-		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID,
+		if err := rows.Scan(&it.ID, &it.ItemType, &it.ProductID, &it.IngredientID, &it.DeviceID,
 			&it.ItemCode, &it.ItemName, &it.UnitID, &it.UnitCode, &it.UnitName,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate,
 			&it.WasteTypeID, &it.WasteTypeCode, &it.WasteTypeName,
@@ -325,17 +326,30 @@ func (r *Repository) ReplaceWriteOffItems(ctx context.Context, exec DBTX, writeO
 // the deduction happens later at approval.
 func (r *Repository) CreateAutomatedWriteOff(ctx context.Context, exec DBTX, number string,
 	input domain.AutomatedWriteOffInput, actorID string, totalLoss, totalWeight decimal.Decimal) (string, error) {
+	return r.createAutomatedWriteOff(ctx, exec, number, input, actorID, totalLoss, totalWeight, true)
+}
+
+// CreateAutomatedDeviceWriteOff opens a non-stock write-off for damaged or
+// retired devices. Devices never entered batch inventory, so no stock is
+// deducted when the write-off is approved.
+func (r *Repository) CreateAutomatedDeviceWriteOff(ctx context.Context, exec DBTX, number string,
+	input domain.AutomatedWriteOffInput, actorID string, totalLoss, totalWeight decimal.Decimal) (string, error) {
+	return r.createAutomatedWriteOff(ctx, exec, number, input, actorID, totalLoss, totalWeight, false)
+}
+
+func (r *Repository) createAutomatedWriteOff(ctx context.Context, exec DBTX, number string,
+	input domain.AutomatedWriteOffInput, actorID string, totalLoss, totalWeight decimal.Decimal, deductsInventory bool) (string, error) {
 	var id string
 	err := exec.QueryRow(ctx, `INSERT INTO waste.stock_write_offs
 		(write_off_number, company_id, outlet_id, write_off_reason, reason_notes, evidence_photo_url,
 		 deducts_inventory, source_type, source_document_id, source_document_number,
 		 status, total_cost_of_goods_sold_loss, total_estimated_weight_kilogram,
 		 requested_by_user_id, submitted_at)
-		VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, NULLIF($8, '')::uuid, NULLIF($9, ''),
-			'SUBMITTED', $10, $11, NULLIF($12, '')::uuid, NOW())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, ''),
+			'SUBMITTED', $11, $12, NULLIF($13, '')::uuid, NOW())
 		RETURNING id::text`,
 		number, input.CompanyID, input.OutletID, input.WriteOffReason, input.ReasonNotes, strPtr(input.EvidencePhotoURL),
-		input.SourceType, input.SourceDocumentID, input.SourceDocumentNumber,
+		deductsInventory, input.SourceType, input.SourceDocumentID, input.SourceDocumentNumber,
 		totalLoss, totalWeight, actorID).Scan(&id)
 	if err != nil {
 		if isDuplicate(err) {
@@ -352,17 +366,45 @@ func (r *Repository) InsertAutomatedWriteOffItem(ctx context.Context, exec DBTX,
 	item domain.AutomatedWriteOffItem, wasteTypeID int, unitCost, totalLoss decimal.Decimal) (string, error) {
 	var id string
 	err := exec.QueryRow(ctx, `INSERT INTO waste.stock_write_off_items
-		(stock_write_off_id, item_type, product_id, ingredient_id, unit_id, batch_id,
+		(stock_write_off_id, item_type, product_id, ingredient_id, device_id, unit_id, batch_id,
 		 waste_type_id, quantity_written_off, unit_cost_of_goods_sold,
 		 total_cost_of_goods_sold_loss, estimated_weight_kilogram)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7, $8, $9, $10, $11)
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, NULLIF($7, '')::uuid, $8, $9, $10, $11, $12)
 		RETURNING id::text`,
-		writeOffID, item.ItemType, item.ProductID, item.IngredientID, item.UnitID, item.BatchID,
+		writeOffID, item.ItemType, item.ProductID, item.IngredientID, item.DeviceID, item.UnitID, item.BatchID,
 		wasteTypeID, item.Quantity, unitCost, totalLoss, item.EstimatedWeight).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("simpan rincian pemusnahan otomatis: %w", err)
 	}
 	return id, nil
+}
+
+// DeviceForWriteOff loads the identity, base unit and acquisition cost of a
+// device so a damaged or retired unit can be logged as e-waste without touching
+// batch inventory.
+func (r *Repository) DeviceForWriteOff(ctx context.Context, exec DBTX, deviceID, outletID int) (*domain.DeviceWriteOffInfo, error) {
+	var info domain.DeviceWriteOffInfo
+	var cost string
+	err := exec.QueryRow(ctx, `SELECT d.id, d.device_code, d.device_name, d.outlet_id,
+		COALESCE(d.acquisition_cost, 0)::text,
+		COALESCE((SELECT u.id FROM master.units u WHERE u.code = 'PCS' LIMIT 1), 0)
+		FROM master.devices d
+		WHERE d.id = $1`, deviceID).
+		Scan(&info.DeviceID, &info.DeviceCode, &info.DeviceName, &info.OutletID, &cost, &info.UnitID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil identitas perangkat: %w", err)
+	}
+	if info.OutletID != outletID {
+		return nil, fmt.Errorf("%w: perangkat bukan milik cabang pemusnahan", ErrInvalidInput)
+	}
+	info.AcquisitionCost = dec(cost)
+	if info.UnitID == 0 {
+		return nil, fmt.Errorf("%w: satuan dasar PCS belum tersedia", ErrInvalidInput)
+	}
+	return &info, nil
 }
 
 // CreateDestroyOnSiteWriteOff inserts a non-stock write-off for rejected GRN
@@ -538,15 +580,21 @@ func (r *Repository) DecreasePhysicalStock(ctx context.Context, exec DBTX, it do
 	return nil
 }
 
-// ConsumeWriteOffValuation consumes FIFO valuation layers for the batch and
-// returns the weighted unit cost and total loss.
-func (r *Repository) ConsumeWriteOffValuation(ctx context.Context, exec DBTX, it domain.StockWriteOffItem, outletID int) (decimal.Decimal, decimal.Decimal, error) {
+// ConsumeWriteOffValuation consumes valuation layers for the batch and returns
+// the weighted unit cost and total loss. Delivered-in-transit damage consumes
+// the newest layer first so capitalized freight on the latest transfer is used
+// before older stock layers; other write-offs continue FIFO.
+func (r *Repository) ConsumeWriteOffValuation(ctx context.Context, exec DBTX, it domain.StockWriteOffItem, outletID int, newestFirst bool) (decimal.Decimal, decimal.Decimal, error) {
+	orderBy := "received_at ASC NULLS LAST, created_at ASC"
+	if newestFirst {
+		orderBy = "received_at DESC NULLS LAST, created_at DESC"
+	}
 	rows, err := exec.Query(ctx, `SELECT id::text, quantity_remaining::text, unit_cost::text
 		FROM inventory.valuation_layers
 		WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
 		  AND ((item_type = 'PRODUCT' AND product_id = $3)
 		    OR (item_type = 'INGREDIENT' AND ingredient_id = $4))
-		ORDER BY received_at ASC NULLS LAST, created_at ASC
+		ORDER BY `+orderBy+`
 		FOR UPDATE`, outletID, it.BatchID, it.ProductID, it.IngredientID)
 	if err != nil {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("ambil lapisan valuasi pemusnahan: %w", err)
@@ -619,14 +667,25 @@ func (r *Repository) ConsumeWriteOffValuation(ctx context.Context, exec DBTX, it
 	return unitCost, roundValue(consumedValue, 4), nil
 }
 
-func (r *Repository) PreviewBatchUnitCost(ctx context.Context, exec DBTX, it domain.StockWriteOffItemInput, outletID int) (decimal.Decimal, error) {
+func (r *Repository) PreviewBatchUnitCost(ctx context.Context, exec DBTX, it domain.StockWriteOffItemInput, outletID int, newestFirst bool) (decimal.Decimal, error) {
 	var raw string
-	err := exec.QueryRow(ctx, `SELECT CASE WHEN SUM(quantity_remaining) > 0
-		THEN ROUND(SUM(quantity_remaining * unit_cost) / SUM(quantity_remaining), 4) ELSE 0 END::text
-		FROM inventory.valuation_layers
-		WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
-		  AND ((item_type = 'PRODUCT' AND product_id = $3) OR (item_type = 'INGREDIENT' AND ingredient_id = $4))`,
-		outletID, it.BatchID, it.ProductID, it.IngredientID).Scan(&raw)
+	var err error
+	if newestFirst {
+		err = exec.QueryRow(ctx, `SELECT COALESCE(unit_cost, 0)::text
+			FROM inventory.valuation_layers
+			WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
+			  AND ((item_type = 'PRODUCT' AND product_id = $3) OR (item_type = 'INGREDIENT' AND ingredient_id = $4))
+			ORDER BY received_at DESC NULLS LAST, created_at DESC
+			LIMIT 1`,
+			outletID, it.BatchID, it.ProductID, it.IngredientID).Scan(&raw)
+	} else {
+		err = exec.QueryRow(ctx, `SELECT CASE WHEN SUM(quantity_remaining) > 0
+			THEN ROUND(SUM(quantity_remaining * unit_cost) / SUM(quantity_remaining), 4) ELSE 0 END::text
+			FROM inventory.valuation_layers
+			WHERE outlet_id = $1 AND batch_id = $2::uuid AND quantity_remaining > 0
+			  AND ((item_type = 'PRODUCT' AND product_id = $3) OR (item_type = 'INGREDIENT' AND ingredient_id = $4))`,
+			outletID, it.BatchID, it.ProductID, it.IngredientID).Scan(&raw)
+	}
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("hitung HPP batch: %w", err)
 	}
@@ -733,4 +792,56 @@ func (r *Repository) BatchForWriteOff(ctx context.Context, exec DBTX, batchID st
 	}
 	it.AvailableQuantity = atp
 	return &it, nil
+}
+
+// SupplierBillInfo is the snapshot of the supplier invoice needed to compute
+// proportional PPN on an automatic financial debit note.
+type SupplierBillInfo struct {
+	ID             string
+	SubtotalAmount decimal.Decimal
+	TaxAmount      decimal.Decimal
+	TotalAmount    decimal.Decimal
+	CreditedAmount decimal.Decimal
+	PaidAmount     decimal.Decimal
+	RemainingTax   decimal.Decimal
+	RemainingValue decimal.Decimal
+}
+
+// SupplierBillForGoodsReceipt returns the latest active GOODS supplier invoice
+// for the purchase order behind a goods receipt, if any.
+func (r *Repository) SupplierBillForGoodsReceipt(ctx context.Context, exec DBTX, goodsReceiptID string) (*SupplierBillInfo, error) {
+	var info SupplierBillInfo
+	var subtotal, tax, total, credited, paid, remainingTax, remainingValue string
+	err := exec.QueryRow(ctx, `SELECT vb.id::text, vb.subtotal_amount::text, vb.tax_amount::text,
+		vb.total_amount::text, vb.credited_amount::text, vb.paid_amount::text,
+		GREATEST(vb.tax_amount - COALESCE((
+			SELECT SUM(dn.tax_amount) FROM purchasing.debit_notes dn
+			WHERE dn.vendor_bill_id = vb.id AND dn.status <> 'CANCELLED'
+		), 0), 0)::text,
+		GREATEST(vb.total_amount - vb.paid_amount - GREATEST(vb.credited_amount, COALESCE((
+			SELECT SUM(dn.total_amount) FROM purchasing.debit_notes dn
+			WHERE dn.vendor_bill_id = vb.id AND dn.status <> 'CANCELLED'
+		), 0)), 0)::text
+		FROM purchasing.goods_receipts gr
+		JOIN purchasing.purchase_orders po ON po.id = gr.purchase_order_id
+		JOIN purchasing.vendor_bills vb ON vb.purchase_order_id = po.id
+		WHERE gr.id = $1::uuid
+		  AND vb.payment_status <> 'CANCELLED'
+		  AND COALESCE(vb.bill_type, 'GOODS') = 'GOODS'
+		ORDER BY vb.created_at DESC LIMIT 1`, goodsReceiptID).
+		Scan(&info.ID, &subtotal, &tax, &total, &credited, &paid, &remainingTax, &remainingValue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil faktur pemasok untuk nota debit: %w", err)
+	}
+	info.SubtotalAmount = dec(subtotal)
+	info.TaxAmount = dec(tax)
+	info.TotalAmount = dec(total)
+	info.CreditedAmount = dec(credited)
+	info.PaidAmount = dec(paid)
+	info.RemainingTax = dec(remainingTax)
+	info.RemainingValue = dec(remainingValue)
+	return &info, nil
 }

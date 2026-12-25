@@ -98,19 +98,19 @@ type ShiftSwap struct {
 }
 
 type AttendanceLog struct {
-	ID                string    `json:"id"`
-	EmployeeID        string    `json:"employee_id"`
-	EmployeeName      *string   `json:"employee_name,omitempty"`
-	OutletID          *int      `json:"outlet_id"`
-	WorkLocationID    *string   `json:"work_location_id"`
-	LogType           string    `json:"log_type"`
-	LoggedAt          time.Time `json:"logged_at"`
-	Latitude          *float64  `json:"latitude"`
-	Longitude         *float64  `json:"longitude"`
-	PhotoURL          *string   `json:"photo_url"`
-	DeviceID          *int      `json:"device_id"`
-	IsWithinGeofence  *bool     `json:"is_within_geofence"`
-	CreatedAt         time.Time `json:"created_at"`
+	ID               string    `json:"id"`
+	EmployeeID       string    `json:"employee_id"`
+	EmployeeName     *string   `json:"employee_name,omitempty"`
+	OutletID         *int      `json:"outlet_id"`
+	WorkLocationID   *string   `json:"work_location_id"`
+	LogType          string    `json:"log_type"`
+	LoggedAt         time.Time `json:"logged_at"`
+	Latitude         *float64  `json:"latitude"`
+	Longitude        *float64  `json:"longitude"`
+	PhotoURL         *string   `json:"photo_url"`
+	DeviceID         *int      `json:"device_id"`
+	IsWithinGeofence *bool     `json:"is_within_geofence"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type DailyAttendance struct {

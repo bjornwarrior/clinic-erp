@@ -697,4 +697,52 @@ test.describe.serial('Modul Limbah Medis B3 & Pemusnahan Stok Sprint 3.4', () =>
     expect(visibleText).not.toMatch(/\b[a-z]+_[a-z]+\b/i)
     expect(visibleText).not.toContain('{"')
   })
+
+  test('Pensiun perangkat menulis buku limbah B3 jenis e-waste', async ({ page }) => {
+    const stamp = Date.now().toString().slice(-8)
+    const deviceCode = `E2E-DEV-RET-${stamp}`
+    const serial = `E2E-SN-RET-${stamp}`
+    psql(`
+      DELETE FROM waste.clinical_waste_logs WHERE source_document_number LIKE 'E2E-DEV-RET-%';
+      DELETE FROM master.devices WHERE device_code LIKE 'E2E-DEV-RET-%';
+    `)
+    psql(`INSERT INTO master.devices
+            (outlet_id, device_code, device_name, device_type, serial_number, operational_status, is_active)
+          VALUES (${OUTLET_ID}, '${deviceCode}', 'E2E Perangkat Pensiun', 'MEDICAL', '${serial}', 'AVAILABLE', true);`)
+
+    await signIn(page)
+    await page.goto('/master/devices')
+    await expect(page.getByRole('heading', { name: 'Perangkat & Alat Klinik' })).toBeVisible()
+    await page.getByLabel('Cari perangkat').fill(deviceCode)
+    const row = page.getByRole('row', { name: new RegExp(deviceCode) })
+    await expect(row).toBeVisible({ timeout: 15_000 })
+    await row.getByRole('button', { name: 'Pensiunkan' }).click()
+
+    const retireDialog = page.getByRole('dialog').filter({ hasText: 'Pensiunkan Perangkat' }).last()
+    await expect(retireDialog).toBeVisible()
+    const wasteSelect = retireDialog.getByLabel('Jenis limbah')
+    await expect(wasteSelect.locator('option').first()).toBeAttached()
+    const wasteTypeId = await wasteSelect.locator('option').nth(1).getAttribute('value')
+    expect(wasteTypeId).toBeTruthy()
+    await wasteSelect.selectOption(String(wasteTypeId))
+    await retireDialog.getByLabel('Berat limbah (kg)').fill('2.5')
+    await retireDialog.getByLabel('Catatan pensiun').fill(`E2E pensiun perangkat ${stamp}`)
+    await retireDialog.getByRole('button', { name: 'Pensiunkan Perangkat' }).click()
+
+    await expect(
+      page.getByText('Perangkat dipensiunkan dan tercatat pada buku limbah B3.', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 })
+    expect(
+      psql(`SELECT operational_status || '|' || is_active FROM master.devices WHERE device_code = '${deviceCode}';`),
+    ).toBe('RETIRED|false')
+    expect(
+      psql(`SELECT source_type || '|' || weight_kilogram::text || '|' || waste_type_id::text
+              FROM waste.clinical_waste_logs WHERE source_document_number = '${deviceCode}';`),
+    ).toBe(`DEVICE_RETIREMENT|2.5000|${wasteTypeId}`)
+
+    psql(`
+      DELETE FROM waste.clinical_waste_logs WHERE source_document_number = '${deviceCode}';
+      DELETE FROM master.devices WHERE device_code = '${deviceCode}';
+    `)
+  })
 })

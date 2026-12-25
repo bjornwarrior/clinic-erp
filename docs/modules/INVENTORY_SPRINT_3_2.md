@@ -308,3 +308,69 @@ flowchart LR
 - UI `/inventory/opname`: tiga kolom numerik, kolom **Total Fisik** dan **Selisih** terhitung, banner hasil posting berisi tautan `WOF-...` ke `/waste/write-offs?search=...`.
 
 Pengujian: `TestStockOpnameDamageAndExpiryCreateWriteOff` (Go) dan skenario Playwright `stock opname splits damaged units into a submitted write-off without an adjustment` — PASS.
+
+## 13. Siklus Perangkat (DEVICE) pada Permintaan Barang & Transfer (Gelombang 2)
+
+Permintaan barang kini menerima baris **DEVICE** di samping `PRODUCT` dan `INGREDIENT`. Baris perangkat membawa metadata spesifikasi (jenis, nama, merek, model) dan opsional `reference_device_id` untuk menyalin spesifikasi unit yang sudah terdaftar. Perangkat tidak memiliki batch/saldo kuantitas; setiap unit fisik dilacak melalui `master.devices`.
+
+```mermaid
+sequenceDiagram
+    participant Cabang
+    participant Triage
+    participant Transfer
+    participant POD
+    Cabang->>Triage: IR DEVICE (spesifikasi + unit acuan)
+    alt Stok unit tersedia
+        Triage->>Transfer: Buat transfer + kunci unit AVAILABLE
+        Note over Transfer: device IN_TRANSIT, stock_transfer_items.device_id
+        Transfer->>POD: Kirim & terima
+        alt Unit baik
+            POD->>POD: outlet_id = cabang peminta, AVAILABLE
+        else Unit rusak
+            POD->>POD: MAINTENANCE + WOF e-waste non-stok
+        end
+    else Perlu pengadaan
+        Triage->>Triage: Teruskan metadata ke PR
+    end
+```
+
+- **Item Request:** `inventory.item_request_items` menyimpan `device_type`, `device_name`, `device_brand`, `device_model`, dan `reference_device_id`; UI menyediakan tombol **Tambah Perangkat** serta pemilih **Spesifikasi Acuan** yang menyalin data perangkat eksisting.
+- **Triage:** daftar menampilkan Real ATP berupa jumlah unit `AVAILABLE` di cabang sumber. Jalur transfer mengunci unit konkret (satu baris transfer per unit, kuantitas 1), mengisi `stock_transfer_items.device_id`, dan mengubah status perangkat menjadi `IN_TRANSIT`. Jalur pengadaan meneruskan seluruh metadata perangkat ke `purchasing.purchase_request_items` (tunggal maupun massal).
+- **Penerimaan transfer:** unit baik dipindahkan ke cabang peminta sebagai `AVAILABLE`; unit rusak menjadi `MAINTENANCE` dan otomatis membuka WOF non-stok (`deducts_inventory = false`, `source_type = DELIVERY_POD`) dengan baris `device_id` pada `waste.stock_write_off_items`.
+
+Pengujian Go: `TestDeviceProcurementGrantsRegisteredUnits`, `TestDeviceTransitTriageMovesUnitToBranch`, dan `TestDeviceTransitDamageCreatesMaintenanceWriteOff` — PASS.
+
+## 14. Dukungan DEVICE pada Transfer Manual & Buku Mutasi (Gelombang 2 — Desember 2026)
+
+Perangkat tidak memiliki batch maupun saldo kuantitas, sehingga transfer dan mutasi manual tidak boleh memakai jalur produk. Migrasi `20261221120000_inventory_movements_device_support` memperluas ledger agar setiap perpindahan unit fisik tercatat sebagai baris `item_type = 'DEVICE'` dengan `quantity = 1` dan FK `device_id` ke `master.devices`.
+
+### 14.1 Skema
+- `inventory.stock_movements.movement_type` menerima nilai baru `ROOM_RELOCATION`, `MAINTENANCE_OUT`, `MAINTENANCE_IN`, dan `ADJUSTMENT_IN` (selain tipe stok yang sudah ada).
+- `inventory.stock_movement_details` menerima `item_type = 'DEVICE'` + kolom `device_id INT REFERENCES master.devices(id)` dengan `ON DELETE RESTRICT`; constraint eksklusif memastikan baris DEVICE tidak mengisi `product_id`/`ingredient_id`/`batch_id`, dan sebaliknya baris stok tidak mengisi `device_id`.
+- Baris DEVICE **tidak pernah** menyentuh `inventory.batch_stocks`, `inventory.product_stocks`, `inventory.valuation_layers`, atau `stock_deltas`.
+
+### 14.2 Transfer Manual
+- `GET /inventory/transfers` dan detail kini mengembalikan `item_type`, `device_id`, `device_code`, `device_name`, `device_type`, `serial_number` per baris.
+- Form **Buat Pengajuan Transfer** memiliki **Tambah Perangkat** dengan pemilih unit yang hanya memuat perangkat `AVAILABLE` di cabang asal. Kuantitas terkunci **1 unit** per perangkat dan unit yang sudah dipilih tidak dapat dipilih dua kali.
+- `CreateTransfer` menolak perangkat yang bukan milik cabang asal, berstatus `IN_TRANSIT`/`RETIRED`, atau duplikat; unit langsung dikunci menjadi `IN_TRANSIT` dalam transaksi yang sama.
+- `ApproveTransfer` mengunci reservasi unit; `ShipTransfer` menulis mutasi `TRANSFER_OUT` dan `ReceiveTransfer` menulis `TRANSFER_IN` dengan `reference_number` = nomor transfer.
+- Penerimaan menyediakan kondisi **Baik**/**Rusak** per unit. Unit **Rusak** menjadi `MAINTENANCE` dan otomatis membuat WOF non-stok (`deducts_inventory = false`, `source_type = DELIVERY_POD`) berbaris `device_id`.
+
+### 14.3 Mutasi Manual
+- `POST /inventory/movements` menerima `items[]` DEVICE (`item_type`, `device_id`, `room_id`, `quantity = 1`). Service menolak campuran tipe: baris DEVICE tidak boleh memakai tipe mutasi stok (`ADJUSTMENT`, `IN`, `OUT`, dll.), dan baris stok tidak boleh memakai tipe aksi perangkat.
+- Aksi perangkat yang didukung:
+  - **Pindah Ruangan** (`ROOM_RELOCATION`): ruangan tujuan wajib berada di cabang aktif dan berbeda dari ruangan saat ini; `master.devices.room_id` diperbarui.
+  - **Keluar Perawatan** (`MAINTENANCE_OUT`): menolak unit yang sudah `MAINTENANCE`.
+  - **Kembali dari Perawatan** (`MAINTENANCE_IN`): hanya untuk unit `MAINTENANCE`, status kembali `AVAILABLE` beserta ruangan opsional.
+  - **Penyesuaian Masuk** (`ADJUSTMENT_IN`): status menjadi `AVAILABLE` + ruangan opsional.
+- Perangkat wajib milik cabang yang dipilih dan tidak berstatus `IN_TRANSIT`/`RETIRED`.
+- `GET /inventory/movements` menerima filter `item_type=DEVICE` dan pencarian kode/nama/nomor seri perangkat; respons memuat `device_code`, `device_name`, `device_type`, `serial_number`, `room_name`, dan `brand`/`model_name` pada rincian baris.
+
+### 14.4 Antarmuka
+- `/inventory/movements`: dropdown **Jenis Item** (Produk / Bahan Baku / Perangkat), kolom perangkat pada rincian baris yang dapat diperluas, modal **Catat Mutasi** dengan pemilih perangkat (status mengikuti aksi: `AVAILABLE` atau `MAINTENANCE`), dropdown ruangan dari cabang aktif, kuantitas terkunci 1, serta label aksi perangkat berbahasa Indonesia.
+- `/inventory/transfers`: badge **Perangkat**, ringkasan `kode · jenis · S/N` dan `1 unit` pada baris transfer, kolom perangkat pada detail, serta pemilih kondisi Baik/Rusak saat penerimaan.
+- Surat jalan transfer (`TransferShipmentModal`) meneruskan `device_id` dan menampilkan nomor seri perangkat, bukan batch/kedaluwarsa.
+
+### 14.5 Pengujian
+- Go: `TestDeviceManualTransferWritesStockMovements` (buat → setujui → kirim → terima, termasuk penerimaan rusak → `MAINTENANCE` + WOF), `TestDeviceManualMovementRoomAndMaintenance` (pindah ruangan, keluar/kembali perawatan, penyesuaian, filter `item_type=DEVICE`, pencarian kode, dan penolakan tipe mutasi campuran) — PASS.
+- Playwright `inventory-module.spec.ts`: skenario **manual DEVICE transfer locks the unit, ships, and receives it as available** dan **manual DEVICE movement records a room relocation and is filterable by item type** PASS; fixture perangkat/ruangan dibersihkan di akhir skenario.

@@ -8,31 +8,31 @@ import (
 
 // Core Employee & PII (SSOT)
 type Employee struct {
-	ID               string     `json:"id"`
-	EmployeeNumber   string     `json:"employee_number"`
-	UserID           *string    `json:"user_id"`
-	Username         *string    `json:"username,omitempty"`
-	CompanyID        int        `json:"company_id"`
-	CompanyName      *string    `json:"company_name,omitempty"`
-	HomeOutletID     *int       `json:"home_outlet_id"`
-	HomeOutletCode   *string    `json:"home_outlet_code,omitempty"`
-	HomeOutletName   *string    `json:"home_outlet_name,omitempty"`
-	FullName         string     `json:"full_name"`
-	LegalName        *string    `json:"legal_name"`
-	Nickname         *string    `json:"nickname"`
-	BirthDate        *string    `json:"birth_date"`
-	Gender           *string    `json:"gender"`
-	MaritalStatus    *string    `json:"marital_status"`
-	PhotoURL         *string    `json:"photo_url"`
-	ImageURLPerson   *string    `json:"image_url_person"`
-	Email            *string    `json:"email"`
-	PhoneNumber      *string    `json:"phone_number"`
-	EmploymentStatus string     `json:"employment_status"`
-	JoinedAt         *string    `json:"joined_at"`
-	ResignedAt       *string    `json:"resigned_at"`
-	IsActive         bool       `json:"is_active"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID               string    `json:"id"`
+	EmployeeNumber   string    `json:"employee_number"`
+	UserID           *string   `json:"user_id"`
+	Username         *string   `json:"username,omitempty"`
+	CompanyID        int       `json:"company_id"`
+	CompanyName      *string   `json:"company_name,omitempty"`
+	HomeOutletID     *int      `json:"home_outlet_id"`
+	HomeOutletCode   *string   `json:"home_outlet_code,omitempty"`
+	HomeOutletName   *string   `json:"home_outlet_name,omitempty"`
+	FullName         string    `json:"full_name"`
+	LegalName        *string   `json:"legal_name"`
+	Nickname         *string   `json:"nickname"`
+	BirthDate        *string   `json:"birth_date"`
+	Gender           *string   `json:"gender"`
+	MaritalStatus    *string   `json:"marital_status"`
+	PhotoURL         *string   `json:"photo_url"`
+	ImageURLPerson   *string   `json:"image_url_person"`
+	Email            *string   `json:"email"`
+	PhoneNumber      *string   `json:"phone_number"`
+	EmploymentStatus string    `json:"employment_status"`
+	JoinedAt         *string   `json:"joined_at"`
+	ResignedAt       *string   `json:"resigned_at"`
+	IsActive         bool      `json:"is_active"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type EmployeePersonalDetail struct {
@@ -111,21 +111,21 @@ type EmploymentType struct {
 }
 
 type EmployeeAssignment struct {
-	ID           string    `json:"id"`
-	EmployeeID   string    `json:"employee_id"`
-	OutletID     int       `json:"outlet_id"`
-	OutletCode   *string   `json:"outlet_code,omitempty"`
-	OutletName   *string   `json:"outlet_name,omitempty"`
-	PositionID   int       `json:"position_id"`
-	PositionName *string   `json:"position_name,omitempty"`
-	JobLevelID   *int      `json:"job_level_id"`
-	JobLevelName *string   `json:"job_level_name,omitempty"`
-	IsPrimary    bool      `json:"is_primary"`
-	EffectiveFrom string   `json:"effective_from"`
-	EffectiveTo   *string  `json:"effective_to"`
-	IsActive     bool      `json:"is_active"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID            string    `json:"id"`
+	EmployeeID    string    `json:"employee_id"`
+	OutletID      int       `json:"outlet_id"`
+	OutletCode    *string   `json:"outlet_code,omitempty"`
+	OutletName    *string   `json:"outlet_name,omitempty"`
+	PositionID    int       `json:"position_id"`
+	PositionName  *string   `json:"position_name,omitempty"`
+	JobLevelID    *int      `json:"job_level_id"`
+	JobLevelName  *string   `json:"job_level_name,omitempty"`
+	IsPrimary     bool      `json:"is_primary"`
+	EffectiveFrom string    `json:"effective_from"`
+	EffectiveTo   *string   `json:"effective_to"`
+	IsActive      bool      `json:"is_active"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type EmployeeContract struct {
@@ -170,19 +170,19 @@ type MedicalPractitionerDetail struct {
 }
 
 type PractitionerScheduleConfig struct {
-	ID              string           `json:"id"`
-	EmployeeID      string           `json:"employee_id"`
-	EmployeeName    *string          `json:"employee_name,omitempty"`
-	OutletID        int              `json:"outlet_id"`
-	OutletName      *string          `json:"outlet_name,omitempty"`
-	MaxDailySlots   int              `json:"max_daily_slots"`
-	MaxWeeklyHours  *decimal.Decimal `json:"max_weekly_hours"`
-	DayOfWeek       *int16           `json:"day_of_week"`
-	StartTime       *string          `json:"start_time"`
-	EndTime         *string          `json:"end_time"`
-	IsActive        bool             `json:"is_active"`
-	CreatedAt       time.Time        `json:"created_at"`
-	UpdatedAt       time.Time        `json:"updated_at"`
+	ID             string           `json:"id"`
+	EmployeeID     string           `json:"employee_id"`
+	EmployeeName   *string          `json:"employee_name,omitempty"`
+	OutletID       int              `json:"outlet_id"`
+	OutletName     *string          `json:"outlet_name,omitempty"`
+	MaxDailySlots  int              `json:"max_daily_slots"`
+	MaxWeeklyHours *decimal.Decimal `json:"max_weekly_hours"`
+	DayOfWeek      *int16           `json:"day_of_week"`
+	StartTime      *string          `json:"start_time"`
+	EndTime        *string          `json:"end_time"`
+	IsActive       bool             `json:"is_active"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
 }
 
 type EmployeeCertification struct {
@@ -243,17 +243,16 @@ type EmployeeScheduleConfig struct {
 	UpdatedAt        time.Time        `json:"updated_at"`
 }
 
-
 type PractitionerEligibilityResult struct {
-	Eligible         bool                        `json:"eligible"`
-	Reason           string                      `json:"reason"`
-	EmployeeID       string                      `json:"employee_id"`
-	TargetDate       string                      `json:"target_date"`
-	OutletID         *int                        `json:"outlet_id,omitempty"`
-	SIPLegalStatus   string                      `json:"sip_legal_status"`
-	OnLeave          bool                        `json:"on_leave"`
-	ScheduledShifts  []WorkSchedule              `json:"scheduled_shifts"`
-	CapacityConfigs  []PractitionerScheduleConfig `json:"capacity_configs"`
+	Eligible        bool                         `json:"eligible"`
+	Reason          string                       `json:"reason"`
+	EmployeeID      string                       `json:"employee_id"`
+	TargetDate      string                       `json:"target_date"`
+	OutletID        *int                         `json:"outlet_id,omitempty"`
+	SIPLegalStatus  string                       `json:"sip_legal_status"`
+	OnLeave         bool                         `json:"on_leave"`
+	ScheduledShifts []WorkSchedule               `json:"scheduled_shifts"`
+	CapacityConfigs []PractitionerScheduleConfig `json:"capacity_configs"`
 }
 
 // Compensation, Performance & Offboarding
@@ -379,25 +378,25 @@ type EmployeeTermination struct {
 
 // Composite Employee Workspace View & Requests
 type EmployeeProfileBundle struct {
-	Employee      Employee                   `json:"employee"`
-	Personal      *EmployeePersonalDetail    `json:"personal_detail"`
-	Addresses     []EmployeeAddress          `json:"addresses"`
-	Families      []EmployeeFamily           `json:"families"`
-	RecommendedPTKP string                   `json:"recommended_ptkp"`
-	Assignments   []EmployeeAssignment       `json:"assignments"`
-	Contracts     []EmployeeContract         `json:"contracts"`
-	Medical       *MedicalPractitionerDetail `json:"medical_detail"`
-	Certifications []EmployeeCertification   `json:"certifications"`
-	Educations    []EmployeeEducation        `json:"educations"`
-	WorkExperiences []EmployeeWorkExperience `json:"work_experiences"`
-	EmployeeScheduleConfigs []EmployeeScheduleConfig `json:"employee_schedule_configs"`
+	Employee                    Employee                     `json:"employee"`
+	Personal                    *EmployeePersonalDetail      `json:"personal_detail"`
+	Addresses                   []EmployeeAddress            `json:"addresses"`
+	Families                    []EmployeeFamily             `json:"families"`
+	RecommendedPTKP             string                       `json:"recommended_ptkp"`
+	Assignments                 []EmployeeAssignment         `json:"assignments"`
+	Contracts                   []EmployeeContract           `json:"contracts"`
+	Medical                     *MedicalPractitionerDetail   `json:"medical_detail"`
+	Certifications              []EmployeeCertification      `json:"certifications"`
+	Educations                  []EmployeeEducation          `json:"educations"`
+	WorkExperiences             []EmployeeWorkExperience     `json:"work_experiences"`
+	EmployeeScheduleConfigs     []EmployeeScheduleConfig     `json:"employee_schedule_configs"`
 	PractitionerScheduleConfigs []PractitionerScheduleConfig `json:"practitioner_schedule_configs"`
-	ActiveSalary  *EmployeeSalary            `json:"active_salary"`
-	Salaries      []EmployeeSalary           `json:"salaries"`
-	Allowances    []EmployeeAllowance        `json:"allowances"`
-	Appraisals    []PerformanceAppraisal     `json:"appraisals"`
-	Disciplinary  []DisciplinaryAction       `json:"disciplinary_actions"`
-	Termination   *EmployeeTermination       `json:"termination"`
+	ActiveSalary                *EmployeeSalary              `json:"active_salary"`
+	Salaries                    []EmployeeSalary             `json:"salaries"`
+	Allowances                  []EmployeeAllowance          `json:"allowances"`
+	Appraisals                  []PerformanceAppraisal       `json:"appraisals"`
+	Disciplinary                []DisciplinaryAction         `json:"disciplinary_actions"`
+	Termination                 *EmployeeTermination         `json:"termination"`
 }
 
 type ListEmployeeFilter struct {

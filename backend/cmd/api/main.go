@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/username/project-erp/backend/internal/config"
+	accountinghandler "github.com/username/project-erp/backend/internal/modules/accounting/handler"
 	attendhandler "github.com/username/project-erp/backend/internal/modules/attendance/handler"
 	deliveryhandler "github.com/username/project-erp/backend/internal/modules/delivery/handler"
 	hrhandler "github.com/username/project-erp/backend/internal/modules/hr/handler"
@@ -26,6 +27,7 @@ import (
 	supplychainhandler "github.com/username/project-erp/backend/internal/modules/supplychain/handler"
 	wastehandler "github.com/username/project-erp/backend/internal/modules/waste/handler"
 	"github.com/username/project-erp/backend/internal/platform/database"
+	"github.com/username/project-erp/backend/internal/shared/evidence"
 	"github.com/username/project-erp/backend/internal/shared/response"
 	"golang.org/x/time/rate"
 )
@@ -124,6 +126,7 @@ func main() {
 
 	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
+	accountinghandler.RegisterRoutes(v1, dbPool, iamService)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService)
 	inventoryhandler.RegisterRoutes(v1, dbPool, iamService)
@@ -131,6 +134,7 @@ func main() {
 	deliveryhandler.RegisterRoutes(v1, dbPool, iamService)
 	supplychainhandler.RegisterRoutes(v1, dbPool, iamService)
 	wastehandler.RegisterRoutes(v1, dbPool, iamService)
+	evidence.RegisterRoutes(v1, iamService)
 
 	// Reservation auto-release worker: expires stale stock locks every 5 minutes.
 	inventoryService := inventoryservice.New(inventoryrepository.New(dbPool))

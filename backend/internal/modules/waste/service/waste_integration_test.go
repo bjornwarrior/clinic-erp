@@ -66,6 +66,7 @@ type wasteHarness struct {
 	prevProductType    *int
 	prevVendorFlagged  bool
 	prevVendorLicense  *string
+	ownedProduct       bool
 }
 
 func newWasteHarness(t *testing.T) *wasteHarness {
@@ -86,14 +87,22 @@ func newWasteHarness(t *testing.T) *wasteHarness {
 		WHERE o.is_active = true ORDER BY o.id LIMIT 1`).Scan(&h.fix.OutletID, &h.fix.CompanyID); err != nil {
 		t.Fatalf("cari cabang: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT p.id, p.name, p.unit_id, COALESCE(u.code, ''),
-		p.requires_empty_container_return, p.default_waste_type_id
-		FROM master.products p
-		JOIN master.units u ON u.id = p.unit_id
-		WHERE p.is_active = true ORDER BY p.id LIMIT 1`).
-		Scan(&h.fix.ProductID, &h.fix.ProductName, &h.fix.UnitID, &h.fix.UnitCode,
-			&h.prevProductFlagged, &h.prevProductType); err != nil {
-		t.Fatalf("cari produk: %v", err)
+	// Buat produk khusus per harness agar saldo product_stocks tidak bertabrakan
+	// dengan paket uji lain yang berjalan paralel dan memakai produk pertama.
+	if err := pool.QueryRow(ctx, `SELECT id FROM master.units ORDER BY id LIMIT 1`).Scan(&h.fix.UnitID); err != nil {
+		t.Fatalf("cari satuan: %v", err)
+	}
+	h.fix.ProductName = "Produk Uji Pemusnahan " + h.stamp
+	if err := pool.QueryRow(ctx, `INSERT INTO master.products
+		(sku, name, unit_id, product_type, is_active, is_tracked_batch, requires_empty_container_return)
+		VALUES ($1, $2, $3, 'RETAIL', true, true, false)
+		RETURNING id`,
+		"TST-WOF-"+h.stamp, h.fix.ProductName, h.fix.UnitID).Scan(&h.fix.ProductID); err != nil {
+		t.Fatalf("buat produk uji: %v", err)
+	}
+	h.ownedProduct = true
+	if err := pool.QueryRow(ctx, `SELECT code FROM master.units WHERE id = $1`, h.fix.UnitID).Scan(&h.fix.UnitCode); err != nil {
+		t.Fatalf("baca kode satuan: %v", err)
 	}
 	if err := pool.QueryRow(ctx, `SELECT id, vendor_code FROM master.vendors
 		WHERE is_active = true ORDER BY id LIMIT 1`).Scan(&h.fix.VendorID, new(string)); err != nil {
@@ -127,6 +136,9 @@ func newWasteHarness(t *testing.T) *wasteHarness {
 			VALUES ('PRODUCT', $1, $2, 'MAIN', 0, 0)`, h.fix.ProductID, h.fix.OutletID); err != nil {
 			t.Fatalf("buat saldo cabang uji: %v", err)
 		}
+		h.fix.UnitCode = ""
+		h.prevStockQty = "0"
+		h.prevStockReserved = "0"
 	}
 
 	h.fix.BatchNumber = "BT-WOF-" + h.stamp
@@ -177,6 +189,24 @@ func (h *wasteHarness) cleanup(t *testing.T) {
 		OR (source_type = 'STOCK_WRITE_OFF' AND source_document_id IN (` + wofSub + `))`
 	rekSub := `SELECT id FROM waste.empty_container_reconciliations WHERE discrepancy_notes LIKE '%' || $1 || '%'`
 
+	journalRows, journalErr := h.pool.Query(ctx, `SELECT id::text FROM accounting.journal_entries
+		WHERE source_document_type = 'STOCK_WRITE_OFF' AND source_document_id IN (`+wofSub+`)`, h.stamp)
+	if journalErr == nil {
+		var journalIDs []string
+		for journalRows.Next() {
+			var id string
+			if journalRows.Scan(&id) == nil {
+				journalIDs = append(journalIDs, id)
+			}
+		}
+		journalRows.Close()
+		if len(journalIDs) > 0 {
+			_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.journal_entry_lines WHERE journal_entry_id = ANY($1::uuid[])`, journalIDs)
+			_, _ = h.pool.Exec(ctx, `UPDATE accounting.journal_entries SET reversal_of_entry_id = NULL WHERE reversal_of_entry_id = ANY($1::uuid[])`, journalIDs)
+			_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.accounting_audit_logs WHERE entity_type = 'JOURNAL_ENTRY' AND entity_id = ANY($1::text[])`, journalIDs)
+			_, _ = h.pool.Exec(ctx, `DELETE FROM accounting.journal_entries WHERE id = ANY($1::uuid[])`, journalIDs)
+		}
+	}
 	_, _ = h.pool.Exec(ctx, `DELETE FROM waste.waste_audit_logs WHERE entity_id IN (`+wofSub+`)
 		OR entity_id IN (`+manifestSub+`) OR entity_id IN (`+logSub+`) OR entity_id IN (`+rekSub+`)`, h.stamp, plate)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM waste.waste_manifest_items WHERE waste_manifest_id IN (`+manifestSub+`)`, h.stamp, plate)
@@ -203,9 +233,13 @@ func (h *wasteHarness) cleanup(t *testing.T) {
 			WHERE item_type = 'PRODUCT' AND product_id = $1 AND outlet_id = $2 AND location_code = 'MAIN'`,
 			h.fix.ProductID, h.fix.OutletID)
 	}
-	_, _ = h.pool.Exec(ctx, `UPDATE master.products
-		SET requires_empty_container_return = $2, default_waste_type_id = $3, updated_at = NOW()
-		WHERE id = $1`, h.fix.ProductID, h.prevProductFlagged, h.prevProductType)
+	if h.ownedProduct {
+		_, _ = h.pool.Exec(ctx, `DELETE FROM master.products WHERE id = $1`, h.fix.ProductID)
+	} else {
+		_, _ = h.pool.Exec(ctx, `UPDATE master.products
+			SET requires_empty_container_return = $2, default_waste_type_id = $3, updated_at = NOW()
+			WHERE id = $1`, h.fix.ProductID, h.prevProductFlagged, h.prevProductType)
+	}
 	_, _ = h.pool.Exec(ctx, `UPDATE master.vendors
 		SET is_hazardous_waste_transporter = $2, environmental_license_number = $3, updated_at = NOW()
 		WHERE id = $1`, h.fix.VendorID, h.prevVendorFlagged, h.prevVendorLicense)
@@ -309,6 +343,20 @@ func TestWriteOffLifecycleLocksRealATPAndConsumesFIFOValuation(t *testing.T) {
 	}
 	if claim.TotalLoss.String() != "550000" {
 		t.Fatalf("kerugian final harus 550000 (FIFO 4x100.000 + 1x150.000), dapat %s", claim.TotalLoss)
+	}
+	var wofDebitAcc, wofCreditAcc, wofDebit, wofCredit string
+	if err := h.pool.QueryRow(ctx, `SELECT da.account_code, ca.account_code, dl.debit_amount::text, cl.credit_amount::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
+		JOIN master.chart_of_accounts da ON da.id = dl.account_id
+		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
+		JOIN master.chart_of_accounts ca ON ca.id = cl.account_id
+		WHERE je.source_document_type = 'STOCK_WRITE_OFF' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'WRITE_OFF_APPROVE'`, wofID).Scan(&wofDebitAcc, &wofCreditAcc, &wofDebit, &wofCredit); err != nil {
+		t.Fatalf("baca jurnal pemusnahan: %v", err)
+	}
+	if wofDebitAcc != "5100" || wofCreditAcc != "1101" || wofDebit != "550000.0000" || wofCredit != "550000.0000" {
+		t.Fatalf("jurnal pemusnahan salah: debit %s %s, kredit %s %s", wofDebitAcc, wofDebit, wofCreditAcc, wofCredit)
 	}
 
 	var batchQty string

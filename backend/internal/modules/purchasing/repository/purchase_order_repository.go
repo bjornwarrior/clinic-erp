@@ -106,7 +106,11 @@ func (r *Repository) ListPurchaseOrders(ctx context.Context, f domain.PurchaseOr
 			JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
 			WHERE poi.purchase_order_id = po.id), ARRAY[]::varchar[]),
 		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
-		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
+		po.tax_amount::text, po.total_amount::text, po.status, po.shipment_id::text,
+		EXISTS (SELECT 1 FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED'),
+		(SELECT gr.id::text FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED' ORDER BY gr.created_at DESC LIMIT 1),
+		(SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED' ORDER BY gr.created_at DESC LIMIT 1),
+		COALESCE(po.expected_delivery_date::text, ''),
 		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
 		po.approved_by_user_id::text, au.full_name, po.approved_at,
 		(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al
@@ -140,7 +144,8 @@ func (r *Repository) ListPurchaseOrders(ctx context.Context, f domain.PurchaseOr
 		po.order_discount_amount::text, po.order_discount_percentage::text, po.early_payment_discount_percentage::text,
 		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
-		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(GREATEST(poi.quantity_ordered - COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0) - LEAST(COALESCE((SELECT SUM(gri.rejected_resolved_quantity) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0), COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		po.created_at, po.updated_at
 		` + purchaseOrderBase + " " + where + " ORDER BY " +
 		sortedClause(f.SortBy, f.SortDir, purchaseOrderSortColumns, "po.created_at DESC") +
@@ -165,17 +170,18 @@ func (r *Repository) ListPurchaseOrders(ctx context.Context, f domain.PurchaseOr
 func scanPurchaseOrderHeader(rows rowScanner) (*domain.PurchaseOrderRow, error) {
 	var row domain.PurchaseOrderRow
 	var expected string
-	var rate, subtotal, discount, tax, total, qtyOrdered, qtyReceived string
+	var rate, subtotal, discount, tax, total, qtyOrdered, qtyReceived, qtyRemaining string
 	var createdName, approvedID, approvedName, submittedName *string
 	var orderDiscount, orderDiscountPct, earlyDiscountPct string
 	if err := rows.Scan(&row.ID, &row.PurchaseOrderNumber, &row.VendorID, &row.VendorName,
 		&row.BuyerCompanyID, &row.CompanyName, &row.DestinationOutletID, &row.OutletName,
 		&row.PurchaseRequestID, &row.PurchaseRequestNumbers, &row.CurrencyCode, &rate, &subtotal, &discount,
-		&tax, &total, &row.Status, &expected, &row.PaymentTerms, &row.Notes,
+		&tax, &total, &row.Status, &row.ShipmentID, &row.HasActiveGRN, &row.GRNID, &row.GRNNumber,
+		&expected, &row.PaymentTerms, &row.Notes,
 		&row.CreatedByUserID, &createdName, &approvedID, &approvedName, &row.ApprovedAt,
 		&row.SubmittedAt, &submittedName, &row.CancelledAt, &row.RejectedReason, &row.ItemRequestNumbers,
 		&orderDiscount, &orderDiscountPct, &earlyDiscountPct,
-		&row.ItemCount, &qtyOrdered, &qtyReceived, &row.CreatedAt, &row.UpdatedAt); err != nil {
+		&row.ItemCount, &qtyOrdered, &qtyReceived, &qtyRemaining, &row.CreatedAt, &row.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if expected != "" {
@@ -195,6 +201,14 @@ func scanPurchaseOrderHeader(rows rowScanner) (*domain.PurchaseOrderRow, error) 
 	row.TotalAmount = dec(total)
 	row.TotalQuantityOrdered = dec(qtyOrdered)
 	row.TotalQuantityReceived = dec(qtyReceived)
+	row.TotalOrderedQty = row.TotalQuantityOrdered
+	row.TotalReceivedQty = row.TotalQuantityReceived
+	row.TotalRemainingQty = dec(qtyRemaining)
+	row.GrossAmount = row.SubtotalAmount.Add(row.DiscountAmount).Round(4)
+	row.ItemDiscountAmount = row.DiscountAmount.Sub(row.OrderDiscountAmount).Round(4)
+	if row.ItemDiscountAmount.LessThan(decimal.Zero) {
+		row.ItemDiscountAmount = decimal.Zero
+	}
 	return &row, nil
 }
 
@@ -207,7 +221,11 @@ func (r *Repository) GetPurchaseOrder(ctx context.Context, exec DBTX, id string)
 			JOIN purchasing.purchase_requests pr ON pr.id = pri.purchase_request_id
 			WHERE poi.purchase_order_id = po.id), ARRAY[]::varchar[]),
 		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
-		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
+		po.tax_amount::text, po.total_amount::text, po.status, po.shipment_id::text,
+		EXISTS (SELECT 1 FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED'),
+		(SELECT gr.id::text FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED' ORDER BY gr.created_at DESC LIMIT 1),
+		(SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED' ORDER BY gr.created_at DESC LIMIT 1),
+		COALESCE(po.expected_delivery_date::text, ''),
 		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
 		po.approved_by_user_id::text, au.full_name, po.approved_at,
 		(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al
@@ -241,7 +259,8 @@ func (r *Repository) GetPurchaseOrder(ctx context.Context, exec DBTX, id string)
 		po.order_discount_amount::text, po.order_discount_percentage::text, po.early_payment_discount_percentage::text,
 		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
-		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(GREATEST(poi.quantity_ordered - COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0) - LEAST(COALESCE((SELECT SUM(gri.rejected_resolved_quantity) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0), COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		po.created_at, po.updated_at
 		` + purchaseOrderBase + ` WHERE po.id = $1`
 	row, err := scanPurchaseOrderHeader(exec.QueryRow(ctx, query, id))
@@ -402,7 +421,7 @@ func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, ro
 
 	for i := range shipments {
 		iRows, err := exec.Query(ctx, `
-			SELECT si.item_type, si.product_id, si.ingredient_id, si.unit_id,
+			SELECT si.item_type, si.product_id, si.ingredient_id, si.device_id, si.unit_id,
 			       si.quantity_shipped::text, si.quantity_received::text, si.quantity_damaged::text
 			FROM delivery.shipment_items si
 			WHERE si.shipment_id = $1::uuid
@@ -414,7 +433,7 @@ func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, ro
 		for iRows.Next() {
 			var it domain.LinkedDeliveryShipmentItem
 			var qs, qr, qd string
-			if err := iRows.Scan(&it.ItemType, &it.ProductID, &it.IngredientID, &it.UnitID, &qs, &qr, &qd); err != nil {
+			if err := iRows.Scan(&it.ItemType, &it.ProductID, &it.IngredientID, &it.DeviceID, &it.UnitID, &qs, &qr, &qd); err != nil {
 				iRows.Close()
 				return err
 			}
@@ -436,11 +455,20 @@ func (r *Repository) hydrateOrderDeliveryInfo(ctx context.Context, exec DBTX, ro
 func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID string) ([]domain.PurchaseOrderItemRow, error) {
 	rows, err := exec.Query(ctx, `SELECT poi.id::text, poi.purchase_order_id::text, poi.purchase_request_item_id::text,
 		poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		poi.device_type, poi.device_name, poi.device_brand, poi.device_model, poi.reference_device_id,
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name),
 		poi.unit_id, u.code, u.name,
 		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
-		poi.tax_amount::text, poi.subtotal_amount::text, poi.quantity_received::text,
-		GREATEST(poi.quantity_ordered - poi.quantity_received, 0)::text, poi.buyer_company_id,
+		poi.tax_amount::text, poi.subtotal_amount::text,
+		COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)::text,
+		COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)::text,
+		COALESCE((SELECT SUM(gri.rejected_resolved_quantity) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)::text,
+		GREATEST(poi.quantity_ordered
+			- COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)
+			- LEAST(COALESCE((SELECT SUM(gri.rejected_resolved_quantity) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0),
+			          COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)::text,
+		poi.buyer_company_id,
 		COALESCE(p.weight_gram, i.weight_gram, 0)::text,
 		COALESCE(p.volume_cubic_centimeter, i.volume_cubic_centimeter, 0)::text,
 		poi.created_at, poi.updated_at
@@ -449,7 +477,7 @@ func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID 
 		LEFT JOIN master.products p ON p.id = poi.product_id
 		LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
 		WHERE poi.purchase_order_id = $1
-		ORDER BY COALESCE(p.name, i.name)`, orderID)
+		ORDER BY COALESCE(p.name, i.name, poi.device_name)`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item pesanan: %w", err)
 	}
@@ -457,11 +485,13 @@ func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID 
 	out := make([]domain.PurchaseOrderItemRow, 0)
 	for rows.Next() {
 		var item domain.PurchaseOrderItemRow
-		var qty, price, disc, rate, tax, subtotal, received, remaining, weight, volume string
+		var qty, price, disc, rate, tax, subtotal, accepted, rejected, settled, remaining, weight, volume string
 		if err := rows.Scan(&item.ID, &item.PurchaseOrderID, &item.PurchaseRequestItemID, &item.ItemType,
-			&item.ProductID, &item.IngredientID, &item.ItemCode, &item.ItemName,
+			&item.ProductID, &item.IngredientID,
+			&item.DeviceType, &item.DeviceName, &item.DeviceBrand, &item.DeviceModel, &item.ReferenceDeviceID,
+			&item.ItemCode, &item.ItemName,
 			&item.UnitID, &item.UnitCode, &item.UnitName, &qty, &price, &disc, &rate, &tax, &subtotal,
-			&received, &remaining, &item.BuyerCompanyID, &weight, &volume, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			&accepted, &rejected, &settled, &remaining, &item.BuyerCompanyID, &weight, &volume, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		item.QuantityOrdered = dec(qty)
@@ -470,7 +500,19 @@ func (r *Repository) purchaseOrderItems(ctx context.Context, exec DBTX, orderID 
 		item.TaxRate = dec(rate)
 		item.TaxAmount = dec(tax)
 		item.SubtotalAmount = dec(subtotal)
-		item.QuantityReceived = dec(received)
+		item.QuantityAccepted = dec(accepted)
+		item.GrossAmount = item.QuantityOrdered.Mul(item.UnitPrice).Round(4)
+		if item.GrossAmount.GreaterThan(decimal.Zero) {
+			item.DiscountPercent = item.DiscountAmount.Mul(decimal.NewFromInt(100)).Div(item.GrossAmount).Round(2)
+		}
+		item.LineTotal = item.SubtotalAmount.Add(item.TaxAmount).Round(4)
+		item.QuantityReceived = item.QuantityAccepted
+		item.QuantityRejected = dec(rejected)
+		item.RejectedSettledQty = dec(settled)
+		if item.RejectedSettledQty.GreaterThan(item.QuantityRejected) {
+			item.RejectedSettledQty = item.QuantityRejected
+		}
+		item.RejectedUnsettledQty = item.QuantityRejected.Sub(item.RejectedSettledQty)
 		item.RemainingQuantity = dec(remaining)
 		item.WeightGram = dec(weight)
 		item.VolumeCubicCentimeter = dec(volume)
@@ -507,11 +549,13 @@ func (r *Repository) CreatePurchaseOrder(ctx context.Context, exec DBTX, input d
 	for _, item := range input.Items {
 		var itemID string
 		if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_order_items
-			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
+			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id,
+			 device_type, device_name, device_brand, device_model, reference_device_id, unit_id,
 			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			RETURNING id::text`,
 			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID,
 			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
 			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID).Scan(&itemID); err != nil {
 			return "", fmt.Errorf("simpan item pesanan: %w", err)
@@ -555,11 +599,13 @@ func (r *Repository) UpdatePurchaseOrder(ctx context.Context, exec DBTX, id stri
 	for _, item := range input.Items {
 		var itemID string
 		if err := exec.QueryRow(ctx, `INSERT INTO purchasing.purchase_order_items
-			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id, unit_id,
+			(purchase_order_id, purchase_request_item_id, item_type, product_id, ingredient_id,
+			 device_type, device_name, device_brand, device_model, reference_device_id, unit_id,
 			 quantity_ordered, unit_price, discount_amount, tax_rate, tax_amount, subtotal_amount, buyer_company_id)
-			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+			VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 			RETURNING id::text`,
 			id, stringPtrValue(item.PurchaseRequestItemID), item.ItemType, item.ProductID, item.IngredientID,
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID,
 			item.UnitID, item.QuantityOrdered, item.UnitPrice, item.DiscountAmount, item.TaxRate,
 			item.TaxAmount, item.SubtotalAmount, item.BuyerCompanyID).Scan(&itemID); err != nil {
 			return fmt.Errorf("simpan item pesanan: %w", err)
@@ -659,7 +705,12 @@ func (r *Repository) UpdatePurchaseOrderReceiptStatus(ctx context.Context, exec 
 		SET status = CASE
 			WHEN NOT EXISTS (
 				SELECT 1 FROM purchasing.purchase_order_items poi
-				WHERE poi.purchase_order_id = po.id AND poi.quantity_received < poi.quantity_ordered
+				WHERE poi.purchase_order_id = po.id AND (
+					poi.quantity_ordered
+					- COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)
+					- LEAST(COALESCE((SELECT SUM(gri.rejected_resolved_quantity) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0),
+					          COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0))
+				) > 0
 			) THEN 'RECEIVED'
 			ELSE 'PARTIALLY_RECEIVED' END,
 			updated_at = NOW()
@@ -679,7 +730,7 @@ func (r *Repository) AddReceivedQuantity(ctx context.Context, exec DBTX, orderIt
 		return fmt.Errorf("perbarui kuantitas diterima: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan", ErrInvalidInput)
+		return fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan", ErrInvalidState)
 	}
 	return nil
 }
@@ -733,7 +784,11 @@ func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int,
 	rows, err := r.db.Query(ctx, `SELECT po.id::text, po.purchase_order_number, po.vendor_id, v.name, po.buyer_company_id, c.name,
 		po.destination_outlet_id, o.name, po.purchase_request_id::text, ARRAY[]::varchar[],
 		po.currency_code, po.exchange_rate::text, po.subtotal_amount::text, po.discount_amount::text,
-		po.tax_amount::text, po.total_amount::text, po.status, COALESCE(po.expected_delivery_date::text, ''),
+		po.tax_amount::text, po.total_amount::text, po.status, po.shipment_id::text,
+		EXISTS (SELECT 1 FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED'),
+		(SELECT gr.id::text FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED' ORDER BY gr.created_at DESC LIMIT 1),
+		(SELECT gr.goods_receipt_number FROM purchasing.goods_receipts gr WHERE gr.purchase_order_id = po.id AND gr.status <> 'CANCELLED' ORDER BY gr.created_at DESC LIMIT 1),
+		COALESCE(po.expected_delivery_date::text, ''),
 		po.payment_terms, po.notes, po.created_by_user_id::text, cu.full_name,
 		po.approved_by_user_id::text, au.full_name, po.approved_at,
 		(SELECT MIN(al.created_at) FROM purchasing.purchasing_audit_logs al
@@ -767,7 +822,8 @@ func (r *Repository) PurchaseOrderOptions(ctx context.Context, outletScope *int,
 		po.order_discount_amount::text, po.order_discount_percentage::text, po.early_payment_discount_percentage::text,
 		(SELECT COUNT(*)::int FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
-		(SELECT COALESCE(SUM(poi.quantity_received), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
+		(SELECT COALESCE(SUM(GREATEST(poi.quantity_ordered - COALESCE((SELECT SUM(gri.quantity_accepted) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0) - LEAST(COALESCE((SELECT SUM(gri.rejected_resolved_quantity) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0), COALESCE((SELECT SUM(gri.quantity_rejected) FROM purchasing.goods_receipt_items gri JOIN purchasing.goods_receipts gr ON gr.id = gri.goods_receipt_id WHERE gri.purchase_order_item_id = poi.id AND gr.status NOT IN ('DRAFT', 'CANCELLED')), 0)), 0)), 0)::text FROM purchasing.purchase_order_items poi WHERE poi.purchase_order_id = po.id),
 		po.created_at, po.updated_at
 		`+purchaseOrderBase+` `+where+` ORDER BY po.created_at DESC LIMIT `+limitPlaceholder, args...)
 	if err != nil {

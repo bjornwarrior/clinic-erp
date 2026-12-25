@@ -29,6 +29,8 @@ import type {
   VendorDiscountRuleInput,
   VendorDiscountRuleRow,
   VendorBillPayload,
+  VendorBillPaymentInput,
+  VendorBillPaymentRow,
   VendorBillRow,
 } from './types'
 
@@ -202,6 +204,13 @@ export const purchasingApi = {
     const res = await apiClient.post<ApiEnvelope<{ id: string }>>('/purchasing/bills', payload)
     return res.data.data
   },
+  cancelBill: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/cancel`, {
+      reason,
+      void_reason: reason,
+    })
+    return res.data
+  },
   rematchBill: async (id: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/bills/${id}/rematch`)
     return res.data
@@ -211,6 +220,21 @@ export const purchasingApi = {
       discrepancy_notes: discrepancyNotes,
     })
     return res.data
+  },
+  listBillPayments: async (billId: string) => {
+    const res = await apiClient.get<ApiEnvelope<VendorBillPaymentRow[]>>(`/purchasing/bills/${billId}/payments`)
+    return res.data.data ?? []
+  },
+  createBillPayment: async (billId: string, payload: VendorBillPaymentInput) => {
+    const res = await apiClient.post<ApiEnvelope<VendorBillPaymentRow>>(`/purchasing/bills/${billId}/payments`, payload)
+    return res.data.data
+  },
+  voidBillPayment: async (billId: string, paymentId: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<VendorBillPaymentRow>>(`/purchasing/bills/${billId}/payments/${paymentId}/void`, {
+      void_reason: reason,
+      reason,
+    })
+    return res.data.data
   },
 
   // --- Debit Notes / Purchase Returns -------------------------------------
@@ -234,6 +258,14 @@ export const purchasingApi = {
   },
   acceptReturn: async (id: string) => {
     const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/accept`)
+    return res.data
+  },
+  disputeReturn: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/dispute`, { reason })
+    return res.data
+  },
+  rejectReturn: async (id: string, reason: string) => {
+    const res = await apiClient.post<ApiEnvelope<null>>(`/purchasing/returns/${id}/reject`, { reason })
     return res.data
   },
 

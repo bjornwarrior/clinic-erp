@@ -84,7 +84,13 @@ const BILL_PAYMENT_STATUS: Record<string, { label: string; tone: BadgeTone }> = 
   CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
 }
 
+const PAYMENT_RECORD_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  POSTED: { label: 'Tercatat', tone: 'success' },
+  VOIDED: { label: 'Dibatalkan', tone: 'neutral' },
+}
+
 const MATCH_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
+  FREIGHT: { label: 'Faktur Ekspedisi', tone: 'info' },
   PENDING: { label: 'Menunggu Verifikasi', tone: 'warning' },
   MATCHED: { label: 'Sesuai (Three-Way Match)', tone: 'success' },
   DISCREPANCY: { label: 'Selisih Ditemukan', tone: 'danger' },
@@ -96,6 +102,8 @@ const DEBIT_NOTE_STATUS: Record<string, { label: string; tone: BadgeTone }> = {
   DRAFT: { label: 'Draf Retur', tone: 'neutral' },
   ISSUED_TO_VENDOR: { label: 'Menunggu Konfirmasi Vendor', tone: 'warning' },
   ACCEPTED_BY_VENDOR: { label: 'Disetujui Vendor', tone: 'success' },
+  DISPUTED: { label: 'Sengketa', tone: 'warning' },
+  REJECTED_BY_VENDOR: { label: 'Ditolak Vendor', tone: 'danger' },
   REFUNDED: { label: 'Sudah Dikembalikan', tone: 'primary' },
   CANCELLED: { label: 'Dibatalkan', tone: 'neutral' },
 }
@@ -138,6 +146,23 @@ export function billPaymentStatusLabel(status: string): string {
 }
 export function billPaymentStatusTone(status: string): BadgeTone {
   return BILL_PAYMENT_STATUS[status]?.tone ?? 'neutral'
+}
+export function paymentRecordStatusLabel(status: string): string {
+  return PAYMENT_RECORD_STATUS[status]?.label ?? status.replaceAll('_', ' ')
+}
+export function paymentRecordStatusTone(status: string): BadgeTone {
+  return PAYMENT_RECORD_STATUS[status]?.tone ?? 'neutral'
+}
+const BILL_TYPE: Record<string, { label: string; tone: BadgeTone }> = {
+  GOODS: { label: 'Faktur Barang', tone: 'neutral' },
+  FREIGHT: { label: 'Faktur Ekspedisi', tone: 'info' },
+}
+
+export function billTypeLabel(value: string | null | undefined): string {
+  return BILL_TYPE[value ?? 'GOODS']?.label ?? (value ?? 'GOODS').replaceAll('_', ' ')
+}
+export function billTypeTone(value: string | null | undefined): BadgeTone {
+  return BILL_TYPE[value ?? 'GOODS']?.tone ?? 'neutral'
 }
 export function matchStatusLabel(status: string): string {
   return MATCH_STATUS[status]?.label ?? status.replaceAll('_', ' ')
@@ -195,6 +220,8 @@ export const ACTION_LABELS: Record<string, string> = {
   FORCE_APPROVED: 'Disetujui Paksa',
   ISSUED_TO_VENDOR: 'Diterbitkan ke Vendor',
   ACCEPTED_BY_VENDOR: 'Disetujui Vendor',
+  PAYMENT_RECORDED: 'Pembayaran Dicatat',
+  PAYMENT_VOIDED: 'Pembayaran Dibatalkan',
 }
 
 export const ENTITY_LABELS: Record<string, string> = {
@@ -203,6 +230,7 @@ export const ENTITY_LABELS: Record<string, string> = {
   GOODS_RECEIPT: 'Penerimaan Barang',
   VENDOR_BILL: 'Faktur Pemasok',
   DEBIT_NOTE: 'Nota Debit / Retur',
+  VENDOR_BILL_PAYMENT: 'Pembayaran Faktur Pemasok',
   ITEM_BATCH: 'Batch Item',
 }
 
@@ -236,6 +264,12 @@ export const FIELD_LABELS: Record<string, string> = {
   vendor_name: 'Nama Pemasok',
   vendor_invoice_number: 'Nomor Faktur Pemasok',
   match_status: 'Status Pencocokan',
+  bill_type: 'Jenis Faktur',
+  shipment_count: 'Jumlah Pengiriman',
+  shipment_numbers: 'Nomor Surat Jalan',
+  total_accrued_amount: 'Total Akrual Ongkos Kirim',
+  variance_amount: 'Selisih Akrual',
+  cancel_reason: 'Alasan Pembatalan',
   payment_status: 'Status Pembayaran',
   due_date: 'Jatuh Tempo',
   bill_date: 'Tanggal Faktur',
@@ -270,6 +304,8 @@ const MONEY_KEYS = new Set([
   'tax_amount',
   'shipping_cost',
   'shipping_fee_amount',
+  'total_accrued_amount',
+  'variance_amount',
   'credited_amount',
   'price_variance_amount',
   'unit_price',

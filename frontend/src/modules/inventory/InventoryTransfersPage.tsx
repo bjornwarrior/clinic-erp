@@ -1,9 +1,10 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, CheckCircle2, PackageCheck, PackageX, Plus, Search, Send, Trash2, Truck } from 'lucide-react'
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedCourierSelect, DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatNumber, formatRupiah, todayDateInput } from '../catalog/format'
 import {
@@ -25,9 +26,12 @@ import { DebouncedItemSelect } from './ItemPicker'
 import { nextSortState, SortableHeader } from './SortableHeader'
 import { TransferShipmentModal } from './TransferShipmentModal'
 import { baseQuantity, defaultUnitForItem, unitFactor } from './UnitInput'
+import type { Device } from '../master/device/types'
+import { deviceApi } from '../master/device/api'
+import type { Courier } from '../master/courier/types'
+import { deviceTypeLabel } from '../master/device/labels'
 import type {
-  InventoryItemType,
-  InventoryOption,
+  RequestItemType,
   SearchItem,
   TransferFilter,
   TransferItemPayload,
@@ -36,8 +40,47 @@ import type {
   TransferShipPayload,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
 
 const PAGE_SIZE = 20
+
+export interface TransferCreateSeed {
+  sourceId: number | ''
+  targetId: number | ''
+  deviceIds: number[]
+  goodsReceiptId: string
+  itemRequestId: string
+}
+
+function parsePositiveInt(value: string | null): number | '' {
+  if (!value) return ''
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : ''
+}
+
+function parseUuid(value: string | null): string {
+  const trimmed = (value ?? '').trim()
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed) ? trimmed : ''
+}
+
+/**
+ * Membaca query string hasil tautan "Kirim ke Cabang (Item Transit)" pada modal
+ * penerimaan barang: `?create=1&goods_receipt_id=..&item_request_id=..&source_outlet_id=..&destination_outlet_id=..&device_ids=..`.
+ */
+function readTransferCreateSeed(params: URLSearchParams): TransferCreateSeed | null {
+  if (params.get('create') !== '1') return null
+  const deviceIds = (params.get('device_ids') ?? '')
+    .split(',')
+    .map((value) => Number(value.trim()))
+    .filter((value) => Number.isInteger(value) && value > 0)
+  return {
+    sourceId: parsePositiveInt(params.get('source_outlet_id')),
+    targetId: parsePositiveInt(params.get('destination_outlet_id')),
+    deviceIds,
+    goodsReceiptId: parseUuid(params.get('goods_receipt_id')),
+    itemRequestId: parseUuid(params.get('item_request_id')),
+  }
+}
 
 const TRANSFER_STATUS_TABS = [
   { id: '', label: 'Semua Status' },
@@ -51,6 +94,7 @@ const TRANSFER_STATUS_TABS = [
 
 export function InventoryTransfersPage() {
   const { activeOutletId } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [sourceOutletId, setSourceOutletId] = useState<number | ''>('')
   const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
   const [status, setStatus] = useState('')
@@ -60,11 +104,16 @@ export function InventoryTransfersPage() {
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
-  const [createOpen, setCreateOpen] = useState(false)
+  const [createSeed, setCreateSeed] = useState<TransferCreateSeed | null>(() => readTransferCreateSeed(searchParams))
+  const [createOpen, setCreateOpen] = useState(() => searchParams.get('create') === '1')
   const [detailId, setDetailId] = useState<string | null>(null)
 
-  const optionsQuery = useQuery({ queryKey: ['inventory-options'], queryFn: inventoryApi.options })
-  const outlets = optionsQuery.data?.outlets ?? []
+  useEffect(() => {
+    if (searchParams.get('create') === '1') {
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
+
 
   const filter: TransferFilter = {
     search,
@@ -150,40 +199,30 @@ export function InventoryTransfersPage() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-2">
             <Field label="Cabang Asal">
-              <SelectInput
-                aria-label="Filter cabang asal"
-                value={sourceOutletId}
-                onChange={(event) => {
-                  setSourceOutletId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedOutletSelect
+                valueId={sourceOutletId}
+                onChange={(outlet) => {
+                  setSourceOutletId(outlet?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua cabang asal</option>
-                {outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Cabang Asal"
+                ariaLabel="Filter cabang asal"
+                testId="transfer-filter-source-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
             <Field label="Cabang Tujuan">
-              <SelectInput
-                aria-label="Filter cabang tujuan"
-                value={targetOutletId}
-                onChange={(event) => {
-                  setTargetOutletId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedOutletSelect
+                valueId={targetOutletId}
+                onChange={(outlet) => {
+                  setTargetOutletId(outlet?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua cabang tujuan</option>
-                {outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Cabang Tujuan"
+                ariaLabel="Filter cabang tujuan"
+                testId="transfer-filter-target-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -359,9 +398,12 @@ export function InventoryTransfersPage() {
 
       {createOpen && (
         <CreateTransferDialog
-          outlets={outlets}
           defaultSourceId={sourceOutletId === '' ? activeOutletId ?? '' : sourceOutletId}
-          onClose={() => setCreateOpen(false)}
+          seed={createSeed}
+          onClose={() => {
+            setCreateSeed(null)
+            setCreateOpen(false)
+          }}
         />
       )}
 
@@ -372,35 +414,101 @@ export function InventoryTransfersPage() {
 
 interface TransferItemForm {
   key: string
-  itemType: InventoryItemType
+  itemType: RequestItemType
   item: SearchItem | null
+  deviceId: number | ''
+  device: Device | null
   unitId: number | ''
   quantity: string
 }
 
 function emptyTransferItem(index: number): TransferItemForm {
-  return { key: `trf-${Date.now()}-${index}`, itemType: 'PRODUCT', item: null, unitId: '', quantity: '' }
+  return { key: `trf-${Date.now()}-${index}`, itemType: 'PRODUCT', item: null, deviceId: '', device: null, unitId: '', quantity: '' }
 }
 
 function CreateTransferDialog({
-  outlets,
   defaultSourceId,
+  seed,
   onClose,
 }: {
-  outlets: InventoryOption[]
   defaultSourceId: number | ''
+  seed?: TransferCreateSeed | null
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
-  const [sourceOutletId, setSourceOutletId] = useState<number | ''>(defaultSourceId)
-  const [targetOutletId, setTargetOutletId] = useState<number | ''>('')
-  const [notes, setNotes] = useState('')
-  const [rows, setRows] = useState<TransferItemForm[]>([emptyTransferItem(0)])
+  const [sourceOutletId, setSourceOutletId] = useState<number | ''>(seed?.sourceId ?? defaultSourceId)
+  const [targetOutletId, setTargetOutletId] = useState<number | ''>(seed?.targetId ?? '')
+  const [notes, setNotes] = useState(
+    seed && seed.deviceIds.length > 0 ? 'Distribusi unit perangkat hasil penerimaan barang.' : '',
+  )
+  const [rows, setRows] = useState<TransferItemForm[]>(() =>
+    seed && seed.deviceIds.length > 0
+      ? seed.deviceIds.map((deviceId, index) => ({
+          key: `trf-${Date.now()}-${index}`,
+          itemType: 'DEVICE' as const,
+          item: null,
+          deviceId,
+          device: null,
+          unitId: '',
+          quantity: '1',
+        }))
+      : [emptyTransferItem(0)],
+  )
   const [error, setError] = useState<string | null>(null)
+  const goodsReceiptId = seed?.goodsReceiptId ?? ''
+  const itemRequestId = seed?.itemRequestId ?? ''
+
+  // Tautan "Kirim ke Cabang" hanya membawa device_ids; lengkapi objek perangkat
+  // agar ringkasan pratinjau baris menampilkan kode, nama, dan nomor seri unit.
+  const pendingDeviceIds = Array.from(
+    new Set(
+      rows
+        .filter((row) => row.itemType === 'DEVICE' && row.deviceId !== '' && !row.device)
+        .map((row) => Number(row.deviceId)),
+    ),
+  )
+  const pendingDevices = useQueries({
+    queries: pendingDeviceIds.map((deviceId) => ({
+      queryKey: ['master-device-transfer-seed', deviceId],
+      queryFn: () => deviceApi.getById(deviceId),
+      staleTime: 15_000,
+    })),
+  })
+  const hydratedDevices = pendingDevices
+    .map((query) => query.data)
+    .filter((device): device is Device => Boolean(device))
+  const hydratedDeviceSignature = hydratedDevices.map((device) => `${device.id}:${device.device_code}`).join('|')
+  useEffect(() => {
+    if (!hydratedDevices.length) return
+    setRows((prev) => {
+      let changed = false
+      const next = prev.map((row) => {
+        if (row.itemType !== 'DEVICE' || row.deviceId === '' || row.device) return row
+        const found = hydratedDevices.find((device) => device.id === Number(row.deviceId))
+        if (!found) return row
+        changed = true
+        return { ...row, device: found }
+      })
+      return changed ? next : prev
+    })
+    // hydratedDeviceSignature mewakili perubahan data hasil hidrasi perangkat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydratedDeviceSignature])
 
   const mutation = useMutation({
     mutationFn: () => {
       const items: TransferItemPayload[] = rows.map((row) => {
+        if (row.itemType === 'DEVICE') {
+          return {
+            item_type: 'DEVICE',
+            product_id: null,
+            ingredient_id: null,
+            device_id: row.deviceId === '' ? null : Number(row.deviceId),
+            quantity: 1,
+            input_unit_id: null,
+            batch_id: null,
+          }
+        }
         const quantity = baseQuantity(row.item, row.unitId, row.quantity)
         return {
           item_type: row.item?.item_type ?? row.itemType,
@@ -414,6 +522,8 @@ function CreateTransferDialog({
       return inventoryApi.createTransfer({
         source_outlet_id: sourceOutletId === '' ? null : Number(sourceOutletId),
         target_outlet_id: Number(targetOutletId),
+        goods_receipt_id: goodsReceiptId || null,
+        item_request_id: itemRequestId || null,
         status: 'REQUESTED',
         notes: notes.trim() ? notes.trim() : null,
         items,
@@ -432,7 +542,15 @@ function CreateTransferDialog({
     if (sourceOutletId === '') return 'Cabang asal wajib dipilih.'
     if (targetOutletId === '') return 'Cabang tujuan wajib dipilih.'
     if (Number(sourceOutletId) === Number(targetOutletId)) return 'Cabang asal dan tujuan tidak boleh sama.'
+    const deviceIds = new Set<number>()
     for (let i = 0; i < rows.length; i += 1) {
+      if (rows[i].itemType === 'DEVICE') {
+        if (rows[i].deviceId === '') return `Perangkat pada baris ${i + 1} belum dipilih.`
+        const deviceId = Number(rows[i].deviceId)
+        if (deviceIds.has(deviceId)) return 'Perangkat yang sama tidak boleh dipilih lebih dari sekali.'
+        deviceIds.add(deviceId)
+        continue
+      }
       if (!rows[i].item) return `Item pada baris ${i + 1} belum dipilih.`
       if (baseQuantity(rows[i].item, rows[i].unitId, rows[i].quantity) <= 0) {
         return `Kuantitas pada baris ${i + 1} harus lebih besar dari 0.`
@@ -446,7 +564,7 @@ function CreateTransferDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
       <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
         <div className="mb-4 flex items-start justify-between gap-3 border-b border-[var(--border-card)] pb-4">
           <div>
@@ -470,40 +588,35 @@ function CreateTransferDialog({
 
         <div className="grid gap-4 lg:grid-cols-12">
           <div className="lg:col-span-4">
-            <Field label="Cabang Asal" required>
-              <SelectInput
-                value={sourceOutletId}
-                onChange={(event) => setSourceOutletId(event.target.value === '' ? '' : Number(event.target.value))}
-              >
-                <option value="">Pilih cabang asal...</option>
-                {outlets.map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>
-                    {outlet.name}
-                  </option>
-                ))}
-              </SelectInput>
+            <Field label="Cabang Asal" htmlFor="transfer-source-outlet" required>
+              <DebouncedOutletSelect
+                valueId={sourceOutletId}
+                onChange={(outlet) => {
+                  setSourceOutletId(outlet?.id ?? '')
+                  setRows((prev) => prev.map((row) => (row.itemType === 'DEVICE' ? { ...row, deviceId: '', device: null } : row)))
+                }}
+                placeholder="Pilih cabang asal..."
+                ariaLabel="Cabang asal transfer"
+                required
+                testId="transfer-form-source-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-4">
-            <Field label="Cabang Tujuan" required>
-              <SelectInput
-                value={targetOutletId}
-                onChange={(event) => setTargetOutletId(event.target.value === '' ? '' : Number(event.target.value))}
-              >
-                <option value="">Pilih cabang tujuan...</option>
-                {outlets
-                  .filter((outlet) => Number(outlet.id) !== Number(sourceOutletId))
-                  .map((outlet) => (
-                    <option key={outlet.id} value={outlet.id}>
-                      {outlet.name}
-                    </option>
-                  ))}
-              </SelectInput>
+            <Field label="Cabang Tujuan" htmlFor="transfer-target-outlet" required>
+              <DebouncedOutletSelect
+                valueId={targetOutletId}
+                onChange={(outlet) => setTargetOutletId(outlet?.id ?? '')}
+                placeholder="Pilih cabang tujuan..."
+                ariaLabel="Cabang tujuan transfer"
+                required
+                testId="transfer-form-target-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-4">
-            <Field label="Catatan">
-              <TextInput value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Contoh: kebutuhan stok mingguan" />
+            <Field label="Catatan" htmlFor="transfer-notes">
+              <TextInput id="transfer-notes" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Contoh: kebutuhan stok mingguan" />
             </Field>
           </div>
         </div>
@@ -512,6 +625,7 @@ function CreateTransferDialog({
           {rows.map((row, index) => {
             const factor = unitFactor(row.item, row.unitId)
             const baseQty = baseQuantity(row.item, row.unitId, row.quantity)
+            const selectedDevice = row.device
             return (
               <div key={row.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-3.5">
                 <div className="grid gap-3 lg:grid-cols-12 lg:items-end">
@@ -520,50 +634,83 @@ function CreateTransferDialog({
                       <SelectInput
                         value={row.itemType}
                         onChange={(event) =>
-                          updateRow(row.key, { itemType: event.target.value as InventoryItemType, item: null, unitId: '' })
+                          updateRow(row.key, {
+                            itemType: event.target.value as RequestItemType,
+                            item: null,
+                            deviceId: '',
+                            device: null,
+                            unitId: '',
+                            quantity: event.target.value === 'DEVICE' ? '1' : '',
+                          })
                         }
                       >
                         <option value="PRODUCT">Produk</option>
                         <option value="INGREDIENT">Bahan Baku</option>
+                        <option value="DEVICE">Perangkat</option>
                       </SelectInput>
                     </Field>
                   </div>
                   <div className="lg:col-span-5">
-                    <Field label="Item" required>
-                      <DebouncedItemSelect
-                        outletId={sourceOutletId}
-                        itemType={row.itemType}
-                        value={row.item}
-                        onChange={(next) => updateRow(row.key, { item: next, unitId: next ? defaultUnitForItem(next) : '' })}
-                        ariaLabel={`Cari item transfer baris ${index + 1}`}
-                      />
-                    </Field>
+                    {row.itemType === 'DEVICE' ? (
+                      <Field label="Perangkat (Unit Tersedia di Cabang Asal)" required>
+                        <DebouncedDeviceSelect
+                          mode="unit"
+                          value={row.device}
+                          valueId={row.deviceId}
+                          outletId={sourceOutletId}
+                          operationalStatus="AVAILABLE"
+                          excludeDeviceIds={rows
+                            .filter((other) => other.key !== row.key && other.deviceId !== '')
+                            .map((other) => Number(other.deviceId))}
+                          onChange={(device) => updateRow(row.key, { deviceId: device?.id ?? '', device })}
+                          placeholder={sourceOutletId === '' ? 'Pilih cabang asal dahulu' : 'Pilih unit perangkat...'}
+                          ariaLabel={`Pilih perangkat baris ${index + 1}`}
+                          disabled={sourceOutletId === ''}
+                          testId={`transfer-device-select-${index + 1}`}
+                        />
+                      </Field>
+                    ) : (
+                      <Field label="Item" required>
+                        <DebouncedItemSelect
+                          outletId={sourceOutletId}
+                          itemType={row.itemType}
+                          value={row.item}
+                          onChange={(next) => updateRow(row.key, { item: next, unitId: next ? defaultUnitForItem(next) : '' })}
+                          ariaLabel={`Cari item transfer baris ${index + 1}`}
+                        />
+                      </Field>
+                    )}
                   </div>
                   <div className="lg:col-span-2">
                     <Field label="Kuantitas" required>
                       <TextInput
                         type="number"
-                        min="0"
-                        step="0.0001"
-                        value={row.quantity}
+                        min={row.itemType === 'DEVICE' ? 1 : 0}
+                        step={row.itemType === 'DEVICE' ? 1 : 0.0001}
+                        value={row.itemType === 'DEVICE' ? '1' : row.quantity}
+                        disabled={row.itemType === 'DEVICE'}
                         onChange={(event) => updateRow(row.key, { quantity: event.target.value })}
                       />
                     </Field>
                   </div>
                   <div className="lg:col-span-2">
                     <Field label="Satuan">
-                      <SelectInput
-                        value={row.unitId}
-                        onChange={(event) => updateRow(row.key, { unitId: event.target.value === '' ? '' : Number(event.target.value) })}
-                        disabled={!row.item}
-                      >
-                        <option value="">Satuan...</option>
-                        {(row.item?.conversions ?? []).map((conversion) => (
-                          <option key={conversion.unit_id} value={conversion.unit_id}>
-                            {conversion.unit_code}
-                          </option>
-                        ))}
-                      </SelectInput>
+                      {row.itemType === 'DEVICE' ? (
+                        <TextInput value="PCS" disabled />
+                      ) : (
+                        <SelectInput
+                          value={row.unitId}
+                          onChange={(event) => updateRow(row.key, { unitId: event.target.value === '' ? '' : Number(event.target.value) })}
+                          disabled={!row.item}
+                        >
+                          <option value="">Satuan...</option>
+                          {(row.item?.conversions ?? []).map((conversion) => (
+                            <option key={conversion.unit_id} value={conversion.unit_id}>
+                              {conversion.unit_code}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      )}
                     </Field>
                   </div>
                   <div className="flex justify-end lg:col-span-1">
@@ -578,7 +725,23 @@ function CreateTransferDialog({
                   </div>
                   <div className="lg:col-span-12">
                     <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                      {row.item ? (
+                      {row.itemType === 'DEVICE' ? (
+                        selectedDevice ? (
+                          <p className="flex flex-wrap items-center gap-2">
+                            <Badge tone="info">{deviceTypeLabel(selectedDevice.device_type)}</Badge>
+                            <span className="font-mono font-semibold text-[var(--text-primary)]">{selectedDevice.device_code}</span>
+                            <span>{selectedDevice.device_name}</span>
+                            {(selectedDevice.brand || selectedDevice.model_name) && (
+                              <span>· {[selectedDevice.brand, selectedDevice.model_name].filter(Boolean).join(' ')}</span>
+                            )}
+                            {selectedDevice.serial_number && <span>· S/N {selectedDevice.serial_number}</span>}
+                            {selectedDevice.room_name && <span>· Ruang {selectedDevice.room_name}</span>}
+                            <span>· 1 unit</span>
+                          </p>
+                        ) : (
+                          <p>Pilih unit perangkat berstatus tersedia di cabang asal. Kuantitas terkunci 1 unit per perangkat.</p>
+                        )
+                      ) : row.item ? (
                         <p>
                           Konversi: <span className="font-semibold text-[var(--text-primary)]">{formatNumber(Number(row.quantity) || 0)} {row.item.conversions.find((c) => c.unit_id === row.unitId)?.unit_code ?? row.item.unit_code}</span>{' '}
                           → <span className="font-semibold text-[var(--text-primary)]">{formatNumber(baseQty)} {row.item.unit_code}</span>{' '}
@@ -593,10 +756,24 @@ function CreateTransferDialog({
               </div>
             )
           })}
-          <Button variant="secondary" onClick={() => setRows((prev) => [...prev, emptyTransferItem(prev.length)])}>
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Baris
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => setRows((prev) => [...prev, emptyTransferItem(prev.length)])}>
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Barang
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                setRows((prev) => [
+                  ...prev,
+                  { ...emptyTransferItem(prev.length), itemType: 'DEVICE', quantity: '1' },
+                ])
+              }
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Perangkat
+            </Button>
+          </div>
         </div>
 
         <div className="mt-5 flex justify-end gap-2 border-t border-[var(--border-card)] pt-4">
@@ -630,7 +807,6 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
     queryKey: ['inventory-transfer-detail', transferId],
     queryFn: () => inventoryApi.getTransfer(transferId),
   })
-  const couriersQuery = useQuery({ queryKey: ['inventory-couriers'], queryFn: inventoryApi.listCouriers })
   const transfer = transferQuery.data
 
   const refresh = () => {
@@ -772,10 +948,23 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
                         <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                           {item.item_code} · {itemTypeLabel(item.item_type)}
                         </p>
+                        {item.item_type === 'DEVICE' && (
+                          <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                            {[item.device_code, deviceTypeLabel(item.device_type ?? 'OTHER'), item.serial_number ? `S/N ${item.serial_number}` : null]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-[var(--text-secondary)]">
-                        <span className="block font-mono text-[10px]">{item.batch_number || 'FEFO otomatis'}</span>
-                        <span>{item.expiry_date ? formatDateTime(item.expiry_date) : '—'}</span>
+                        {item.item_type === 'DEVICE' ? (
+                          <span className="font-mono text-[10px]">{item.serial_number || 'Tanpa nomor seri'}</span>
+                        ) : (
+                          <>
+                            <span className="block font-mono text-[10px]">{item.batch_number || 'FEFO otomatis'}</span>
+                            <span>{item.expiry_date ? formatDateTime(item.expiry_date) : '—'}</span>
+                          </>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right font-semibold text-[var(--text-primary)]">
                         {formatNumber(item.quantity_requested)} {item.unit_code}
@@ -797,10 +986,13 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
 
             {transfer.notes && <p className="text-xs text-[var(--text-secondary)]">Catatan: {transfer.notes}</p>}
 
+            <PermissionGuard permission="accounting:journal:read">
+              <JournalEntriesPanel documentType="STOCK_TRANSFER" documentId={transfer.id} />
+            </PermissionGuard>
+
             {mode === 'ship' && (
               <ShipTransferForm
                 transfer={transfer}
-                couriers={couriersQuery.data ?? []}
                 onCancel={() => setMode('view')}
                 onSuccess={refresh}
               />
@@ -857,16 +1049,15 @@ function TransferDetailDialog({ transferId, onClose }: { transferId: string; onC
 
 function ShipTransferForm({
   transfer,
-  couriers,
   onCancel,
   onSuccess,
 }: {
   transfer: TransferRow
-  couriers: Array<{ id: number; code: string; name: string }>
   onCancel: () => void
   onSuccess: () => void
 }) {
-  const [courierId, setCourierId] = useState<number | ''>('')
+  const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
+  const courierId = selectedCourier?.id ?? ''
   const [trackingNumber, setTrackingNumber] = useState('')
   const [estimatedArrival, setEstimatedArrival] = useState('')
   const [shippingCost, setShippingCost] = useState('0')
@@ -917,14 +1108,13 @@ function ShipTransferForm({
       <div className="mt-3 grid gap-3 lg:grid-cols-12 lg:items-end">
         <div className="lg:col-span-3">
           <Field label="Kurir">
-            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Tanpa kurir</option>
-              {couriers.map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              value={selectedCourier}
+              onChange={setSelectedCourier}
+              placeholder="Tanpa kurir"
+              ariaLabel="Kurir pengiriman transfer"
+              testId="transfer-ship-courier"
+            />
           </Field>
         </div>
         <div className="lg:col-span-3">
@@ -1008,18 +1198,33 @@ function ReceiveTransferForm({
   const [damaged, setDamaged] = useState<Record<string, string>>(() =>
     Object.fromEntries(transfer.items.map((item) => [item.id, '0'])),
   )
+  const [deviceCondition, setDeviceCondition] = useState<Record<string, 'GOOD' | 'DAMAGED'>>(() =>
+    Object.fromEntries(transfer.items.map((item) => [item.id, 'GOOD'])),
+  )
   const [error, setError] = useState<string | null>(null)
 
   const mutation = useMutation({
     mutationFn: () => {
       const payload: TransferReceivePayload = {
         notes: notes.trim() ? notes.trim() : null,
-        items: transfer.items.map((item) => ({
-          id: item.id,
-          quantity_received: Number(received[item.id] ?? 0),
-          quantity_damaged: Number(damaged[item.id] ?? 0),
-          serial_ids: [],
-        })),
+        items: transfer.items.map((item) => {
+          if (item.item_type === 'DEVICE') {
+            const remaining = Math.max(0, item.quantity_sent - item.quantity_received - item.quantity_damaged)
+            const condition = deviceCondition[item.id] ?? 'GOOD'
+            return {
+              id: item.id,
+              quantity_received: condition === 'GOOD' ? remaining : 0,
+              quantity_damaged: condition === 'DAMAGED' ? remaining : 0,
+              serial_ids: [],
+            }
+          }
+          return {
+            id: item.id,
+            quantity_received: Number(received[item.id] ?? 0),
+            quantity_damaged: Number(damaged[item.id] ?? 0),
+            serial_ids: [],
+          }
+        }),
       }
       return inventoryApi.receiveTransfer(transfer.id, payload)
     },
@@ -1051,31 +1256,57 @@ function ReceiveTransferForm({
             <div className="lg:col-span-6">
               <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
               <p className="text-[10px] text-[var(--text-secondary)]">
-                Dikirim {formatNumber(item.quantity_sent)} {item.unit_code} · {item.batch_number || '—'}
+                {item.item_type === 'DEVICE'
+                  ? [item.device_code, deviceTypeLabel(item.device_type ?? 'OTHER'), item.serial_number ? `S/N ${item.serial_number}` : null]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : `Dikirim ${formatNumber(item.quantity_sent)} ${item.unit_code} · ${item.batch_number || '—'}`}
               </p>
+              {item.item_type === 'DEVICE' && (
+                <p className="text-[10px] text-[var(--text-secondary)]">Dikirim 1 {item.unit_code || 'PCS'}</p>
+              )}
             </div>
-            <div className="lg:col-span-3">
-              <Field label={`Baik (${item.unit_code})`}>
-                <TextInput
-                  type="number"
-                  min="0"
-                  step="0.0001"
-                  value={received[item.id] ?? ''}
-                  onChange={(event) => setReceived((prev) => ({ ...prev, [item.id]: event.target.value }))}
-                />
-              </Field>
-            </div>
-            <div className="lg:col-span-3">
-              <Field label={`Rusak (${item.unit_code})`}>
-                <TextInput
-                  type="number"
-                  min="0"
-                  step="0.0001"
-                  value={damaged[item.id] ?? ''}
-                  onChange={(event) => setDamaged((prev) => ({ ...prev, [item.id]: event.target.value }))}
-                />
-              </Field>
-            </div>
+            {item.item_type === 'DEVICE' ? (
+              <div className="lg:col-span-6">
+                <Field label="Kondisi Saat Diterima">
+                  <SelectInput
+                    aria-label={`Kondisi perangkat ${item.item_name}`}
+                    value={deviceCondition[item.id] ?? 'GOOD'}
+                    onChange={(event) =>
+                      setDeviceCondition((prev) => ({ ...prev, [item.id]: event.target.value as 'GOOD' | 'DAMAGED' }))
+                    }
+                  >
+                    <option value="GOOD">Baik (tersedia untuk digunakan)</option>
+                    <option value="DAMAGED">Rusak (masuk perawatan & pemusnahan otomatis)</option>
+                  </SelectInput>
+                </Field>
+              </div>
+            ) : (
+              <>
+                <div className="lg:col-span-3">
+                  <Field label={`Baik (${item.unit_code})`}>
+                    <TextInput
+                      type="number"
+                      min="0"
+                      step="0.0001"
+                      value={received[item.id] ?? ''}
+                      onChange={(event) => setReceived((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                    />
+                  </Field>
+                </div>
+                <div className="lg:col-span-3">
+                  <Field label={`Rusak (${item.unit_code})`}>
+                    <TextInput
+                      type="number"
+                      min="0"
+                      step="0.0001"
+                      value={damaged[item.id] ?? ''}
+                      onChange={(event) => setDamaged((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                    />
+                  </Field>
+                </div>
+              </>
+            )}
           </div>
         ))}
       </div>

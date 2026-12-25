@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/inventory/domain"
 )
 
@@ -176,12 +177,17 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 		return nil
 	}
 	rows, err := exec.Query(ctx, `SELECT ti.id::text, ti.stock_transfer_id::text, ti.item_type, ti.product_id, ti.ingredient_id,
-		COALESCE(p.unit_id, i.unit_id), COALESCE(p.sku, i.code), COALESCE(p.name, i.name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
+		ti.device_id, dv.device_code, dv.device_name, dv.device_type, dv.serial_number,
+		COALESCE(p.unit_id, i.unit_id, (SELECT id FROM master.units WHERE code = 'PCS' LIMIT 1)),
+		COALESCE(p.sku, i.code, CASE WHEN ti.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, dv.device_name), ti.batch_id::text, b.batch_number, b.expiry_date::text,
 		ti.quantity_requested::float8, ti.quantity_sent::float8, ti.quantity_received::float8, ti.quantity_damaged::float8,
-		ti.unit_cost::float8, COALESCE(u.code, '')
+		ti.unit_cost::float8,
+		COALESCE(u.code, CASE WHEN ti.item_type = 'DEVICE' THEN 'PCS' ELSE '' END)
 		FROM inventory.stock_transfer_items ti
 		LEFT JOIN master.products p ON p.id = ti.product_id
 		LEFT JOIN master.ingredients i ON i.id = ti.ingredient_id
+		LEFT JOIN master.devices dv ON dv.id = ti.device_id
 		LEFT JOIN inventory.item_batches b ON b.id = ti.batch_id
 		LEFT JOIN master.units u ON u.id = COALESCE(p.unit_id, i.unit_id)
 		WHERE ti.stock_transfer_id = ANY($1::uuid[])
@@ -194,11 +200,14 @@ func (r *Repository) loadTransferChildren(ctx context.Context, exec DBTX, items 
 	for rows.Next() {
 		var parent string
 		var it domain.TransferItem
-		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID, &it.UnitID, &it.ItemCode, &it.ItemName,
+		if err := rows.Scan(&it.ID, &parent, &it.ItemType, &it.ProductID, &it.IngredientID,
+			&it.DeviceID, &it.DeviceCode, &it.DeviceName, &it.DeviceType, &it.DeviceSerialNumber,
+			&it.UnitID, &it.ItemCode, &it.ItemName,
 			&it.BatchID, &it.BatchNumber, &it.ExpiryDate, &it.QuantityRequested, &it.QuantitySent,
 			&it.QuantityReceived, &it.QuantityDamaged, &it.UnitCost, &it.UnitCode); err != nil {
 			return err
 		}
+		it.SerialNumber = it.DeviceSerialNumber
 		byTransfer[parent] = append(byTransfer[parent], it)
 	}
 	if err := rows.Err(); err != nil {
@@ -262,12 +271,13 @@ func (r *Repository) GetTransfer(ctx context.Context, exec DBTX, id string, forU
 	return &list[0], nil
 }
 
-func (r *Repository) InsertTransfer(ctx context.Context, exec DBTX, number string, sourceOutletID, targetOutletID int, requestedBy, status string, notes *string) (string, error) {
+func (r *Repository) InsertTransfer(ctx context.Context, exec DBTX, number string, sourceOutletID, targetOutletID int, requestedBy, status string, notes *string, goodsReceiptID, itemRequestID *string) (string, error) {
 	var id string
 	err := exec.QueryRow(ctx, `INSERT INTO inventory.stock_transfers
-		(transfer_number, source_outlet_id, target_outlet_id, requested_by_user_id, status, notes)
-		VALUES ($1, $2, $3, $4::uuid, $5, $6) RETURNING id::text`,
-		number, sourceOutletID, targetOutletID, requestedBy, status, notes).Scan(&id)
+		(transfer_number, source_outlet_id, target_outlet_id, requested_by_user_id, status, notes,
+		 goods_receipt_id, item_request_id)
+		VALUES ($1, $2, $3, $4::uuid, $5, $6, $7::uuid, $8::uuid) RETURNING id::text`,
+		number, sourceOutletID, targetOutletID, requestedBy, status, notes, goodsReceiptID, itemRequestID).Scan(&id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return "", ErrDuplicate
@@ -275,6 +285,42 @@ func (r *Repository) InsertTransfer(ctx context.Context, exec DBTX, number strin
 		return "", fmt.Errorf("buat transfer: %w", err)
 	}
 	return id, nil
+}
+
+// GoodsReceiptExists memeriksa keberadaan dokumen penerimaan barang untuk
+// tautan distribusi pasca-GRN.
+func (r *Repository) GoodsReceiptExists(ctx context.Context, exec DBTX, id string) (bool, error) {
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM purchasing.goods_receipts WHERE id = $1::uuid)`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("periksa penerimaan barang: %w", err)
+	}
+	return exists, nil
+}
+
+// ItemRequestExists memeriksa keberadaan permintaan barang cabang sebagai
+// asal transfer.
+func (r *Repository) ItemRequestExists(ctx context.Context, exec DBTX, id string) (bool, error) {
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM inventory.item_requests WHERE id = $1::uuid)`, id).Scan(&exists); err != nil {
+		return false, fmt.Errorf("periksa permintaan barang: %w", err)
+	}
+	return exists, nil
+}
+
+// DeviceGoodsReceiptID mengembalikan GRN asal satu unit perangkat agar
+// transfer manual tetap tertaut ke penerimaan barangnya.
+func (r *Repository) DeviceGoodsReceiptID(ctx context.Context, exec DBTX, deviceID int) (*string, error) {
+	var goodsReceiptID *string
+	if err := exec.QueryRow(ctx, `SELECT goods_receipt_id::text FROM master.devices WHERE id = $1`, deviceID).Scan(&goodsReceiptID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("ambil penerimaan barang perangkat: %w", err)
+	}
+	if goodsReceiptID != nil && strings.TrimSpace(*goodsReceiptID) == "" {
+		return nil, nil
+	}
+	return goodsReceiptID, nil
 }
 
 func (r *Repository) InsertTransferItem(ctx context.Context, exec DBTX, transferID, itemType string, productID, ingredientID *int, batchID *string, quantityRequested, quantitySent float64, unitCost *float64) (string, error) {
@@ -299,12 +345,30 @@ func (r *Repository) UpdateTransferItemShipped(ctx context.Context, exec DBTX, i
 	return nil
 }
 
+// AllocateTransferDevices exposes the triage device allocator so manual
+// transfers can also lock AVAILABLE units out of the source outlet.
+func (r *Repository) AllocateTransferDevices(ctx context.Context, exec DBTX, transferID string, referenceDeviceID *int, quantity decimal.Decimal) ([]string, error) {
+	return r.allocateTransferDevices(ctx, exec, transferID, referenceDeviceID, quantity)
+}
+
 func (r *Repository) UpdateTransferItemReceived(ctx context.Context, exec DBTX, id string, received, damaged float64) error {
 	_, err := exec.Exec(ctx, `UPDATE inventory.stock_transfer_items
 		SET quantity_received = quantity_received + $1, quantity_damaged = quantity_damaged + $2 WHERE id = $3::uuid`,
 		received, damaged, id)
 	if err != nil {
 		return fmt.Errorf("perbarui item terima: %w", err)
+	}
+	return nil
+}
+
+// MoveDeviceOutlet transfers a device unit to the destination outlet and sets
+// its operational status (AVAILABLE when received whole, MAINTENANCE when
+// damaged in transit).
+func (r *Repository) MoveDeviceOutlet(ctx context.Context, exec DBTX, deviceID, outletID int, status string) error {
+	_, err := exec.Exec(ctx, `UPDATE master.devices
+		SET outlet_id = $2, operational_status = $3, updated_at = NOW() WHERE id = $1`, deviceID, outletID, status)
+	if err != nil {
+		return fmt.Errorf("pindahkan perangkat antar cabang: %w", err)
 	}
 	return nil
 }
@@ -338,6 +402,32 @@ func (r *Repository) TransferFreightPosted(ctx context.Context, exec DBTX, trans
 		return false, fmt.Errorf("periksa landed cost transfer: %w", err)
 	}
 	return exists, nil
+}
+
+// TransferFreightByItemType sums capitalized freight adjustments per item type
+// for a transfer so STOCK_TRANSFER_COMPLETE moves landed cost with the goods.
+func (r *Repository) TransferFreightByItemType(ctx context.Context, exec DBTX, transferID string) (map[string]decimal.Decimal, error) {
+	rows, err := exec.Query(ctx, `SELECT item_type, COALESCE(SUM(amount), 0)::text
+		FROM inventory.cost_adjustments
+		WHERE source_document_type = 'STOCK_TRANSFER' AND source_document_id = $1::uuid
+		GROUP BY item_type`, transferID)
+	if err != nil {
+		return nil, fmt.Errorf("ambil landed cost transfer per jenis item: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]decimal.Decimal{}
+	for rows.Next() {
+		var itemType, raw string
+		if err := rows.Scan(&itemType, &raw); err != nil {
+			return nil, err
+		}
+		value, parseErr := decimal.NewFromString(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parsing landed cost transfer: %w", parseErr)
+		}
+		out[strings.ToUpper(strings.TrimSpace(itemType))] = out[strings.ToUpper(strings.TrimSpace(itemType))].Add(value)
+	}
+	return out, rows.Err()
 }
 
 // InsertTransferFreightAdjustment stores one allocated freight cost row tied to

@@ -980,7 +980,106 @@ Varian **filter bar kartu** (satu baris, responsif) untuk halaman list:
 - Nilai kosong tidak dikirim ke API (`|| undefined`), dan FK kosong menjadi `null`.
 - Rentang 350–400ms; jangan di bawah 300ms.
 
-### 7.2 Master–Detail + tab domain
+### 7.2 Pemilihan Data Master: AJAX Search Select Option vs Static Select
+
+Data master bervolume besar **tidak boleh** dimuat seluruhnya ke elemen `<select>` HTML statis. Gunakan komponen reusable `DebouncedMasterSelect.tsx` (`frontend/src/components/ui/DebouncedMasterSelect.tsx`) untuk seluruh pemilihan data master berikut di **form (Buat/Ubah)** maupun **grid filter daftar**.
+
+#### 7.2.1 Klasifikasi Wajib Berdasarkan Volume Pertumbuhan Data
+
+**High-Cardinality Master Data — Wajib AJAX Search Select Option (Form & Filter):**
+
+| Entitas | Tabel | Alasan |
+| --- | --- | --- |
+| Perangkat / Alat Medis & Operasional | `master.devices` | Setiap unit ber-nomor seri adalah baris tersendiri; ribuan unit dapat terkumpul |
+| Vendor / Pemasok | `master.vendors` | Terus bertambah lintas kategori pengadaan |
+| Kurir / Armada Internal & Eksternal | `master.couriers` | Bertambah mengikuti operasional logistik |
+| Cabang / Gudang Pusat | `master.outlets` | Bertambah mengikuti ekspansi jaringan klinik |
+| Produk | `master.products` | Ribuan SKU katalog |
+| Bahan Baku | `master.ingredients` | Ribuan item bahan baku |
+| Modul mendatang: Pasien (`customer_accounts`) & Karyawan/Praktisi (`hr.employees`) | — | Volume tinggi, pencarian berbasis nama/kode/identitas |
+
+**Larangan:** Dilarang memuat seluruh baris tabel master High-Cardinality di atas ke elemen `<select>` HTML statis (mis. `deviceApi.list({ limit: 100 })` lalu `options.map(...)`).
+
+**Low-Cardinality Lookup / Enum Statis — Boleh `<select>` Biasa:**
+
+- Data referensi kecil dengan jumlah tetap (< 30 baris): `master.companies` (PT internal klinik), `master.units` (Satuan), `master.departments` (Departemen), `master.waste_types`, `master.waste_container_types`.
+- Enum tetap: status, metode alokasi ongkir, urgensi, jenis perangkat (`MEDICAL`, `POS`, `EDC`, `SCANNER`, `RFID`, `PRINTER`, `OTHER`), status operasional perangkat (`AVAILABLE`, `IN_USE`, `IN_TRANSIT`, `MAINTENANCE`, `RETIRED`).
+
+#### 7.2.2 Standar Perilaku UX Komponen AJAX Search Select
+
+- **Debounce 300 ms** setelah pengguna berhenti mengetik sebelum memanggil API (berbasis TanStack Query, `staleTime: 15_000`).
+- **Initial Quick List:** saat fokus/klik dengan kotak pencarian kosong (`search = ""`), otomatis memuat **15 data aktif teratas/terbaru** (`limit=15`, `is_active=true`) agar pengguna dapat langsung memilih tanpa menebak kata kunci.
+- **Tampilan Kartu Opsi Dua Baris & Badge:**
+  - **Perangkat (`DEVICE`):** Baris 1 = `device_name` + badge jenis perangkat (`Alat Medis`, `Mesin Kasir`, dll.) + badge status (`Tersedia`, `Perawatan`, dll.); Baris 2 = kode monospace `DEV-YYYYMM-XXXX`, merek/model, `SN: <serial_number>`, serta cabang/ruangan saat ini.
+  - **Vendor:** Nama pemasok + kode vendor monospace + alamat/kontak (telepon/email).
+  - **Kurir:** Nama kurir + badge `Armada Internal` / `Kurir Eksternal` + nomor polisi & nama pengemudi (bila internal).
+  - **Cabang:** Nama cabang + kode cabang monospace + kota/wilayah + badge `Gudang Pusat` (bila `is_central_warehouse`).
+- **Hidrasi Label Edit/Prefill & Mode Filter:**
+  - **Form Field:** mendukung `required`, tombol hapus pilihan (`×`), dan hidrasi otomatis label item terpilih saat mode **Ubah / Edit** atau **Prefill URL** melalui `GET /master/{devices,vendors,couriers,outlets}/:id` meskipun ID terpilih berada di luar 15 baris awal.
+  - **Filter Daftar:** menampilkan placeholder `"Semua Perangkat"` / `"Semua Cabang"` / `"Semua Vendor"` / `"Semua Kurir"`, tombol hapus pilihan (`×`), dan ikut ter-reset saat tombol **Reset Filter** diklik.
+- **Aksesibilitas Keyboard:** navigasi `ArrowUp`, `ArrowDown`, `Enter`, `Escape`, dan klik di luar area untuk menutup dropdown.
+
+#### 7.2.3 Komponen Reusable & Kontrak Backend
+
+`frontend/src/components/ui/DebouncedMasterSelect.tsx` mengekspor empat komponen spesifik:
+
+```tsx
+import {
+  DebouncedDeviceSelect,
+  DebouncedVendorSelect,
+  DebouncedCourierSelect,
+  DebouncedOutletSelect,
+} from '../../components/ui/DebouncedMasterSelect'
+
+// Mode filter (placeholder "Semua Cabang" + tombol ×)
+<DebouncedOutletSelect
+  valueId={outletId || null}
+  onChange={(outlet) => { setOutletId(outlet?.id ?? ''); setPage(1) }}
+  placeholder="Semua Cabang"
+  ariaLabel="Filter cabang"
+/>
+
+// Mode form — pilih unit fisik perangkat (qty 1, anti-duplikat)
+<DebouncedDeviceSelect
+  outletId={sourceOutletId}
+  operationalStatus="AVAILABLE"
+  excludeDeviceIds={rows.map((row) => row.device_id)}
+  value={selectedDevice}
+  onChange={setSelectedDevice}
+  placeholder="Cari perangkat di cabang asal..."
+  ariaLabel="Pilih unit perangkat"
+  required
+/>
+
+// Mode salin spesifikasi perangkat (PR/PO/IR)
+<DebouncedDeviceSelect
+  mode="spec"
+  valueId={referenceDeviceId || null}
+  onChange={(device) => {
+    if (!device) return
+    updateDevice({
+      reference_device_id: device.id,
+      device_type: device.device_type || 'MEDICAL',
+      device_name: device.device_name || '',
+      device_brand: device.brand || '',
+      device_model: device.model_name || '',
+    })
+  }}
+  ariaLabel="Salin spesifikasi perangkat"
+/>
+```
+
+- `DebouncedDeviceSelect`: mendukung filter dinamis `outletId`, `operationalStatus`, `deviceType`, `isActive`, `unassignedRoom`, mode **Pilih Unit Fisik** (`unit`) yang mengembalikan objek `Device` lengkap (termasuk `id` sebagai `device_id`), mode **Salin Spesifikasi Perangkat** (`spec`), serta `excludeDeviceIds` agar unit yang sama tidak dipilih ganda dalam satu dokumen transfer/shipment.
+- `DebouncedVendorSelect`: form & filter vendor; `onChange` mengembalikan objek `Vendor` lengkap.
+- `DebouncedCourierSelect`: form & filter kurir; `onChange` mengembalikan objek `Courier` lengkap (termasuk `courier_type`, `driver_name`, `driver_phone`, `vehicle_plate_number`, `vehicle_type`, `outlet_id`) agar auto-fill armada internal tetap berjalan.
+- `DebouncedOutletSelect`: form & filter cabang; `onChange` mengembalikan objek `Outlet` lengkap (termasuk `is_central_warehouse`, `company_id`, `company_name`).
+
+**Kontrak API yang wajib didukung:**
+
+- `GET /api/v1/master/devices`: `search` (mencari `device_code`, `device_name`, `brand`, `model_name`, `serial_number`), `outlet_id`, `operational_status`, `device_type`, `is_active`, `unassigned_room` (opsional `true` untuk unit gudang `room_id IS NULL`), `limit` (default 15–20), serta `GET /api/v1/master/devices/:id` untuk hidrasi.
+- `GET /api/v1/master/vendors`, `GET /api/v1/master/couriers`, `GET /api/v1/master/outlets`: mendukung `search`, `is_active`, dan `limit`. Untuk `outlets`, saat `search` kosong hasil diurutkan `is_central_warehouse DESC, name ASC` agar Gudang Pusat muncul teratas.
+
+### 7.3 Master–Detail + tab domain
 
 Alur baku sebuah halaman HR:
 1. `PageHeader` + banner.
@@ -1002,7 +1101,7 @@ Baris daftar terpilih (state selection visual):
 
 Isi baris: avatar/thumbnail (`h-10 w-10 rounded-lg` atau fallback dashed + `UserRound`), nama `truncate text-sm font-semibold`, badge status di kanan, dan metadata mono `text-[11px]` (NIP • cabang).
 
-### 7.3 CRUD inline (state `editingId`) & modal
+### 7.4 CRUD inline (state `editingId`) & modal
 
 **Pola form + list dalam satu `SectionCard`** (`MasterHRPage`, tab `positions`):
 
@@ -1047,7 +1146,7 @@ Ketentuan wajib:
 
 **Pola modal CRUD** (`modules/master/**`): state `modalOpen` + `editing` di list page, modal memakai `key={editing?.id ?? 'new'}` agar state form ter-reset per entitas, dan `onSaved(message)` menutup modal + set banner + `invalidateQueries`.
 
-### 7.4 Auto-refresh via React Query (wajib)
+### 7.5 Auto-refresh via React Query (wajib)
 
 Konfigurasi global (`App.tsx`): `retry: 1`, `refetchOnWindowFocus: false`. Referensi query statis memakai `staleTime: 60_000`.
 
@@ -1068,7 +1167,7 @@ const invalidate = () => {
 
 Aturan: **jangan** melakukan refetch manual dengan `window.location.reload()`. Key query harus deterministik dan menyertakan seluruh filter (`['hr-employees', params]`).
 
-### 7.5 Audit log & timeline manusiawi
+### 7.6 Audit log & timeline manusiawi
 
 **A. Audit log per-entitas (tab `audit`)** — acuan `EmployeeDirectoryPage.tsx`.
 
@@ -1147,14 +1246,14 @@ Langkah transformasi yang **wajib** diikuti:
 - ❌ horizontal scrollbar pada level halaman
 - ❌ raw JSON dump terbuka
 
-### 7.6 Konfirmasi destruktif & state proses
+### 7.7 Konfirmasi destruktif & state proses
 
 - Aksi hapus **tidak pernah** langsung jalan: `confirm(...)` atau modal `deleteTarget`.
 - Teks konfirmasi menyebut objek + dampak: `Hapus penempatan ini?`, `Nonaktifkan aturan komisi ini?`, `Hapus Departments?` + penjelasan.
 - Selama mutation berjalan: tombol `disabled={mutation.isPending}` dan label berubah (`Menyimpan...`, `Menghapus...`, `Mengunggah...`).
 - Untuk proses panjang (generate/lock rekap bulanan), gunakan modal khusus (`AttendanceSummaryLockModal`) dengan 3 aksi: `Generate / Hitung Ulang`, `Buka Kunci`, `Kunci Periode`, semua `disabled={isBusy}`.
 
-### 7.7 Pola domain klinik yang harus dijaga di UI
+### 7.8 Pola domain klinik yang harus dijaga di UI
 
 | Aturan bisnis | Cermin UI wajib |
 |---|---|
@@ -1166,7 +1265,7 @@ Langkah transformasi yang **wajib** diikuti:
 | PII masking | UI hanya menampilkan PII pada form yang berizin; audit log otomatis menampilkan versi tersamar dari backend — jangan menambahkan pembongkaran manual. |
 | Multi-cabang | Header selalu menampilkan outlet switcher; setiap label referensi cabang memakai format `[KODE] Nama`. |
 
-### 7.8 Standar Filter, Sorting & KPI Summary Card (Wajib)
+### 7.9 Standar Filter, Sorting & KPI Summary Card (Wajib)
 
 - **Kartu KPI mengikuti konteks, bukan global.** Nilai `StatCard` di kepala halaman workspace wajib dihitung dari cabang aktif (`activeOutletId`) dan seluruh filter halaman (status, jenis, rentang tanggal, pencarian). Jangan membuat query KPI terpisah yang mengabaikan filter; minta backend mengembalikan objek `summary` di respons daftar agar satu sumber kebenaran. Saat pengguna mengganti cabang di header, query key KPI harus ikut berubah.
 - **Grid filter 12 kolom proporsional.** Gunakan `grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end`; setiap kontrol dibungkus `Field` dengan `lg:col-span-2` s/d `lg:col-span-4`. Tombol **Reset Filter** diletakkan pada kolom terakhir dan tidak boleh menumpuk/overflow. Halaman transaksional wajib menyertakan **Dari Tanggal** dan **Sampai Tanggal**.

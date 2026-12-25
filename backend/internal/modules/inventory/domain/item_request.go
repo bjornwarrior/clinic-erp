@@ -7,16 +7,21 @@ import (
 )
 
 type ItemRequestItemRow struct {
-	ID                  string          `json:"id"`
-	ItemRequestID       string          `json:"item_request_id"`
-	ItemType            string          `json:"item_type"`
-	ProductID           *int            `json:"product_id"`
-	IngredientID        *int            `json:"ingredient_id"`
-	ItemCode            string          `json:"item_code"`
-	ItemName            string          `json:"item_name"`
-	UnitID              int             `json:"unit_id"`
-	UnitCode            string          `json:"unit_code"`
-	UnitName            string          `json:"unit_name"`
+	ID                string          `json:"id"`
+	ItemRequestID     string          `json:"item_request_id"`
+	ItemType          string          `json:"item_type"`
+	ProductID         *int            `json:"product_id"`
+	IngredientID      *int            `json:"ingredient_id"`
+	DeviceType        *string         `json:"device_type,omitempty"`
+	DeviceName        *string         `json:"device_name,omitempty"`
+	DeviceBrand       *string         `json:"device_brand,omitempty"`
+	DeviceModel       *string         `json:"device_model,omitempty"`
+	ReferenceDeviceID *int            `json:"reference_device_id,omitempty"`
+	ItemCode          string          `json:"item_code"`
+	ItemName          string          `json:"item_name"`
+	UnitID            int             `json:"unit_id"`
+	UnitCode          string          `json:"unit_code"`
+	UnitName          string          `json:"unit_name"`
 	QuantityRequested   decimal.Decimal `json:"quantity_requested"`
 	QuantityTransferred decimal.Decimal `json:"quantity_transferred"`
 	QuantityPurchased   decimal.Decimal `json:"quantity_purchased"`
@@ -106,12 +111,17 @@ type ItemRequestSummary struct {
 }
 
 type ItemRequestItemInput struct {
-	ItemType     string          `json:"item_type"`
-	ProductID    *int            `json:"product_id"`
-	IngredientID *int            `json:"ingredient_id"`
-	UnitID       int             `json:"unit_id"`
-	Quantity     decimal.Decimal `json:"quantity_requested"`
-	Notes        *string         `json:"notes"`
+	ItemType          string          `json:"item_type"`
+	ProductID         *int            `json:"product_id"`
+	IngredientID      *int            `json:"ingredient_id"`
+	DeviceType        *string         `json:"device_type"`
+	DeviceName        *string         `json:"device_name"`
+	DeviceBrand       *string         `json:"device_brand"`
+	DeviceModel       *string         `json:"device_model"`
+	ReferenceDeviceID *int            `json:"reference_device_id"`
+	UnitID            int             `json:"unit_id"`
+	Quantity          decimal.Decimal `json:"quantity_requested"`
+	Notes             *string         `json:"notes"`
 }
 
 type ItemRequestInput struct {
@@ -134,6 +144,8 @@ type FulfillAllocationInput struct {
 	FulfilledItemType       string          `json:"fulfilled_item_type"`
 	FulfilledProductID      *int            `json:"fulfilled_product_id"`
 	FulfilledIngredientID   *int            `json:"fulfilled_ingredient_id"`
+	FulfilledDeviceID       *int            `json:"fulfilled_device_id"`
+	FulfilledDeviceIDs      []int           `json:"fulfilled_device_ids"`
 	UnitID                  int             `json:"unit_id"`
 	SubstitutionReason      *string         `json:"substitution_reason"`
 }
@@ -212,7 +224,25 @@ type BulkPurchaseRequestItemInput struct {
 type BulkTransferInput struct {
 	LineIDs        []string `json:"line_ids"`
 	SourceOutletID int      `json:"source_outlet_id"`
-	Notes          *string  `json:"notes"`
+	// DeviceIDs is the flat list of concrete perangkat units picked in the
+	// triage picker. It is consumed in order by the DEVICE lines so one unit
+	// is never allocated twice inside the same bulk payload.
+	DeviceIDs []int    `json:"device_ids"`
+	Notes     *string  `json:"notes"`
+}
+
+// TriageDeviceUnit is one spare perangkat unit offered by the triage picker:
+// available at the source warehouse, not installed in a room and not locked by
+// another transfer.
+type TriageDeviceUnit struct {
+	ID                int     `json:"id"`
+	DeviceCode        string  `json:"device_code"`
+	DeviceName        string  `json:"device_name"`
+	DeviceType        string  `json:"device_type"`
+	DeviceBrand       *string `json:"device_brand"`
+	DeviceModel       *string `json:"device_model"`
+	SerialNumber      *string `json:"serial_number"`
+	OperationalStatus string  `json:"operational_status"`
 }
 
 type BulkTriageResult struct {

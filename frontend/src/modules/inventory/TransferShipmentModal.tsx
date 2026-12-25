@@ -6,7 +6,9 @@ import { FileText, Truck } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
+import { DebouncedCourierSelect } from '../../components/ui/DebouncedMasterSelect'
 import { Badge, Button, Field, LoadingBlock, SelectInput, TextInput } from '../catalog/ui'
+import type { Courier } from '../master/courier/types'
 import { deliveryApi } from '../delivery/api'
 import { formatDateID, formatQty, formatRupiah, toNumber } from '../delivery/format'
 import type { ShipmentInput, ShipmentItemInput } from '../delivery/types'
@@ -19,6 +21,7 @@ interface DraftShipmentItem extends ShipmentItemInput {
   item_code: string
   item_name: string
   unit_code: string
+  device_serial_number: string | null
   batch_number: string | null
   expiry_date: string | null
   quantity_reference: number
@@ -43,7 +46,8 @@ export function TransferShipmentModal({
   })
   const reference = referenceQuery.data
 
-  const [courierId, setCourierId] = useState<number | ''>('')
+  const [selectedCourier, setSelectedCourier] = useState<Courier | null>(null)
+  const courierId = selectedCourier?.id ?? ''
   const [companyId, setCompanyId] = useState<number | ''>('')
   const [driverName, setDriverName] = useState('')
   const [driverPhone, setDriverPhone] = useState('')
@@ -90,6 +94,7 @@ export function TransferShipmentModal({
           item_type: item.item_type,
           product_id: item.product_id,
           ingredient_id: item.ingredient_id,
+          device_id: item.device_id ?? null,
           unit_id: item.unit_id,
           batch_id: item.batch_id,
           quantity_shipped: remaining > 0 ? remaining : toNumber(item.quantity_reference),
@@ -99,6 +104,7 @@ export function TransferShipmentModal({
           item_code: item.item_code,
           item_name: item.item_name,
           unit_code: item.unit_code,
+          device_serial_number: item.device_serial_number ?? null,
           batch_number: item.batch_number,
           expiry_date: item.expiry_date,
           quantity_reference: toNumber(item.quantity_reference),
@@ -107,8 +113,6 @@ export function TransferShipmentModal({
       }),
     )
   }, [reference])
-
-  const selectedCourier = options?.couriers.find((courier) => courier.id === courierId)
 
   useEffect(() => {
     if (!selectedCourier || selectedCourier.courier_type !== 'INTERNAL') return
@@ -152,6 +156,7 @@ export function TransferShipmentModal({
           item_type: item.item_type,
           product_id: item.product_id,
           ingredient_id: item.ingredient_id,
+          device_id: item.device_id ?? null,
           unit_id: item.unit_id,
           batch_id: item.batch_id,
           quantity_shipped: item.quantity_shipped,
@@ -289,20 +294,14 @@ export function TransferShipmentModal({
             <TextInput value={transfer.target_outlet_name} readOnly disabled />
           </Field>
           <Field label="Kurir" required>
-            <SelectInput
-              value={courierId}
-              onChange={(event) => setCourierId(event.target.value === '' ? '' : Number(event.target.value))}
-            >
-              <option value="">Pilih kurir</option>
-              {(options?.couriers ?? []).map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}
-                  {courier.courier_type === 'INTERNAL'
-                    ? ` · Armada Internal${courier.vehicle_plate_number ? ` (${courier.vehicle_plate_number})` : ''}`
-                    : ' · Ekspedisi Eksternal'}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              value={selectedCourier}
+              onChange={setSelectedCourier}
+              placeholder="Cari nama kurir, pengemudi, atau nomor polisi..."
+              ariaLabel="Pilih kurir surat jalan transfer"
+              required
+              testId="transfer-shipment-courier-select"
+            />
           </Field>
           <Field label="PT Pengirim" required>
             <SelectInput
@@ -407,12 +406,18 @@ export function TransferShipmentModal({
                         <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                         <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
                         <Badge tone={item.item_type === 'PRODUCT' ? 'info' : 'neutral'}>
-                          {item.item_type === 'PRODUCT' ? 'Produk' : 'Bahan Baku'}
+                          {item.item_type === 'PRODUCT' ? 'Produk' : item.item_type === 'DEVICE' ? 'Perangkat' : 'Bahan Baku'}
                         </Badge>
                       </td>
                       <td className="px-3 py-2 text-[11px] text-[var(--text-secondary)]">
-                        <span className="block font-mono">{item.batch_number || '-'}</span>
-                        <span>{item.expiry_date ? formatDateID(item.expiry_date) : 'Tanpa kedaluwarsa'}</span>
+                        {item.item_type === 'DEVICE' ? (
+                          <span className="font-mono">{item.device_serial_number || 'Tanpa nomor seri'}</span>
+                        ) : (
+                          <>
+                            <span className="block font-mono">{item.batch_number || '-'}</span>
+                            <span>{item.expiry_date ? formatDateID(item.expiry_date) : 'Tanpa kedaluwarsa'}</span>
+                          </>
+                        )}
                       </td>
                       <td className="px-3 py-2">{item.unit_code || '-'}</td>
                       <td className="px-3 py-2 text-right">{formatQty(item.quantity_reference)}</td>

@@ -62,6 +62,11 @@ export interface DeliveryReferenceItem {
   item_type: string
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_type?: string | null
+  device_name?: string | null
+  serial_number?: string | null
+  device_serial_number?: string | null
   item_code: string
   item_name: string
   unit_id: number
@@ -92,6 +97,7 @@ export interface DeliveryReferenceDetail {
   partner_name: string | null
   partner_address: string | null
   partner_phone: string | null
+  company_id: number | null
   items: DeliveryReferenceItem[]
 }
 
@@ -110,6 +116,10 @@ export interface ShipmentItemRow {
   item_type: string
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_type?: string | null
+  device_name?: string | null
+  serial_number?: string | null
   item_code: string
   item_name: string
   unit_id: number
@@ -135,6 +145,7 @@ export interface FreightCostRow {
   exchange_rate: DecimalValue
   payment_bearer: string
   payment_status: string
+  vendor_bill_id: string | null
   notes: string | null
   created_at: string
 }
@@ -216,6 +227,16 @@ export interface ShipmentRow {
   updated_at: string
   total_shipping_cost: DecimalValue
   item_count: number
+  billing_status?: string
+  billing_status_label?: string
+  freight_bill_id?: string | null
+  freight_bill_number?: string | null
+  has_active_grn?: boolean
+  grn_id?: string | null
+  grn_number?: string | null
+  total_ordered_qty?: DecimalValue
+  total_received_qty?: DecimalValue
+  total_remaining_qty?: DecimalValue
   items?: ShipmentItemRow[]
   freight_costs?: FreightCostRow[]
   cost_allocations?: CostAllocationRow[]
@@ -246,6 +267,7 @@ export interface ShipmentFilter {
   shipment_scope?: string
   courier_id?: number | ''
   status?: string
+  unbilled_freight?: boolean
   date_from?: string
   date_to?: string
   page?: number
@@ -258,6 +280,10 @@ export interface ShipmentItemInput {
   item_type: string
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_type?: string | null
+  device_name?: string | null
+  serial_number?: string | null
   unit_id: number
   batch_id: string | null
   quantity_shipped: number

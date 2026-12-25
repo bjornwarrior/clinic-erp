@@ -62,8 +62,12 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.GET("/bills/search-for-return", h.SearchBillsForReturn, mw.RequirePermission("purchasing:return:create"))
 	g.GET("/bills/:id", h.GetVendorBill, mw.RequirePermission("purchasing:bill:read"))
 	g.POST("/bills", h.CreateVendorBill, mw.RequirePermission("purchasing:bill:create"))
+	g.POST("/bills/:id/cancel", h.CancelVendorBill, mw.RequirePermission("purchasing:bill:create"))
 	g.POST("/bills/:id/rematch", h.RematchVendorBill, mw.RequirePermission("purchasing:bill:create"))
 	g.POST("/bills/:id/force-approve", h.ForceApproveVendorBill, mw.RequirePermission("purchasing:bill:force_approve"))
+	g.GET("/bills/:id/payments", h.ListVendorBillPayments, mw.RequirePermission("purchasing:bill:read"))
+	g.POST("/bills/:id/payments", h.CreateVendorBillPayment, mw.RequirePermission("purchasing:bill_payment:create"))
+	g.POST("/bills/:id/payments/:payment_id/void", h.VoidVendorBillPayment, mw.RequirePermission("purchasing:bill_payment:void"))
 
 	// --- Debit Notes / Purchase Returns --------------------------------------
 	g.GET("/returns", h.ListDebitNotes, mw.RequirePermission("purchasing:return:read"))
@@ -71,6 +75,8 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.POST("/returns", h.CreateDebitNote, mw.RequirePermission("purchasing:return:create"))
 	g.POST("/returns/:id/issue", h.IssueDebitNote, mw.RequirePermission("purchasing:return:approve"))
 	g.POST("/returns/:id/accept", h.AcceptDebitNote, mw.RequirePermission("purchasing:return:approve"))
+	g.POST("/returns/:id/dispute", h.DisputeDebitNote, mw.RequirePermission("purchasing:return:approve"))
+	g.POST("/returns/:id/reject", h.RejectDebitNote, mw.RequirePermission("purchasing:return:approve"))
 
 	// --- Audit trail ---------------------------------------------------------
 	g.GET("/audit-logs", h.ListAuditLogs, mw.RequirePermission("purchasing:audit:read"))

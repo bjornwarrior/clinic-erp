@@ -79,3 +79,33 @@ func (h *Handler) AcceptDebitNote(c echo.Context) error {
 	}
 	return response.JSON(c, http.StatusOK, "persetujuan vendor atas nota debit berhasil dicatat", nil)
 }
+
+func (h *Handler) DisputeDebitNote(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.DebitNoteReasonInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "alasan sengketa wajib diisi", nil)
+	}
+	if err := h.service.DisputeDebitNote(c.Request().Context(), c.Param("id"), actorID, input.Reason); err != nil {
+		return h.writeServiceError(c, err, "gagal menandai sengketa nota debit")
+	}
+	return response.JSON(c, http.StatusOK, "sengketa nota debit berhasil dicatat", nil)
+}
+
+func (h *Handler) RejectDebitNote(c echo.Context) error {
+	actorID, _, err := h.actorUUID(c)
+	if err != nil {
+		return response.JSON(c, http.StatusUnauthorized, err.Error(), nil)
+	}
+	var input domain.DebitNoteReasonInput
+	if err := c.Bind(&input); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "alasan penolakan wajib diisi", nil)
+	}
+	if err := h.service.RejectDebitNote(c.Request().Context(), c.Param("id"), actorID, input.Reason); err != nil {
+		return h.writeServiceError(c, err, "gagal mencatat penolakan vendor atas nota debit")
+	}
+	return response.JSON(c, http.StatusOK, "penolakan vendor atas nota debit berhasil dicatat dan jurnal telah dibalik", nil)
+}

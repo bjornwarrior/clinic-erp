@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { DebouncedDocumentSelect, type DocumentSelectOption } from '../../components/ui/DebouncedDocumentSelect'
+import { DebouncedCourierSelect, DebouncedOutletSelect, DebouncedVendorSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime, formatRupiah } from '../catalog/format'
 import {
@@ -21,6 +22,8 @@ import {
   TextInput,
 } from '../catalog/ui'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { deviceApi } from '../master/device/api'
+import { deviceStatusLabel, deviceTypeLabel } from '../master/device/labels'
 import { purchasingApi } from './api'
 import { wasteApi } from '../waste/api'
 import type { WasteType } from '../waste/types'
@@ -47,6 +50,8 @@ import type {
   PurchaseOrderRow,
 } from './types'
 import { LineageLinkButton } from '../supplychain/LineageLinkButton'
+import { JournalEntriesPanel } from '../accounting/JournalEntriesPanel'
+import { EvidencePhotoUploader } from '../../components/ui/EvidencePhotoUploader'
 
 const PAGE_SIZE = 20
 
@@ -118,13 +123,16 @@ function GoodsReceiptsContent() {
   const [searchParams, setSearchParams] = useSearchParams()
   const initialOrderId = searchParams.get('purchase_order_id') ?? ''
   const initialShipmentId = searchParams.get('shipment_id') ?? ''
+  const initialSearch = searchParams.get('search') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
+  const [courierFilterId, setCourierFilterId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [method, setMethod] = useState('')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(initialSearch)
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -140,13 +148,19 @@ function GoodsReceiptsContent() {
     }
   }, [initialOrderId])
 
-  const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
-  const options = optionsQuery.data
+  useEffect(() => {
+    if (initialSearch) setSearch(initialSearch)
+  }, [initialSearch])
+
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
 
   const filter: GoodsReceiptFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     vendor_id: vendorId,
+    courier_id: courierFilterId,
     cost_allocation_method: method,
     status,
     date_from: dateFrom,
@@ -194,6 +208,8 @@ function GoodsReceiptsContent() {
 
   const resetFilter = () => {
     setVendorId('')
+    setCourierFilterId('')
+    setOutletFilter(activeOutletId ?? '')
     setMethod('')
     setStatus('')
     setDateFrom('')
@@ -238,21 +254,44 @@ function GoodsReceiptsContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Pemasok">
-              <SelectInput
-                aria-label="Filter pemasok penerimaan"
-                value={vendorId}
-                onChange={(event) => {
-                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedVendorSelect
+                valueId={vendorId}
+                onChange={(vendor) => {
+                  setVendorId(vendor?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua pemasok</option>
-                {(options?.vendors ?? []).map((vendor) => (
-                  <option key={vendor.id} value={vendor.id}>
-                    {vendor.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Pemasok"
+                ariaLabel="Filter pemasok penerimaan"
+                testId="grn-filter-vendor"
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang Penerima">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang penerimaan"
+                testId="grn-filter-outlet"
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Kurir">
+              <DebouncedCourierSelect
+                valueId={courierFilterId}
+                onChange={(courier) => {
+                  setCourierFilterId(courier?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Kurir"
+                ariaLabel="Filter kurir penerimaan"
+                testId="grn-filter-courier"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -440,7 +479,6 @@ function GoodsReceiptsContent() {
       {formOpen && (
         <ReceiptFormModal
           outletId={activeOutletId}
-          options={options}
           initialOrderId={initialOrderId}
           initialShipmentId={initialShipmentId}
           onClose={() => {
@@ -487,6 +525,9 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
   const totalAccepted = items.reduce((sum, item) => sum + toNumber(item.quantity_accepted), 0)
   const totalRejected = items.reduce((sum, item) => sum + toNumber(item.quantity_rejected), 0)
   const remainingRejected = items.reduce((sum, item) => sum + toNumber(item.rejected_remaining_quantity), 0)
+  // Penerimaan khusus perangkat tidak memiliki alokasi FIFO barang habis pakai:
+  // distribusinya dikelola per unit lewat Item Transit, bukan draf transfer otomatis.
+  const hasOnlyDeviceItems = items.length > 0 && items.every((item) => item.item_type === 'DEVICE')
   const canDestroy =
     (receipt.status === 'RECEIVED' || receipt.status === 'INSPECTED' || receipt.status === 'RETURNED_PARTIAL') &&
     remainingRejected > 0
@@ -544,7 +585,11 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
           </p>
         )}
 
-        <AutoDraftDistributionPanel purchaseOrderId={receipt.purchase_order_id} receiptStatus={receipt.status} />
+        {detailQuery.isLoading || hasOnlyDeviceItems ? null : (
+          <AutoDraftDistributionPanel purchaseOrderId={receipt.purchase_order_id} receiptStatus={receipt.status} />
+        )}
+
+        <RegisteredDevicesPanel receipt={receipt} />
 
         {detailQuery.isLoading ? (
           <LoadingBlock label="Memuat rincian penerimaan..." />
@@ -565,10 +610,23 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
                 {items.map((item) => (
                   <tr key={item.id} className="border-b border-[var(--border-card)] last:border-b-0">
                     <td className="px-3 py-2.5">
-                      <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
+                        {item.item_type === 'DEVICE' && <Badge tone="info">DEV</Badge>}
+                      </div>
                       <p className="font-mono text-[10px] text-[var(--text-secondary)]">
                         {item.item_code} · {item.unit_name}
                       </p>
+                      {item.item_type === 'DEVICE' && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(item.device_type), item.device_brand, item.device_model].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                      {item.item_type === 'DEVICE' && (item.device_units?.length ?? 0) > 0 && (
+                        <p className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          SN: {item.device_units?.map((unit) => unit.serial_number).join(', ')}
+                        </p>
+                      )}
                       {item.rejection_reason && <p className="mt-0.5 text-[10px] text-rose-500">Alasan tolak: {item.rejection_reason}</p>}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-xs text-[var(--text-secondary)]">{item.batch_number ?? '-'}</td>
@@ -638,6 +696,9 @@ function ReceiptDetailModal({ row, onClose }: { row: GoodsReceiptRow; onClose: (
             </div>
           </div>
         )}
+        <PermissionGuard permission="accounting:journal:read">
+          <JournalEntriesPanel documentType="GOODS_RECEIPT" documentId={receipt.id} />
+        </PermissionGuard>
       </div>
 
       {destroyOpen && (
@@ -769,9 +830,13 @@ function DestroyOnSiteModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="URL Foto Bukti Pemusnahan" required>
-            <TextInput value={photo} onChange={(event) => setPhoto(event.target.value)} placeholder="Tempel tautan foto barang dimusnahkan" />
-          </Field>
+          <EvidencePhotoUploader
+            label="Foto Bukti Pemusnahan"
+            value={photo}
+            onChange={setPhoto}
+            required
+            hint="Unggah foto barang yang dimusnahkan di tempat (JPG/PNG/WEBP, maks. 5MB)."
+          />
         </div>
         <div className="overflow-x-auto rounded-xl border border-[var(--border-card)]">
           <table className="w-full min-w-[720px] text-left text-xs">
@@ -858,6 +923,12 @@ function DestroyOnSiteModal({
   )
 }
 
+interface ReceiptDeviceUnit {
+  serialNumber: string
+  warrantyExpiresAt: string
+  roomId: string
+}
+
 interface ReceiptLine {
   key: string
   orderItem: PurchaseOrderItem
@@ -867,24 +938,24 @@ interface ReceiptLine {
   batchNumber: string
   expiryDate: string
   rejectionReason: string
+  deviceUnits: ReceiptDeviceUnit[]
 }
 
 function ReceiptFormModal({
   outletId,
-  options,
   initialOrderId = '',
   initialShipmentId = '',
   onClose,
   onSaved,
 }: {
   outletId: number | null
-  options: import('./types').PurchasingOptions | undefined
   initialOrderId?: string
   initialShipmentId?: string
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const [orderId, setOrderId] = useState(initialOrderId)
+  const [destinationOutletId, setDestinationOutletId] = useState<number | ''>(outletId ?? '')
   const [selectedOption, setSelectedOption] = useState<DocumentSelectOption<PurchaseOrderRow> | null>(null)
   const [shippingCost, setShippingCost] = useState('0')
   const [paidBy, setPaidBy] = useState('BUYER')
@@ -896,6 +967,37 @@ function ReceiptFormModal({
   const [error, setError] = useState<string | null>(null)
   const loadedOrderRef = useRef('')
 
+  const deviceOptionsQuery = useQuery({
+    queryKey: ['master-device-options', destinationOutletId],
+    queryFn: () => deviceApi.options(destinationOutletId === '' ? '' : destinationOutletId),
+    enabled: destinationOutletId !== '',
+  })
+  const roomOptions = (deviceOptionsQuery.data?.rooms ?? []).filter(
+    (room) => destinationOutletId === '' || room.outlet_id === Number(destinationOutletId),
+  )
+
+  const syncDeviceUnits = (units: ReceiptDeviceUnit[], count: number): ReceiptDeviceUnit[] => {
+    const target = Math.max(0, count)
+    const next = units.slice(0, target)
+    while (next.length < target) {
+      next.push({ serialNumber: '', warrantyExpiresAt: '', roomId: '' })
+    }
+    return next
+  }
+
+  const updateDeviceUnit = (lineKey: string, unitIndex: number, patch: Partial<ReceiptDeviceUnit>) => {
+    setLines((current) =>
+      current.map((row) =>
+        row.key === lineKey
+          ? {
+              ...row,
+              deviceUnits: row.deviceUnits.map((unit, index) => (index === unitIndex ? { ...unit, ...patch } : unit)),
+            }
+          : row,
+      ),
+    )
+  }
+
   const orderQuery = useQuery({
     queryKey: ['purchasing-order', orderId],
     queryFn: () => purchasingApi.getOrder(orderId),
@@ -906,8 +1008,7 @@ function ReceiptFormModal({
   const hasDeliveryFreight = order?.has_delivery_freight === true
   const linkedShipments = order?.linked_shipments ?? []
 
-  const loadOrderLines = (selected: PurchaseOrderRow, preferredShipmentId = '') => {
-    const pod =
+  const loadOrderLines = (selected: PurchaseOrderRow, preferredShipmentId = '') => {    const pod =
       (selected.linked_shipments ?? []).find((shipment) => shipment.id === preferredShipmentId) ??
       (selected.linked_shipments ?? [])[0]
     const podItems = new Map(
@@ -947,6 +1048,14 @@ function ReceiptFormModal({
             batchNumber: '',
             expiryDate: '',
             rejectionReason,
+            deviceUnits:
+              item.item_type === 'DEVICE'
+                ? Array.from({ length: Math.max(0, Math.round(accepted)) }, () => ({
+                    serialNumber: '',
+                    warrantyExpiresAt: '',
+                    roomId: '',
+                  }))
+                : [],
           }
         }),
     )
@@ -970,7 +1079,7 @@ function ReceiptFormModal({
   }, [hasDeliveryFreight])
 
   const fetchOrders = async (query: string) => {
-    const rows = await purchasingApi.availableOrders(outletId, query, 15)
+    const rows = await purchasingApi.availableOrders(destinationOutletId === '' ? null : destinationOutletId, query, 15)
     return rows.map(purchaseOrderToOption)
   }
 
@@ -985,7 +1094,7 @@ function ReceiptFormModal({
 
   const buildPayload = (): GoodsReceiptPayload => {
     if (!order) throw new Error('Pilih pesanan pembelian terlebih dahulu.')
-    if (!outletId) throw new Error('Cabang penerima belum dipilih pada sesi aktif.')
+    if (!destinationOutletId) throw new Error('Cabang penerima wajib dipilih.')
     if (lines.length === 0) throw new Error('Tidak ada item yang dapat diterima dari pesanan ini.')
     const items: GoodsReceiptItemPayload[] = lines.map((line) => {
       const received = Number(line.quantityReceived || 0)
@@ -1003,11 +1112,37 @@ function ReceiptFormModal({
       if (received > toNumber(line.orderItem.remaining_quantity)) {
         throw new Error(`Kuantitas ${line.orderItem.item_name} melebihi sisa pesanan.`)
       }
+      const isDevice = line.orderItem.item_type === 'DEVICE'
+      if (isDevice) {
+        if (!Number.isInteger(accepted)) {
+          throw new Error(`Kuantitas baik perangkat ${line.orderItem.item_name} harus bilangan bulat.`)
+        }
+        if (line.deviceUnits.length !== accepted) {
+          throw new Error(`Nomor seri perangkat ${line.orderItem.item_name} harus ${accepted} unit.`)
+        }
+        const seen = new Set<string>()
+        for (const unit of line.deviceUnits) {
+          const serial = unit.serialNumber.trim()
+          if (!serial) {
+            throw new Error(`Nomor seri perangkat ${line.orderItem.item_name} wajib diisi lengkap.`)
+          }
+          const key = serial.toLowerCase()
+          if (seen.has(key)) {
+            throw new Error(`Nomor seri ${serial} duplikat dalam penerimaan.`)
+          }
+          seen.add(key)
+        }
+      }
       return {
         purchase_order_item_id: line.orderItem.id,
         item_type: line.orderItem.item_type,
         product_id: line.orderItem.product_id,
         ingredient_id: line.orderItem.ingredient_id,
+        device_type: line.orderItem.device_type ?? null,
+        device_name: line.orderItem.device_name ?? null,
+        device_brand: line.orderItem.device_brand ?? null,
+        device_model: line.orderItem.device_model ?? null,
+        reference_device_id: line.orderItem.reference_device_id ?? null,
         unit_id: line.orderItem.unit_id,
         quantity_received: received,
         quantity_accepted: accepted,
@@ -1015,13 +1150,20 @@ function ReceiptFormModal({
         batch_number: line.batchNumber.trim() || null,
         expiry_date: line.expiryDate || null,
         rejection_reason: line.rejectionReason.trim() || null,
-        serial_numbers: [],
+        serial_numbers: isDevice ? line.deviceUnits.map((unit) => unit.serialNumber.trim()) : [],
+        device_units: isDevice
+          ? line.deviceUnits.map((unit) => ({
+              serial_number: unit.serialNumber.trim(),
+              warranty_expires_at: unit.warrantyExpiresAt || null,
+              room_id: unit.roomId ? Number(unit.roomId) : null,
+            }))
+          : undefined,
       }
     })
     return {
       purchase_order_id: order.id,
       receiver_company_id: order.buyer_company_id,
-      destination_outlet_id: outletId,
+      destination_outlet_id: Number(destinationOutletId),
       courier_id: courierId ? Number(courierId) : null,
       shipping_carrier_name: null,
       tracking_number: tracking.trim() || null,
@@ -1098,7 +1240,7 @@ function ReceiptFormModal({
               value={selectedOption}
               onChange={handleSelectOrder}
               fetcher={fetchOrders}
-              queryKeyPrefix={['purchasing-available-orders', outletId]}
+              queryKeyPrefix={['purchasing-available-orders', destinationOutletId]}
               placeholder="Cari nomor PO, pemasok, atau cabang..."
               ariaLabel="Cari pesanan pembelian"
               emptyTitle="Pesanan pembelian tidak ditemukan"
@@ -1106,14 +1248,23 @@ function ReceiptFormModal({
             />
           </Field>
           <Field label="Kurir">
-            <SelectInput value={courierId} onChange={(event) => setCourierId(event.target.value)}>
-              <option value="">Tanpa kurir</option>
-              {(options?.couriers ?? []).map((courier) => (
-                <option key={courier.id} value={courier.id}>
-                  {courier.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedCourierSelect
+              valueId={courierId ? Number(courierId) : null}
+              onChange={(courier) => setCourierId(courier ? String(courier.id) : '')}
+              placeholder="Pilih kurir (opsional)"
+              ariaLabel="Kurir penerimaan barang"
+              testId="grn-form-courier"
+            />
+          </Field>
+          <Field label="Cabang Tujuan" required>
+            <DebouncedOutletSelect
+              valueId={destinationOutletId}
+              onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang penerima"
+              ariaLabel="Cabang tujuan penerimaan"
+              required
+              testId="grn-form-outlet"
+            />
           </Field>
           <Field label="Nomor Resi">
             <TextInput value={tracking} onChange={(event) => setTracking(event.target.value)} placeholder="Opsional" />
@@ -1193,6 +1344,14 @@ function ReceiptFormModal({
                     {line.orderItem.item_code} · {line.orderItem.unit_name}
                   </p>
                   <p className="mt-1 text-[10px] text-[var(--text-secondary)]">Sisa pesanan {formatQty(line.orderItem.remaining_quantity)}</p>
+                  {toNumber(line.orderItem.rejected_unsettled_qty) > 0 && (
+                    <div className="mt-1 space-y-1">
+                      <Badge tone="warning">Kirim Ulang / Pengganti QC</Badge>
+                      <p className="text-[10px] text-[var(--text-secondary)]">
+                        Sisa penolakan QC belum diselesaikan finansial: {formatQty(line.orderItem.rejected_unsettled_qty)} {line.orderItem.unit_name}
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <div className="md:col-span-1">
                   <Field label="Diterima">
@@ -1224,7 +1383,19 @@ function ReceiptFormModal({
                         const accepted = event.target.value
                         const rejectedNumber = Number(line.quantityReceived || 0) - Number(accepted || 0)
                         setLines((current) =>
-                          current.map((row) => (row.key === line.key ? { ...row, quantityAccepted: accepted, quantityRejected: String(Math.max(0, rejectedNumber)) } : row)),
+                          current.map((row) =>
+                            row.key === line.key
+                              ? {
+                                  ...row,
+                                  quantityAccepted: accepted,
+                                  quantityRejected: String(Math.max(0, rejectedNumber)),
+                                  deviceUnits:
+                                    row.orderItem.item_type === 'DEVICE'
+                                      ? syncDeviceUnits(row.deviceUnits, Math.max(0, Math.round(Number(accepted || 0))))
+                                      : row.deviceUnits,
+                                }
+                              : row,
+                          ),
                         )
                       }}
                     />
@@ -1242,30 +1413,62 @@ function ReceiptFormModal({
                         const rejected = event.target.value
                         const acceptedNumber = Number(line.quantityReceived || 0) - Number(rejected || 0)
                         setLines((current) =>
-                          current.map((row) => (row.key === line.key ? { ...row, quantityRejected: rejected, quantityAccepted: String(Math.max(0, acceptedNumber)) } : row)),
+                          current.map((row) =>
+                            row.key === line.key
+                              ? {
+                                  ...row,
+                                  quantityRejected: rejected,
+                                  quantityAccepted: String(Math.max(0, acceptedNumber)),
+                                  deviceUnits:
+                                    row.orderItem.item_type === 'DEVICE'
+                                      ? syncDeviceUnits(row.deviceUnits, Math.max(0, Math.round(acceptedNumber)))
+                                      : row.deviceUnits,
+                                }
+                              : row,
+                          ),
                         )
                       }}
                     />
                   </Field>
                 </div>
-                <div className="md:col-span-2">
-                  <Field label="Nomor Batch">
-                    <TextInput
-                      value={line.batchNumber}
-                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, batchNumber: event.target.value } : row)))}
-                      placeholder="Otomatis bila kosong"
-                    />
-                  </Field>
-                </div>
-                <div className="md:col-span-2">
-                  <Field label="Kedaluwarsa">
-                    <TextInput
-                      type="date"
-                      value={line.expiryDate}
-                      onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, expiryDate: event.target.value } : row)))}
-                    />
-                  </Field>
-                </div>
+                {line.orderItem.item_type === 'DEVICE' ? (
+                  <div className="md:col-span-4">
+                    <Field label="Metadata Perangkat">
+                      <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs text-[var(--text-primary)]">
+                        <span className="font-semibold">{line.orderItem.item_name}</span>
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(line.orderItem.device_type), line.orderItem.device_brand, line.orderItem.device_model]
+                            .filter(Boolean)
+                            .join(' · ') || 'Perangkat'}
+                        </span>
+                        <span className="mt-1 block text-[10px] text-[var(--text-secondary)]">
+                          Kode perangkat (DEV-) dibuat otomatis saat penerimaan diposting.
+                        </span>
+                      </div>
+                    </Field>
+                  </div>
+                ) : (
+                  <>
+                    <div className="md:col-span-2">
+                      <Field label="Nomor Batch">
+                        <TextInput
+                          value={line.batchNumber}
+                          onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, batchNumber: event.target.value } : row)))}
+                          placeholder="Otomatis bila kosong"
+                        />
+                      </Field>
+                    </div>
+                    <div className="md:col-span-2">
+                      <Field label="Kedaluwarsa">
+                        <TextInput
+                          type="date"
+                          value={line.expiryDate}
+                          onChange={(event) => setLines((current) => current.map((row) => (row.key === line.key ? { ...row, expiryDate: event.target.value } : row)))}
+                        />
+                      </Field>
+                    </div>
+                  </>
+                )}
                 <div className="md:col-span-2">
                   <Field label="Alasan Tolak">
                     <TextInput
@@ -1276,6 +1479,76 @@ function ReceiptFormModal({
                     />
                   </Field>
                 </div>
+                {line.orderItem.item_type === 'DEVICE' && (
+                  <div className="md:col-span-12">
+                    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge tone="info">DEV</Badge>
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                            Unit Perangkat Baik ({line.deviceUnits.length})
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          Satu nomor seri per unit fisik, wajib unik.
+                        </span>
+                      </div>
+                      {line.deviceUnits.length === 0 ? (
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Tidak ada unit baik untuk didaftarkan. Naikkan kuantitas baik untuk mengisi nomor seri.
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full min-w-[640px] text-left text-xs">
+                            <thead>
+                              <tr className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                                <th className="px-2 py-1.5">#</th>
+                                <th className="px-2 py-1.5">Nomor Seri</th>
+                                <th className="px-2 py-1.5">Garansi Berakhir</th>
+                                <th className="px-2 py-1.5">Ruangan</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {line.deviceUnits.map((unit, unitIndex) => (
+                                <tr key={unitIndex} className="border-t border-[var(--border-card)]">
+                                  <td className="px-2 py-1.5 text-[var(--text-secondary)]">{unitIndex + 1}</td>
+                                  <td className="px-2 py-1.5">
+                                    <TextInput
+                                      value={unit.serialNumber}
+                                      aria-label={`Nomor seri unit ${unitIndex + 1} ${line.orderItem.item_name}`}
+                                      onChange={(event) => updateDeviceUnit(line.key, unitIndex, { serialNumber: event.target.value })}
+                                      placeholder="SN perangkat"
+                                    />
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <TextInput
+                                      type="date"
+                                      value={unit.warrantyExpiresAt}
+                                      aria-label={`Garansi unit ${unitIndex + 1} ${line.orderItem.item_name}`}
+                                      onChange={(event) => updateDeviceUnit(line.key, unitIndex, { warrantyExpiresAt: event.target.value })}
+                                    />
+                                  </td>
+                                  <td className="px-2 py-1.5">
+                                    <SelectInput
+                                      value={unit.roomId}
+                                      aria-label={`Ruangan unit ${unitIndex + 1} ${line.orderItem.item_name}`}
+                                      onChange={(event) => updateDeviceUnit(line.key, unitIndex, { roomId: event.target.value })}
+                                    >
+                                      <option value="">Belum ditentukan</option>
+                                      {roomOptions.map((room) => (
+                                        <option key={room.id} value={room.id}>{room.name}</option>
+                                      ))}
+                                    </SelectInput>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1340,6 +1613,113 @@ function ReceiptFormModal({
  * cabang peminta selama draf transfer belum disetujui. Total stok terkunci
  * tidak berubah; backend menghitung ulang pembagian kuota secara FIFO.
  */
+function RegisteredDevicesPanel({ receipt }: { receipt: GoodsReceiptRow }) {
+  const devices = receipt.registered_devices ?? []
+  if (devices.length === 0) return null
+
+  const sourceOutletId = receipt.destination_outlet_id
+  const targetOutletId = devices.find((device) => device.target_ir_outlet_id !== null)?.target_ir_outlet_id ?? null
+  const transferable = devices.filter(
+    (device) => device.operational_status === 'AVAILABLE' && device.current_outlet_id === sourceOutletId,
+  )
+  const alreadyAtTarget = targetOutletId !== null && targetOutletId === sourceOutletId
+  const linkedItemRequestIds = Array.from(
+    new Set(devices.map((device) => device.item_request_id).filter((value): value is string => Boolean(value))),
+  )
+  const linkedItemRequestId = linkedItemRequestIds.length === 1 ? linkedItemRequestIds[0] : null
+  const buildTransferHref = (deviceIds: number[]) => {
+    const params = new URLSearchParams({
+      create: '1',
+      goods_receipt_id: receipt.id,
+    })
+    if (linkedItemRequestId) {
+      params.set('item_request_id', linkedItemRequestId)
+    }
+    params.set('source_outlet_id', String(sourceOutletId))
+    if (targetOutletId !== null && targetOutletId !== sourceOutletId) {
+      params.set('destination_outlet_id', String(targetOutletId))
+    }
+    params.set('device_ids', deviceIds.join(','))
+    return `/inventory/transfers?${params.toString()}`
+  }
+  const transferHref = buildTransferHref(transferable.map((device) => device.id))
+  const transferableIds = new Set(transferable.map((device) => device.id))
+
+  return (
+    <section className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)]">
+      <header className="flex flex-col gap-2 border-b border-[var(--border-card)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-sm font-semibold text-[var(--text-primary)]">Unit Perangkat Terdaftar &amp; Distribusi Pasca-GRN</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+            {devices.length} unit perangkat terdaftar atas penerimaan ini. Kirimkan unit yang masih tersedia di cabang
+            penerima ke cabang peminta melalui Item Transit agar status unit berpindah secara tercatat.
+          </p>
+        </div>
+        {alreadyAtTarget ? (
+          <Badge tone="success">Sudah berada di cabang tujuan</Badge>
+        ) : transferable.length === 0 ? (
+          <Badge tone="neutral">Tidak ada unit tersedia untuk dikirim</Badge>
+        ) : (
+          <Link
+            to={transferHref}
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent-primary)] px-4 text-xs font-semibold text-white transition hover:opacity-90"
+          >
+            Kirim ke Cabang (Item Transit)
+          </Link>
+        )}
+      </header>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              <th className="px-4 py-2.5">Kode Unit</th>
+              <th className="px-4 py-2.5">Perangkat</th>
+              <th className="px-4 py-2.5">Nomor Seri</th>
+              <th className="px-4 py-2.5">Status</th>
+              <th className="px-4 py-2.5">Lokasi Saat Ini</th>
+              <th className="px-4 py-2.5">Cabang Tujuan</th>
+              <th className="px-4 py-2.5 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            {devices.map((device) => (
+              <tr key={device.id} className="border-b border-[var(--border-card)] last:border-b-0">
+                <td className="px-4 py-2.5 font-mono text-xs font-semibold text-[var(--text-primary)]">{device.device_code}</td>
+                <td className="px-4 py-2.5 text-xs">
+                  <p className="font-semibold text-[var(--text-primary)]">{device.device_name}</p>
+                  <p className="text-[10px] text-[var(--text-secondary)]">{deviceTypeLabel(device.device_type)}</p>
+                </td>
+                <td className="px-4 py-2.5 font-mono text-xs text-[var(--text-secondary)]">{device.serial_number ?? '-'}</td>
+                <td className="px-4 py-2.5">
+                  <Badge tone={device.operational_status === 'AVAILABLE' ? 'success' : 'info'}>
+                    {deviceStatusLabel(device.operational_status)}
+                  </Badge>
+                </td>
+                <td className="px-4 py-2.5 text-xs text-[var(--text-secondary)]">{device.current_outlet_name}</td>
+                <td className="px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+                  {device.target_ir_outlet_name ?? receipt.outlet_name}
+                </td>
+                <td className="px-4 py-2.5 text-right">
+                  {transferableIds.has(device.id) ? (
+                    <Link
+                      to={buildTransferHref([device.id])}
+                      className="inline-flex h-8 items-center whitespace-nowrap rounded-lg border border-[var(--border-card)] px-3 text-[11px] font-semibold text-[var(--accent-primary)] transition hover:bg-[var(--bg-muted)]"
+                    >
+                      Kirim Unit
+                    </Link>
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-secondary)]">-</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
 function AutoDraftDistributionPanel({
   purchaseOrderId,
   receiptStatus,

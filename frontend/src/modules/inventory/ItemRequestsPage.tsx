@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ClipboardList, Plus, Search, Send, ShieldCheck, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { extractErrorMessage } from '../../api/client'
+import { useEffect, useMemo, useState } from 'react'
+import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
 import { useAuth } from '../../contexts/auth-context'
 import {
   Alert,
@@ -29,6 +30,7 @@ import {
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { ItemRequestFilter, ItemRequestOptions, ItemRequestRow, ItemRequestSummary, SearchItem } from '../inventory/types'
 import { MetaItem, MetaList, Modal, Pagination } from '../purchasing/components'
 import { todayISO } from '../purchasing/format'
@@ -37,12 +39,39 @@ import { PurchasingToastProvider, usePurchasingToast } from '../purchasing/compo
 
 const PAGE_SIZE = 20
 
+interface DraftDeviceSpec {
+  device_type: string
+  device_name: string
+  device_brand: string
+  device_model: string
+  reference_device_id: number | null
+}
+
 interface DraftLine {
   key: number
+  kind: 'item' | 'device'
   item: SearchItem | null
+  device: DraftDeviceSpec
   quantity: string
   notes: string
 }
+
+const emptyDeviceSpec = (): DraftDeviceSpec => ({
+  device_type: 'MEDICAL',
+  device_name: '',
+  device_brand: '',
+  device_model: '',
+  reference_device_id: null,
+})
+
+const newDraftLine = (kind: 'item' | 'device'): DraftLine => ({
+  key: draftSeq++,
+  kind,
+  item: null,
+  device: emptyDeviceSpec(),
+  quantity: kind === 'device' ? '1' : '',
+  notes: '',
+})
 
 let draftSeq = 1
 
@@ -197,16 +226,13 @@ function ItemRequestsContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Cabang Peminta">
-              <SelectInput
-                value={outletId}
-                aria-label="Filter cabang peminta"
-                onChange={(event) => { setOutletId(event.target.value === '' ? '' : Number(event.target.value)); setPage(1) }}
-              >
-                <option value="">Cabang aktif</option>
-                {(options?.outlets ?? []).map((outlet) => (
-                  <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                ))}
-              </SelectInput>
+              <DebouncedOutletSelect
+                valueId={outletId}
+                onChange={(outlet) => { setOutletId(outlet?.id ?? ''); setPage(1) }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang peminta"
+                testId="item-request-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -531,6 +557,13 @@ function ItemRequestDetailModal({
                     <td className="px-3 py-2">
                       <span className="font-semibold text-[var(--text-primary)]">{item.item_name}</span>
                       <span className="mt-0.5 block font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</span>
+                      {item.item_type === 'DEVICE' && (
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                          {[item.device_type ? deviceTypeLabel(item.device_type) : null, item.device_brand, item.device_model]
+                            .filter(Boolean)
+                            .join(' · ') || 'Perangkat'}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right">{formatNumber(item.quantity_requested)} {item.unit_code}</td>
                     <td className="px-3 py-2 text-right">{formatNumber(item.quantity_transferred)}</td>
@@ -608,7 +641,30 @@ function CreateItemRequestModal({
   const [urgency, setUrgency] = useState('NORMAL')
   const [neededBy, setNeededBy] = useState('')
   const [notes, setNotes] = useState('')
-  const [lines, setLines] = useState<DraftLine[]>([{ key: draftSeq++, item: null, quantity: '', notes: '' }])
+  const [lines, setLines] = useState<DraftLine[]>([newDraftLine('item')])
+
+  const unitsQuery = useQuery({
+    queryKey: ['reference-options', '/master/units'],
+    queryFn: async () => {
+      const res = await apiClient.get<ApiEnvelope<Array<{ id: number; code?: string | null; name?: string | null }>>>(
+        '/master/units',
+        { params: { limit: 100 } },
+      )
+      return res.data.data ?? []
+    },
+    staleTime: 60_000,
+  })
+  const units = unitsQuery.data ?? []
+  const deviceUnitId = useMemo(() => {
+    const pcs = units.find((unit) => String(unit.code ?? unit.name ?? '').toUpperCase() === 'PCS')
+    return pcs?.id ?? units[0]?.id ?? 0
+  }, [units])
+
+  const isLineValid = (line: DraftLine) => {
+    if (Number(line.quantity) <= 0) return false
+    if (line.kind === 'device') return line.device.device_name.trim().length > 0
+    return Boolean(line.item)
+  }
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -619,16 +675,31 @@ function CreateItemRequestModal({
         urgency,
         needed_by_date: neededBy || null,
         notes: notes.trim() || null,
-        items: lines
-          .filter((line) => line.item && Number(line.quantity) > 0)
-          .map((line) => ({
+        items: lines.filter(isLineValid).map((line) => {
+          if (line.kind === 'device') {
+            return {
+              item_type: 'DEVICE' as const,
+              product_id: null,
+              ingredient_id: null,
+              device_type: line.device.device_type || 'MEDICAL',
+              device_name: line.device.device_name.trim(),
+              device_brand: line.device.device_brand.trim() || null,
+              device_model: line.device.device_model.trim() || null,
+              reference_device_id: line.device.reference_device_id,
+              unit_id: deviceUnitId,
+              quantity_requested: Number(line.quantity),
+              notes: line.notes.trim() || null,
+            }
+          }
+          return {
             item_type: line.item!.item_type,
             product_id: line.item!.product_id,
             ingredient_id: line.item!.ingredient_id,
             unit_id: line.item!.unit_id,
             quantity_requested: Number(line.quantity),
             notes: line.notes.trim() || null,
-          })),
+          }
+        }),
       }),
     onSuccess: onCreated,
     onError: (err) => onError(extractErrorMessage(err, 'Gagal membuat permintaan barang')),
@@ -639,8 +710,12 @@ function CreateItemRequestModal({
       onError('Cabang dan departemen peminta wajib dipilih.')
       return
     }
-    if (lines.filter((line) => line.item && Number(line.quantity) > 0).length === 0) {
+    if (lines.filter(isLineValid).length === 0) {
       onError('Tambahkan minimal satu item dengan kuantitas valid.')
+      return
+    }
+    if (lines.some((line) => line.kind === 'device') && deviceUnitId <= 0) {
+      onError('Satuan dasar perangkat belum tersedia. Hubungi administrator satuan.')
       return
     }
     if (neededBy && neededBy < todayISO()) {
@@ -668,15 +743,17 @@ function CreateItemRequestModal({
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Field label="Cabang Peminta" required>
-            <SelectInput value={outletId} onChange={(event) => setOutletId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih cabang</option>
-              {options.outlets.map((outlet) => (
-                <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-              ))}
-            </SelectInput>
+            <DebouncedOutletSelect
+              valueId={outletId}
+              onChange={(outlet) => setOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang"
+              ariaLabel="Cabang peminta"
+              required
+              testId="item-request-form-outlet"
+            />
           </Field>
           <Field label="Departemen" required>
-            <SelectInput value={departmentId} onChange={(event) => setDepartmentId(event.target.value === '' ? '' : Number(event.target.value))}>
+            <SelectInput aria-label="Departemen peminta" value={departmentId} onChange={(event) => setDepartmentId(event.target.value === '' ? '' : Number(event.target.value))}>
               <option value="">Pilih departemen</option>
               {options.departments.map((department) => (
                 <option key={department.id} value={department.id}>{department.name}</option>
@@ -706,56 +783,163 @@ function CreateItemRequestModal({
         </div>
 
         <section>
-          <div className="mb-2 flex items-center justify-between">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item yang Diminta</h3>
-            <Button variant="secondary" onClick={() => setLines((current) => [...current, { key: draftSeq++, item: null, quantity: '', notes: '' }])}>
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Item
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => setLines((current) => [...current, newDraftLine('item')])}>
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Barang
+              </Button>
+              <Button variant="secondary" onClick={() => setLines((current) => [...current, newDraftLine('device')])}>
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Perangkat
+              </Button>
+            </div>
           </div>
           <div className="space-y-3">
-            {lines.map((line, index) => (
-              <div key={line.key} className="grid gap-2 rounded-xl border border-[var(--border-card)] p-3 lg:grid-cols-12 lg:items-end">
-                <div className="lg:col-span-6">
-                  <Field label="Item">
-                    <DebouncedItemSelect
-                      outletId={outletIdForSearch}
-                      value={line.item}
-                      onChange={(item) => setLines((current) => current.map((row, i) => (i === index ? { ...row, item } : row)))}
-                      ariaLabel={`Pilih item baris ${index + 1}`}
-                    />
-                  </Field>
+            {lines.map((line, index) => {
+              const updateLine = (patch: Partial<DraftLine>) =>
+                setLines((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+              const updateDevice = (patch: Partial<DraftDeviceSpec>) =>
+                updateLine({ device: { ...line.device, ...patch } })
+
+              if (line.kind === 'device') {
+                return (
+                  <div key={line.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <Badge tone="info">Perangkat / Alat Klinik</Badge>
+                      <Button
+                        variant="ghost"
+                        disabled={lines.length === 1}
+                        onClick={() => setLines((current) => current.filter((_row, i) => i !== index))}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+                      <div className="lg:col-span-4">
+                        <Field label="Spesifikasi Acuan">
+                          <DebouncedDeviceSelect
+                            mode="spec"
+                            valueId={line.device.reference_device_id}
+                            onChange={(reference) => {
+                              if (!reference) {
+                                updateDevice({ reference_device_id: null })
+                                return
+                              }
+                              updateDevice({
+                                reference_device_id: reference.id,
+                                device_type: reference.device_type || 'MEDICAL',
+                                device_name: reference.device_name || '',
+                                device_brand: reference.brand ?? '',
+                                device_model: reference.model_name ?? '',
+                              })
+                            }}
+                            placeholder="Tulis spesifikasi baru atau cari perangkat..."
+                            ariaLabel={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                            testId={`item-request-device-ref-${index + 1}`}
+                          />
+                        </Field>
+                      </div>
+                      <div className="lg:col-span-2">
+                        <Field label="Jenis Perangkat">
+                          <SelectInput aria-label={`Jenis perangkat baris ${index + 1}`} value={line.device.device_type} onChange={(event) => updateDevice({ device_type: event.target.value })}>
+                            {DEVICE_TYPE_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>{option.label}</option>
+                            ))}
+                          </SelectInput>
+                        </Field>
+                      </div>
+                      <div className="lg:col-span-3">
+                        <Field label="Nama Perangkat" required>
+                          <TextInput
+                            aria-label={`Nama perangkat baris ${index + 1}`}
+                            value={line.device.device_name}
+                            onChange={(event) => updateDevice({ device_name: event.target.value })}
+                            placeholder="Contoh: USG Portable"
+                          />
+                        </Field>
+                      </div>
+                      <div className="lg:col-span-1">
+                        <Field label="Jumlah">
+                          <TextInput
+                            aria-label={`Jumlah perangkat baris ${index + 1}`}
+                            type="number"
+                            min={1}
+                            value={line.quantity}
+                            onChange={(event) => updateLine({ quantity: event.target.value })}
+                          />
+                        </Field>
+                      </div>
+                      <div className="lg:col-span-1">
+                        <Field label="Merek">
+                          <TextInput aria-label={`Merek perangkat baris ${index + 1}`} value={line.device.device_brand} onChange={(event) => updateDevice({ device_brand: event.target.value })} />
+                        </Field>
+                      </div>
+                      <div className="lg:col-span-1">
+                        <Field label="Model">
+                          <TextInput aria-label={`Model perangkat baris ${index + 1}`} value={line.device.device_model} onChange={(event) => updateDevice({ device_model: event.target.value })} />
+                        </Field>
+                      </div>
+                      <div className="lg:col-span-12">
+                        <Field label="Catatan">
+                          <TextInput
+                            value={line.notes}
+                            onChange={(event) => updateLine({ notes: event.target.value })}
+                            placeholder="Opsional, misalnya kebutuhan ruangan atau kelengkapan"
+                          />
+                        </Field>
+                      </div>
+                    </div>
+                  </div>
+                )
+              }
+
+              return (
+                <div key={line.key} className="rounded-xl border border-[var(--border-card)] p-3">
+                  <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+                    <div className="lg:col-span-6">
+                      <Field label="Item">
+                        <DebouncedItemSelect
+                          outletId={outletIdForSearch}
+                          value={line.item}
+                          onChange={(item) => updateLine({ item })}
+                          ariaLabel={`Pilih item baris ${index + 1}`}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-2">
+                      <Field label={`Kuantitas${line.item ? ` (${line.item.unit_code})` : ''}`}>
+                        <TextInput
+                          type="number"
+                          min={0}
+                          value={line.quantity}
+                          onChange={(event) => updateLine({ quantity: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-3">
+                      <Field label="Catatan">
+                        <TextInput
+                          value={line.notes}
+                          onChange={(event) => updateLine({ notes: event.target.value })}
+                          placeholder="Opsional"
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Button
+                        variant="ghost"
+                        disabled={lines.length === 1}
+                        onClick={() => setLines((current) => current.filter((_row, i) => i !== index))}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
                 </div>
-                <div className="lg:col-span-2">
-                  <Field label={`Kuantitas${line.item ? ` (${line.item.unit_code})` : ''}`}>
-                    <TextInput
-                      type="number"
-                      min={0}
-                      value={line.quantity}
-                      onChange={(event) => setLines((current) => current.map((row, i) => (i === index ? { ...row, quantity: event.target.value } : row)))}
-                    />
-                  </Field>
-                </div>
-                <div className="lg:col-span-3">
-                  <Field label="Catatan">
-                    <TextInput
-                      value={line.notes}
-                      onChange={(event) => setLines((current) => current.map((row, i) => (i === index ? { ...row, notes: event.target.value } : row)))}
-                      placeholder="Opsional"
-                    />
-                  </Field>
-                </div>
-                <div className="lg:col-span-1">
-                  <Button
-                    variant="ghost"
-                    disabled={lines.length === 1}
-                    onClick={() => setLines((current) => current.filter((_row, i) => i !== index))}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </section>
 

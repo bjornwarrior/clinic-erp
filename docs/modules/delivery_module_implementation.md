@@ -15,6 +15,7 @@ Dokumen ini menjelaskan modul `delivery` (Surat Jalan, biaya pengiriman, alokasi
 | Migrasi | `backend/migrations/20261213120000_delivery_item_request_lineage.{up,down}.sql` | Skema `delivery`, tabel *item request* & pemenuhan, kolom diskon PO, RBAC baru, dan kolom keterkaitan transfer |
 | Migrasi | `backend/migrations/20261213130000_extend_inventory_audit_entity_types.{up,down}.sql` | Memperluas `entity_type`/`action` audit inventory untuk `ITEM_REQUEST`, `FULFILLMENT`, dan `AUTO_DRAFTED` |
 | Migrasi | `backend/migrations/20261214120000_courier_delivery_scope_alignment.{up,down}.sql` | Atribut armada `master.couriers`, `shipment_scope`, vendor/pihak eksternal, dan pemboleh-null-an cabang asal/tujuan |
+| Migrasi | `backend/migrations/20261223120000_delivery_device_item_reference.{up,down}.sql` | Melonggarkan `chk_shipment_items_item_reference` sehingga baris `DEVICE` sah dengan `device_id` **atau** `device_name` (pengiriman PO sebelum GRN) |
 | Seeder | `backend/seeds/delivery_item_request_seed.sql` | 3 surat jalan, 4 permintaan barang, 5 aturan diskon vendor (idempoten) |
 | Seeder | `backend/seeds/inventory_sprint_3_2_seed.sql` + `purchasing_seed.sql` | Armada internal Jabodetabek (`B 9124 KLA`) & Batam (`BP 8410 ZD`), transfer IN_TRANSIT dengan surat jalan `delivery.shipments` |
 | Domain | `internal/modules/delivery/domain/shipment.go` | Row/filter/input surat jalan, item, biaya, alokasi, bukti terima, opsi |
@@ -24,7 +25,7 @@ Dokumen ini menjelaskan modul `delivery` (Surat Jalan, biaya pengiriman, alokasi
 | Frontend | `frontend/src/modules/delivery/{DeliveryShipmentsPage.tsx,DeliveryAuditLogsPage.tsx}` | Halaman `/logistics/shipments` dan `/logistics/audit-logs` |
 | Frontend | `frontend/src/modules/supplychain/{LineagePage.tsx,LineageLinkButton.tsx}` | Graf alur dokumen dan tombol pintas pada detail dokumen |
 | Test | `internal/modules/delivery/service/allocation_test.go` | 2 test: 4 metode alokasi + penolakan input tidak valid |
-| Test | `internal/modules/delivery/service/shipment_scope_integration_test.go` + `internal/modules/master/courier/service_integration_test.go` | Validasi scope, backfill PO/transfer, armada internal, pencarian referensi, dan validasi master courier |
+| Test | `internal/modules/delivery/service/shipment_scope_integration_test.go` + `internal/modules/master/courier/service_integration_test.go` | Validasi scope, backfill PO/transfer, armada internal, pencarian referensi, surat jalan perangkat `STOCK_TRANSFER` & `PURCHASE_ORDER`, dan validasi master courier |
 | E2E | `frontend/e2e/delivery-and-lineage.spec.ts` | 7 skenario pengiriman, item request, triage, dan lineage |
 
 ---
@@ -333,7 +334,7 @@ Aturan validasi di service:
   - `EXTERNAL_INBOUND`: PO `APPROVED`/`PARTIALLY_RECEIVED` dan GRN `RECEIVED`.
   - `INTERNAL_TRANSFER`: `STOCK_TRANSFER` `APPROVED`.
   - `EXTERNAL_OUTBOUND`: nota debit, sales order, atau entri manual.
-- `GET /api/v1/delivery/references/:reference_type/:reference_id` — rincian barang: kode/nama item + penanda **Produk**/**Bahan Baku**, batch & ED, satuan, kuantitas referensi/terkirim/sisa, berat/volume, harga satuan, dan subtotal.
+- `GET /api/v1/delivery/references/:reference_type/:reference_id` — rincian barang: kode/nama item + penanda **Produk**/**Bahan Baku**/**Perangkat**, batch & ED, satuan, kuantitas referensi/terkirim/sisa, berat/volume, harga satuan, dan subtotal, ditambah `company_id` header untuk auto-isi PT Pembeli/Penerima pada `EXTERNAL_INBOUND`.
 - Halaman `/delivery/shipments` (alias lama `/logistics/shipments` tetap berfungsi) memakai pemilih cakupan, pencarian referensi AJAX, pemilih armada dengan auto-fill, serta blok penerima eksternal untuk `EXTERNAL_OUTBOUND`.
 
 ### 10.3 Modal Terpadu pada Transfer
@@ -467,3 +468,24 @@ flowchart LR
 
 - Go: `TestLineageItemRequestSplitsIntoTransitAndPurchaseRequest`, `TestLineagePurchaseOrderConsolidatesRequestsReceiptsAndBill`, `TestLineageStockTransferWithManyUpstreamRequests` PASS.
 - Playwright `delivery-and-lineage.spec.ts`: 9/9 PASS — mencakup pencarian/pil filter, empat KPI, delapan tahap + banner segitiga, zoom, unduh PNG & JPEG, fokus dokumen, dan tiga tab matriks, sekaligus memastikan tidak ada UUID mentah, garis bawah, atau dump JSON.
+
+## 14. Pengiriman & POD Perangkat (Gelombang 2)
+
+`delivery.shipment_items` kini menyimpan `device_id`, `device_name`, dan `device_type` untuk baris perangkat. Pencarian referensi (`GET /delivery/references/search`) dan rincian referensi (`PO`/`GRN`/`TRANSFER`/`DEBIT NOTE`) mengembalikan metadata perangkat (`device_id`, `device_type`, `device_name`, `serial_number`, plus alias kompatibel `device_serial_number`) sehingga surat jalan menampilkan nama unit, kode `DEV-...`/`DEV`, dan nomor seri alih-alih baris kosong.
+
+- **Rincian referensi perangkat:** `STOCK_TRANSFER`, `PURCHASE_ORDER`, `GOODS_RECEIPT`, dan `DEBIT_NOTE` mengisi `item_name = COALESCE(device_name, 'Perangkat')` dan `item_code = COALESCE(device_code, 'DEV')`. Baris `DEVICE` pada `STOCK_TRANSFER` memakai `quantity_reference = 1` dan `remaining_quantity = 1` hanya bila belum ada surat jalan aktif untuk `stock_transfer_item_id`/`device_id` tersebut.
+- **Validasi pembuatan surat jalan:** `INTERNAL_TRANSFER` (transfer/manual) mewajibkan `device_id` valid di `master.devices`, mengisi otomatis nama/tipe/serial/satuan `PCS`, dan mengunci `quantity_shipped = 1`. `EXTERNAL_INBOUND` (PO sebelum GRN) mengizinkan `device_id = NULL` dengan `device_name` dari PO; migrasi `20261223120000_delivery_device_item_reference` memastikan constraint item `DEVICE` menerima baris tersebut.
+- **Frontend:** modal buat surat jalan menyalin penuh metadata perangkat dari rincian referensi, menampilkan badge **Perangkat** + kode + `SN: ...`, mengunci kuantitas 1 saat `device_id` terisi, menyediakan opsi **Unit Perangkat** pada mode Input Manual (sumber `GET /api/v1/master/devices`), serta mengganti label `PT Pengirim` menjadi **PT Pembeli / Penerima** untuk `EXTERNAL_INBOUND` dengan auto-isi `company_id` dari dokumen. Modal detail surat jalan menampilkan badge jenis item **Perangkat** dan nomor seri.
+- Rekonsiliasi surat jalan mencocokkan baris perangkat berdasarkan `device_id`.
+- Bukti terima (POD) dengan unit perangkat rusak memindahkan unit ke cabang tujuan berstatus `MAINTENANCE` dan membuka WOF e-waste non-stok yang menunjuk ke surat jalan/transfer.
+- Kode perangkat `DEV-...` ikut tampil pada kartu alur dokumen dan matriks item.
+
+Pengujian Go: `TestDeviceTransitDamageCreatesMaintenanceWriteOff` (transfer → POD rusak → MAINTENANCE + WOF), `TestDeviceShipmentFromStockTransfer` (perangkat terdaftar, kuantitas 1, sisa menjadi 0 setelah surat jalan aktif), dan `TestDeviceShipmentFromPurchaseOrderBeforeGRN` (PO tanpa unit fisik, `device_id` kosong, nama perangkat terbawa) — PASS. Gate `go build ./...`, `go vet ./...`, `go test -count=1 ./internal/modules/...`, `npm run -s build`, rebuild Docker, dan Playwright `delivery-and-lineage.spec.ts` 11/11 PASS.
+
+## 15. Status Penagihan Surat Jalan & Faktur Ekspedisi (Finalisasi Sprint 3 — Des 2026)
+
+- `GET /api/v1/delivery/shipments` menerima filter `unbilled_freight=true` yang hanya mengembalikan surat jalan berarmada `EXTERNAL`, belum dibatalkan, belum memiliki klaim aktif pada `purchasing.vendor_bill_shipments`, dan memiliki ongkos kirim `BUYER > 0`.
+- Setiap baris/detail membawa `billing_status` (`UNBILLED`/`BILLED`), `billing_status_label` (`Belum Ditagih`/`Sudah Ditagih`), `freight_bill_id`, dan `freight_bill_number` dari klaim aktif faktur non-`CANCELLED`.
+- Halaman `/logistics/shipments` menampilkan badge **Belum Ditagih**/**Sudah Ditagih** beserta tautan ke faktur (`BILL-...`), filter **Status Penagihan**, label **Armada Internal** untuk kurir `INTERNAL`, dan tombol **Buat Faktur Ekspedisi** (izin `purchasing:bill:create`) pada detail surat jalan eksternal belum ditagih dengan ongkos kirim > 0. Tombol mengarah ke `/purchasing/bills?create_freight_shipment_id=<id>` untuk prefill modal faktur ekspedisi.
+- Detail surat jalan menampilkan baris status penagihan dengan nomor faktur ekspedisi tertaut; faktur ekspedisi yang dibatalkan merilis klaim sehingga surat jalan kembali berstatus `Belum Ditagih` dan dapat ditagihkan ulang.
+- Verifikasi live `[UJI-ACC-FIX]`: `SHP-202612-0016` tampil `Belum Ditagih` + tombol **Buat Faktur Ekspedisi** + prefill modal; `SHP-202612-0011` berstatus `Sudah Ditagih` dengan tautan `BILL-202612-0027`; `SHP-202612-0015` menampilkan **Armada Internal** tanpa tombol faktur ekspedisi — PASS tanpa error konsol/HTTP 500.

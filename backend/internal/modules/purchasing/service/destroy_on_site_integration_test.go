@@ -116,9 +116,24 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 		t.Fatalf("siapkan jenis limbah: %v", err)
 	}
 
-	var wofID string
+	var wofID, billID string
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
+		var debitIDs []string
+		if debitRows, err := pool.Query(cleanupCtx, `SELECT id::text FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, receiptID); err == nil {
+			for debitRows.Next() {
+				var id string
+				if debitRows.Scan(&id) == nil {
+					debitIDs = append(debitIDs, id)
+				}
+			}
+			debitRows.Close()
+		}
+		deleteJournalsForSourceIDs(t, pool, append([]string{billID}, append(debitIDs, receiptID, poID)...)...)
+		if billID != "" {
+			_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, billID)
+			_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.vendor_bills WHERE id = $1::uuid`, billID)
+		}
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.debit_note_items
 			WHERE debit_note_id IN (SELECT id FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid)`, receiptID)
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM purchasing.debit_notes WHERE goods_receipt_id = $1::uuid`, receiptID)
@@ -155,6 +170,21 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	wasteSvc := wasteservice.New(wasterepository.New(pool), adapter)
 	purchasingSvc := New(purchasingrepository.New(pool), wasteSvc)
 	adapter.svc = purchasingSvc
+
+	// A full vendor bill must be posted before QC-rejected goods can be
+	// credited back to GR/IR clearing (2100).
+	billID, err = purchasingSvc.CreateVendorBill(ctx, purchasingdomain.VendorBillInput{
+		VendorInvoiceNumber: "INV-E2E-DESTROY-" + stamp,
+		PurchaseOrderID:     poID,
+		BillDate:            time.Now().Format("2006-01-02"),
+		DueDate:             time.Now().AddDate(0, 0, 14).Format("2006-01-02"),
+		SubtotalAmount:      decimal.NewFromInt(500000),
+		TaxAmount:           decimal.NewFromInt(55000),
+		ShippingFeeAmount:   decimal.Zero,
+	}, userID)
+	if err != nil {
+		t.Fatalf("catat faktur penuh untuk pemusnahan: %v", err)
+	}
 
 	baseInput := purchasingdomain.DestroyOnSiteInput{
 		SettlementScheme: "FINANCIAL_CREDIT",
@@ -229,13 +259,56 @@ func TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote(t *testing.T) {
 	if !strings.HasPrefix(debitNumber, "DN-") || debitStatus != "ISSUED_TO_VENDOR" {
 		t.Fatalf("nota debit otomatis tidak valid: %s/%s", debitNumber, debitStatus)
 	}
-	var debitQty string
-	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(quantity_returned), 0)::text
-		FROM purchasing.debit_note_items WHERE debit_note_id = $1::uuid`, debitID).Scan(&debitQty); err != nil {
+	var debitQty, dnSubtotal, dnTax, dnTotal string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(dni.quantity_returned), 0)::text,
+		COALESCE(SUM(dni.subtotal_amount), 0)::text, dn.tax_amount::text, dn.total_amount::text
+		FROM purchasing.debit_notes dn
+		LEFT JOIN purchasing.debit_note_items dni ON dni.debit_note_id = dn.id
+		WHERE dn.id = $1::uuid
+		GROUP BY dn.id`, debitID).Scan(&debitQty, &dnSubtotal, &dnTax, &dnTotal); err != nil {
 		t.Fatalf("baca baris nota debit: %v", err)
 	}
 	if !decimal.RequireFromString(debitQty).Equal(decimal.NewFromInt(3)) {
 		t.Fatalf("nota debit harus mengkredit 3 unit, dapat %s", debitQty)
+	}
+	if !decimal.RequireFromString(dnSubtotal).Equal(decimal.NewFromInt(150000)) ||
+		!decimal.RequireFromString(dnTax).Equal(decimal.NewFromInt(16500)) ||
+		!decimal.RequireFromString(dnTotal).Equal(decimal.NewFromInt(166500)) {
+		t.Fatalf("nilai nota debit ber-PPN proporsional salah: subtotal=%s tax=%s total=%s", dnSubtotal, dnTax, dnTotal)
+	}
+	var wofJournalCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM accounting.journal_entries
+		WHERE source_document_type = 'STOCK_WRITE_OFF' AND source_document_id = $1::uuid
+		  AND event_type = 'WRITE_OFF_APPROVE'`, wofID).Scan(&wofJournalCount); err != nil {
+		t.Fatalf("hitung jurnal pemusnahan non-stok: %v", err)
+	}
+	if wofJournalCount != 0 {
+		t.Fatalf("pemusnahan non-stok tidak boleh menjurnal WRITE_OFF_APPROVE, dapat %d", wofJournalCount)
+	}
+	var dnEvent string
+	if err := pool.QueryRow(ctx, `SELECT event_type FROM accounting.journal_entries
+		WHERE source_document_type = 'DEBIT_NOTE' AND source_document_id = $1::uuid
+		  AND event_type = 'DEBIT_NOTE_ISSUE' LIMIT 1`, debitID).Scan(&dnEvent); err != nil {
+		t.Fatalf("baca header jurnal nota debit finansial: %v", err)
+	}
+	if dnEvent != "DEBIT_NOTE_ISSUE" {
+		t.Fatalf("event jurnal nota debit salah: %s", dnEvent)
+	}
+	var dnAPDebit, dnGrirCredit, dnVatCredit string
+	if err := pool.QueryRow(ctx, `SELECT
+		COALESCE(SUM(l.debit_amount) FILTER (WHERE coa.account_code = '2000'), 0)::text,
+		COALESCE(SUM(l.credit_amount) FILTER (WHERE coa.account_code = '2100'), 0)::text,
+		COALESCE(SUM(l.credit_amount) FILTER (WHERE coa.account_code = '1300'), 0)::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines l ON l.journal_entry_id = je.id
+		JOIN master.chart_of_accounts coa ON coa.id = l.account_id
+		WHERE je.source_document_type = 'DEBIT_NOTE' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'DEBIT_NOTE_ISSUE'`, debitID).
+		Scan(&dnAPDebit, &dnGrirCredit, &dnVatCredit); err != nil {
+		t.Fatalf("baca agregat jurnal nota debit finansial: %v", err)
+	}
+	if dnAPDebit != "166500.0000" || dnGrirCredit != "150000.0000" || dnVatCredit != "16500.0000" {
+		t.Fatalf("jurnal nota debit finansial ber-PPN salah: AP=%s GRIR=%s PPN=%s", dnAPDebit, dnGrirCredit, dnVatCredit)
 	}
 	var logCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM waste.clinical_waste_logs

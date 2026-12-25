@@ -181,8 +181,8 @@ func TestAutoDraftDistributionReprioritization(t *testing.T) {
 		WHERE ir.id = $1::uuid`, secondRequestID).Scan(&secondStatus, &secondTransferred); err != nil {
 		t.Fatalf("baca status permintaan kedua: %v", err)
 	}
-	if secondStatus != "PARTIALLY_FULFILLED" || secondTransferred != "5.0000" {
-		t.Fatalf("permintaan kedua harus PARTIALLY_FULFILLED dengan 5 unit, dapat %s / %s",
+	if secondStatus != "PROCESSING" || secondTransferred != "5.0000" {
+		t.Fatalf("permintaan kedua dengan alokasi belum diterima harus PROCESSING dengan 5 unit, dapat %s / %s",
 			secondStatus, secondTransferred)
 	}
 

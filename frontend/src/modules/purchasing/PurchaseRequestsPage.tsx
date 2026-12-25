@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ClipboardList, FileCheck2, Pencil, Plus, Search, Send, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -20,6 +21,8 @@ import { formatDateTime } from '../catalog/format'
 import { inventoryApi } from '../inventory/api'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { DebouncedDeviceSelect, DebouncedOutletSelect } from '../../components/ui/DebouncedMasterSelect'
+import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem, TriageLineRow } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
@@ -100,7 +103,9 @@ function confirmCopy(action: RequestAction, row: PurchaseRequestRow): ConfirmCop
       return {
         title: `Batalkan ${number}?`,
         description:
-          'Dokumen akan dibatalkan dan keluar dari alur persetujuan. Tindakan ini tidak menghapus riwayat, namun permintaan tidak dapat diproses kembali.',
+          row.status === 'APPROVED'
+            ? 'Permintaan yang sudah disetujui namun belum memiliki PO aktif dapat dibatalkan. Alokasi ke Triage Item Request akan dilepas kembali sehingga kuantitas dapat diproses ulang. Alasan pembatalan wajib diisi.'
+            : 'Dokumen akan dibatalkan dan keluar dari alur persetujuan. Tindakan ini tidak menghapus riwayat, namun permintaan tidak dapat diproses kembali.',
         confirmLabel: 'Batalkan Permintaan',
         tone: 'danger',
         withReason: true,
@@ -110,18 +115,32 @@ function confirmCopy(action: RequestAction, row: PurchaseRequestRow): ConfirmCop
   }
 }
 
+interface DraftDeviceSpec {
+  reference_device_id: number | null
+  device_type: string
+  device_name: string
+  device_brand: string
+  device_model: string
+}
+
 interface DraftLine {
   key: number
+  kind: 'item' | 'device'
   item: SearchItem | null
   unitId: string
   unitName: string
   quantity: string
   notes: string
+  device: DraftDeviceSpec
 }
 
 let lineSeq = 1
-function emptyLine(): DraftLine {
-  return { key: lineSeq++, item: null, unitId: '', unitName: '', quantity: '', notes: '' }
+function emptyDeviceSpec(): DraftDeviceSpec {
+  return { reference_device_id: null, device_type: 'MEDICAL', device_name: '', device_brand: '', device_model: '' }
+}
+
+function emptyLine(kind: 'item' | 'device' = 'item'): DraftLine {
+  return { key: lineSeq++, kind, item: null, unitId: '', unitName: '', quantity: '', notes: '', device: emptyDeviceSpec() }
 }
 
 const emptyHeader = {
@@ -146,13 +165,19 @@ function PurchaseRequestsContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams] = useSearchParams()
+  const searchParam = searchParams.get('search') ?? ''
 
   const [departmentId, setDepartmentId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [urgency, setUrgency] = useState('')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(searchParam)
+  useEffect(() => {
+    if (searchParam) setSearch(searchParam)
+  }, [searchParam])
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -165,9 +190,13 @@ function PurchaseRequestsContent() {
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
 
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
+
   const filter: PurchaseRequestFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     department_id: departmentId,
     urgency,
     status,
@@ -189,6 +218,8 @@ function PurchaseRequestsContent() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['purchasing-requests'] })
     void queryClient.invalidateQueries({ queryKey: ['purchasing-audit'] })
+    void queryClient.invalidateQueries({ queryKey: ['item-request-triage'] })
+    void queryClient.invalidateQueries({ queryKey: ['item-requests'] })
   }
 
   const actionMutation = useMutation({
@@ -252,6 +283,7 @@ function PurchaseRequestsContent() {
 
   const resetFilter = () => {
     setDepartmentId('')
+    setOutletFilter(activeOutletId ?? '')
     setUrgency('')
     setStatus('')
     setDateFrom('')
@@ -312,6 +344,20 @@ function PurchaseRequestsContent() {
                   </option>
                 ))}
               </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang Tujuan">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang permintaan pembelian"
+                testId="pr-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -531,13 +577,18 @@ function PurchaseRequestsContent() {
                             </Button>
                           </PermissionGuard>
                         )}
-                        {(row.status === 'DRAFT' || row.status === 'SUBMITTED') && (
+                        {(row.status === 'DRAFT' || row.status === 'SUBMITTED' || (row.status === 'APPROVED' && !row.has_active_po)) && (
                           <PermissionGuard permission="purchasing:request:create">
                             <Button variant="ghost" disabled={actionMutation.isPending} onClick={() => setConfirm({ action: 'cancel', row })}>
                               <Trash2 className="h-3.5 w-3.5" />
-                              Batalkan
+                              Batalkan PR
                             </Button>
                           </PermissionGuard>
+                        )}
+                        {row.has_active_po && row.status !== 'CANCELLED' && (
+                          <span className="max-w-[210px] text-right text-[10px] leading-snug text-[var(--text-secondary)]">
+                            Sudah diproses menjadi PO — batalkan PO terkait terlebih dahulu.
+                          </span>
                         )}
                       </div>
                     </td>
@@ -648,6 +699,11 @@ function RequestDetailModal({ row, onClose }: { row: PurchaseRequestRow; onClose
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
                       <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</p>
+                      {item.item_type === 'DEVICE' && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(item.device_type), item.device_brand, item.device_model].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">{item.unit_name}</td>
                     <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatQty(item.quantity_requested)}</td>
@@ -709,7 +765,10 @@ function RequestFormModal({
         }
       : emptyHeader,
   )
-  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === outletId)?.company_id ?? null
+  const [destinationOutletId, setDestinationOutletId] = useState<number | ''>(
+    editing?.destination_outlet_id ?? outletId ?? '',
+  )
+  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === Number(destinationOutletId))?.company_id ?? null
   const defaultDepartmentId = options?.default_department_id ?? null
   const defaultCompanyId = outletCompanyId ?? options?.default_company_id ?? null
 
@@ -726,23 +785,34 @@ function RequestFormModal({
     editing?.items?.length
       ? editing.items.map((item) => ({
           key: lineSeq++,
-          item: {
-            item_type: item.item_type,
-            product_id: item.product_id,
-            ingredient_id: item.ingredient_id,
-            item_code: item.item_code,
-            item_name: item.item_name,
-            unit_id: item.unit_id,
-            unit_code: item.unit_code,
-            unit_name: item.unit_name,
-            quantity: 0,
-            available_quantity: 0,
-            conversions: [],
-          },
+          kind: item.item_type === 'DEVICE' ? ('device' as const) : ('item' as const),
+          item:
+            item.item_type === 'DEVICE'
+              ? null
+              : {
+                  item_type: item.item_type as SearchItem['item_type'],
+                  product_id: item.product_id,
+                  ingredient_id: item.ingredient_id,
+                  item_code: item.item_code,
+                  item_name: item.item_name,
+                  unit_id: item.unit_id,
+                  unit_code: item.unit_code,
+                  unit_name: item.unit_name,
+                  quantity: 0,
+                  available_quantity: 0,
+                  conversions: [],
+                },
           unitId: String(item.unit_id),
           unitName: item.unit_name,
           quantity: String(toNumber(item.quantity_requested)),
           notes: item.notes ?? '',
+          device: {
+            reference_device_id: item.reference_device_id ?? null,
+            device_type: item.device_type ?? 'MEDICAL',
+            device_name: item.device_name ?? item.item_name ?? '',
+            device_brand: item.device_brand ?? '',
+            device_model: item.device_model ?? '',
+          },
         }))
       : [emptyLine()],
   )
@@ -751,15 +821,21 @@ function RequestFormModal({
   const [selectedRequestLines, setSelectedRequestLines] = useState<Record<string, string>>({})
 
   const convertibleQuery = useQuery({
-    queryKey: ['convertible-item-request-lines', outletId],
-    queryFn: () => inventoryApi.listConvertibleItemRequestLines({ outlet_id: outletId ?? '' }),
-    enabled: mode === 'CONVERT' && !editing,
+    queryKey: ['convertible-item-request-lines', destinationOutletId],
+    queryFn: () =>
+      inventoryApi.listConvertibleItemRequestLines({
+        outlet_id: destinationOutletId === '' ? '' : destinationOutletId,
+      }),
+    enabled: mode === 'CONVERT' && !editing && destinationOutletId !== '',
   })
+  const pcsUnit = (options?.units ?? []).find((unit) => unit.code.toUpperCase() === 'PCS') ?? (options?.units ?? [])[0]
+  const pcsUnitId = pcsUnit?.id ?? 0
+  const pcsUnitName = pcsUnit?.name ?? 'PCS'
 
   const convertMutation = useMutation({
     mutationFn: () => {
       const selected = (convertibleQuery.data ?? []).filter((line) => selectedRequestLines[line.id] !== undefined)
-      const destination = (options?.outlets ?? []).find((outlet) => outlet.id === outletId) ?? null
+      const destination = (options?.outlets ?? []).find((outlet) => outlet.id === Number(destinationOutletId)) ?? null
       const urgencyRank: Record<string, number> = { NORMAL: 0, URGENT: 1, EMERGENCY: 2 }
       const urgency = selected.reduce(
         (best, line) => ((urgencyRank[line.urgency] ?? 0) > (urgencyRank[best] ?? 0) ? line.urgency : best),
@@ -773,7 +849,7 @@ function RequestFormModal({
       const expectedDate = neededDates.length > 0 && neededDates[0] >= today ? neededDates[0] : today
       return inventoryApi.bulkTriagePurchaseRequest({
         line_ids: Object.keys(selectedRequestLines),
-        destination_outlet_id: outletId,
+        destination_outlet_id: destinationOutletId === '' ? null : destinationOutletId,
         buyer_company_id: destination?.company_id ?? null,
         requesting_department_id: selected[0]?.requesting_department_id ?? null,
         urgency,
@@ -822,13 +898,13 @@ function RequestFormModal({
     mutationFn: async () => {
       if (!header.departmentId) throw new Error('Departemen wajib dipilih.')
       if (!header.companyId) throw new Error('PT pembeli wajib dipilih.')
-      if (!outletId) throw new Error('Cabang tujuan belum dipilih pada sesi aktif.')
+      if (!destinationOutletId) throw new Error('Cabang tujuan wajib dipilih.')
       if (header.expectedDate && header.expectedDate < todayISO()) {
         throw new Error('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
       }
       const payload: PurchaseRequestPayload = {
         requesting_department_id: Number(header.departmentId),
-        destination_outlet_id: outletId,
+        destination_outlet_id: Number(destinationOutletId),
         buyer_company_id: Number(header.companyId),
         purpose: header.purpose,
         urgency: header.urgency,
@@ -836,10 +912,32 @@ function RequestFormModal({
         expected_delivery_date: header.expectedDate || null,
         notes: header.notes.trim() || null,
         items: lines.map((line) => {
-          if (!line.item) throw new Error('Setiap baris wajib memilih item.')
-          if (!line.unitId) throw new Error('Satuan item wajib dipilih.')
           const quantity = Number(line.quantity)
           if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Kuantitas permintaan harus lebih dari 0.')
+          if (line.kind === 'device') {
+            const deviceName = line.device.device_name.trim()
+            if (!deviceName) throw new Error('Nama perangkat wajib diisi pada setiap baris perangkat.')
+            if (!Number.isInteger(quantity) || quantity < 1) throw new Error('Kuantitas perangkat harus bilangan bulat minimal 1.')
+            const unitId = Number(line.unitId) || pcsUnitId
+            if (!unitId) throw new Error('Satuan perangkat belum tersedia pada master satuan.')
+            const devicePayload: PurchaseRequestItemPayload = {
+              item_type: 'DEVICE',
+              product_id: null,
+              ingredient_id: null,
+              device_type: line.device.device_type || 'OTHER',
+              device_name: deviceName,
+              device_brand: line.device.device_brand.trim() || null,
+              device_model: line.device.device_model.trim() || null,
+              reference_device_id: line.device.reference_device_id,
+              unit_id: unitId,
+              quantity_requested: quantity,
+              buyer_company_id: Number(header.companyId),
+              notes: line.notes.trim() || null,
+            }
+            return devicePayload
+          }
+          if (!line.item) throw new Error('Setiap baris wajib memilih item.')
+          if (!line.unitId) throw new Error('Satuan item wajib dipilih.')
           const itemPayload: PurchaseRequestItemPayload = {
             item_type: line.item.item_type,
             product_id: line.item.product_id,
@@ -937,8 +1035,15 @@ function RequestFormModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="Cabang Tujuan" hint="Mengikuti cabang aktif pada sesi Anda.">
-            <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+          <Field label="Cabang Tujuan" required>
+            <DebouncedOutletSelect
+              valueId={destinationOutletId}
+              onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang tujuan"
+              ariaLabel="Cabang Tujuan"
+              required
+              testId="pr-form-outlet"
+            />
           </Field>
           <Field label="Tujuan Permintaan" required>
             <SelectInput value={header.purpose} onChange={(event) => setHeader({ ...header, purpose: event.target.value })}>
@@ -992,7 +1097,13 @@ function RequestFormModal({
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               <Field label="Cabang Tujuan Permintaan Pembelian">
-                <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+                <DebouncedOutletSelect
+                  valueId={destinationOutletId}
+                  onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+                  placeholder="Pilih cabang tujuan"
+                  ariaLabel="Cabang tujuan konversi permintaan"
+                  testId="pr-convert-outlet"
+                />
               </Field>
               <Field label="Catatan">
                 <TextInput value={header.notes} onChange={(event) => setHeader({ ...header, notes: event.target.value })} placeholder="Keterangan tambahan (opsional)" />
@@ -1049,20 +1160,140 @@ function RequestFormModal({
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item Permintaan</h3>
-            <Button variant="secondary" onClick={() => setLines((current) => [...current, emptyLine()])}>
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Item
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => setLines((current) => [...current, emptyLine('item')])}>
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Barang
+              </Button>
+              <Button variant="secondary" onClick={() => setLines((current) => [...current, emptyLine('device')])}>
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Perangkat
+              </Button>
+            </div>
           </div>
-          {lines.map((line, index) => (
-            <div
-              key={line.key}
-              className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12"
-            >
+          {lines.map((line, index) => {
+            if (line.kind === 'device') {
+              const updateDevice = (patch: Partial<DraftDeviceSpec>) =>
+                updateLine(line.key, { device: { ...line.device, ...patch } })
+              return (
+                <div key={line.key} className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <Badge tone="info">Perangkat / Alat Klinik</Badge>
+                    <Button
+                      variant="ghost"
+                      disabled={lines.length === 1}
+                      onClick={() => setLines((current) => current.filter((row) => row.key !== line.key))}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+                    <div className="lg:col-span-4">
+                      <Field label="Spesifikasi Acuan">
+                        <DebouncedDeviceSelect
+                          mode="spec"
+                          valueId={line.device.reference_device_id}
+                          onChange={(reference) => {
+                            if (!reference) {
+                              updateDevice({ reference_device_id: null })
+                              return
+                            }
+                            updateDevice({
+                              reference_device_id: reference.id,
+                              device_type: reference.device_type || 'MEDICAL',
+                              device_name: reference.device_name || '',
+                              device_brand: reference.brand ?? '',
+                              device_model: reference.model_name ?? '',
+                            })
+                          }}
+                          placeholder="Tulis spesifikasi baru atau cari perangkat..."
+                          ariaLabel={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                          testId={`pr-device-ref-${index + 1}`}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-2">
+                      <Field label="Jenis Perangkat">
+                        <SelectInput
+                          aria-label={`Jenis perangkat baris ${index + 1}`}
+                          value={line.device.device_type}
+                          onChange={(event) => updateDevice({ device_type: event.target.value })}
+                        >
+                          {DEVICE_TYPE_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-3">
+                      <Field label="Nama Perangkat" required>
+                        <TextInput
+                          aria-label={`Nama perangkat baris ${index + 1}`}
+                          value={line.device.device_name}
+                          onChange={(event) => updateDevice({ device_name: event.target.value })}
+                          placeholder="Contoh: USG Portable"
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Field label="Jumlah" required>
+                        <TextInput
+                          aria-label={`Jumlah perangkat baris ${index + 1}`}
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={line.quantity}
+                          onChange={(event) => updateLine(line.key, { quantity: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Field label="Merek">
+                        <TextInput
+                          aria-label={`Merek perangkat baris ${index + 1}`}
+                          value={line.device.device_brand}
+                          onChange={(event) => updateDevice({ device_brand: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-1">
+                      <Field label="Model">
+                        <TextInput
+                          aria-label={`Model perangkat baris ${index + 1}`}
+                          value={line.device.device_model}
+                          onChange={(event) => updateDevice({ device_model: event.target.value })}
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-12">
+                      <Field label="Catatan Baris">
+                        <TextInput
+                          value={line.notes}
+                          onChange={(event) => updateLine(line.key, { notes: event.target.value })}
+                          placeholder="Opsional, misalnya kebutuhan ruangan atau kelengkapan"
+                        />
+                      </Field>
+                    </div>
+                    <div className="lg:col-span-12">
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        Satuan perangkat otomatis <span className="font-semibold text-[var(--text-primary)]">{pcsUnitName}</span> · kuantitas dalam unit utuh.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )
+            }
+            return (
+              <div
+                key={line.key}
+                className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12"
+              >
               <div className="md:col-span-5">
                 <Field label={`Item ${index + 1}`} required>
                   <DebouncedItemSelect
-                    outletId={outletId ?? ''}
+                    outletId={destinationOutletId}
                     value={line.item}
                     onChange={(item) =>
                       updateLine(line.key, {
@@ -1117,8 +1348,9 @@ function RequestFormModal({
                   Hapus Baris
                 </Button>
               </div>
-            </div>
-          ))}
+              </div>
+            )
+          })}
         </div>
         )}
       </div>

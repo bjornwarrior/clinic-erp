@@ -11,6 +11,7 @@ export interface Outlet {
   email: string | null
   timezone: string
   is_headquarters: boolean
+  is_central_warehouse?: boolean
   is_active: boolean
   created_at: string
   updated_at: string

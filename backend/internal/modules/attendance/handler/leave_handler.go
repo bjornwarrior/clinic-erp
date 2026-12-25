@@ -97,15 +97,15 @@ func (h *Handler) ListLeaveRequests(c echo.Context) error {
 		return handleError(c, err)
 	}
 	items, total, err := h.svc.ListLeaveRequests(c.Request().Context(), actor, attdomain.LeaveRequestFilter{
-		Status:     c.QueryParam("status"),
+		Status:      c.QueryParam("status"),
 		LeaveTypeID: leaveTypeID,
-		OutletID:   outletID,
-		EmployeeID: empID,
-		Search:     c.QueryParam("search"),
-		DateFrom:   c.QueryParam("date_from"),
-		DateTo:     c.QueryParam("date_to"),
-		Page:       page,
-		Limit:      limit,
+		OutletID:    outletID,
+		EmployeeID:  empID,
+		Search:      c.QueryParam("search"),
+		DateFrom:    c.QueryParam("date_from"),
+		DateTo:      c.QueryParam("date_to"),
+		Page:        page,
+		Limit:       limit,
 	}, selfScoped(c))
 	if err != nil {
 		return handleError(c, err)

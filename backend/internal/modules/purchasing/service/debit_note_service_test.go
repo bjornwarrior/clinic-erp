@@ -12,12 +12,15 @@ import (
 func (h *purchasingHarness) cleanupDebitNote(t *testing.T, noteID string) {
 	t.Helper()
 	ctx := context.Background()
+	deleteJournalsForSourceIDs(t, h.pool, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movement_details
 		WHERE stock_movement_id IN (
 			SELECT id FROM inventory.stock_movements
-			WHERE movement_type = 'PURCHASE_RETURN' AND source_document_id = $1::uuid)`, noteID)
+			WHERE movement_type IN ('PURCHASE_RETURN', 'PURCHASE_RETURN_REVERSAL')
+			  AND source_document_id = $1::uuid)`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM inventory.stock_movements
-		WHERE movement_type = 'PURCHASE_RETURN' AND source_document_id = $1::uuid`, noteID)
+		WHERE movement_type IN ('PURCHASE_RETURN', 'PURCHASE_RETURN_REVERSAL')
+		  AND source_document_id = $1::uuid`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.debit_note_items WHERE debit_note_id = $1::uuid`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.purchasing_audit_logs WHERE entity_id = $1::uuid`, noteID)
 	_, _ = h.pool.Exec(ctx, `DELETE FROM purchasing.debit_notes WHERE id = $1::uuid`, noteID)
@@ -111,6 +114,20 @@ func TestDebitNoteIssueAndAccept(t *testing.T) {
 
 	if err := h.svc.IssueDebitNote(ctx, noteID, h.fix.UserID); err != nil {
 		t.Fatalf("terbitkan nota debit: %v", err)
+	}
+	var dnDebitAcc, dnCreditAcc, dnDebit, dnCredit string
+	if err := h.pool.QueryRow(ctx, `SELECT da.account_code, ca.account_code, dl.debit_amount::text, cl.credit_amount::text
+		FROM accounting.journal_entries je
+		JOIN accounting.journal_entry_lines dl ON dl.journal_entry_id = je.id AND dl.debit_amount > 0
+		JOIN master.chart_of_accounts da ON da.id = dl.account_id
+		JOIN accounting.journal_entry_lines cl ON cl.journal_entry_id = je.id AND cl.credit_amount > 0
+		JOIN master.chart_of_accounts ca ON ca.id = cl.account_id
+		WHERE je.source_document_type = 'DEBIT_NOTE' AND je.source_document_id = $1::uuid
+		  AND je.event_type = 'DEBIT_NOTE_ISSUE'`, noteID).Scan(&dnDebitAcc, &dnCreditAcc, &dnDebit, &dnCredit); err != nil {
+		t.Fatalf("baca jurnal nota debit: %v", err)
+	}
+	if dnDebitAcc != "2000" || dnCreditAcc != "1101" || dnDebit != "400000.0000" || dnCredit != "400000.0000" {
+		t.Fatalf("jurnal nota debit salah: debit %s %s, kredit %s %s", dnDebitAcc, dnDebit, dnCreditAcc, dnCredit)
 	}
 
 	var batchQuantity, batchInitial, stockQuantity, layerQuantity, grnStatus, noteStatus string

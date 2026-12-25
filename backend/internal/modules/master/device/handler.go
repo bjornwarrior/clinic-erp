@@ -3,11 +3,13 @@ package device
 
 import (
 	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
 	"github.com/labstack/echo/v4"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/shared/response"
-	"net/http"
-	"strconv"
 )
 
 type Handler struct {
@@ -47,9 +49,54 @@ func (h *Handler) RegisterRoutes(v1 *echo.Group, mw *iam.Middleware) {
 	g := v1.Group("/master/devices", mw.Authenticate)
 	g.POST("", h.Create, mw.RequirePermission("master:device:create"))
 	g.GET("", h.List, mw.RequirePermission("master:device:read"))
+	g.GET("/options", h.Options, mw.RequirePermission("master:device:read"))
 	g.GET("/:id", h.GetByID, mw.RequirePermission("master:device:read"))
 	g.PUT("/:id", h.Update, mw.RequirePermission("master:device:update"))
+	g.POST("/:id/retire", h.Retire, mw.RequirePermission("master:device:update"))
 	g.DELETE("/:id", h.Delete, mw.RequirePermission("master:device:delete"))
+}
+
+func (h *Handler) actor(c echo.Context) string {
+	if auth, ok := iam.GetAuthContext(c); ok && auth != nil {
+		return auth.UserID
+	}
+	return ""
+}
+
+func (h *Handler) Options(c echo.Context) error {
+	var outletID *int
+	if raw := strings.TrimSpace(c.QueryParam("outlet_id")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			outletID = &parsed
+		}
+	}
+	res, err := h.service.Options(c.Request().Context(), outletID)
+	if err != nil {
+		return response.JSON(c, http.StatusInternalServerError, "gagal memuat opsi perangkat", nil)
+	}
+	return response.JSON(c, http.StatusOK, "opsi perangkat", res)
+}
+
+func (h *Handler) Retire(c echo.Context) error {
+	id, err := parseID(c.Param("id"))
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format id tidak valid", nil)
+	}
+	var req RetireDeviceRequest
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "format payload tidak valid", nil)
+	}
+	res, err := h.service.Retire(c.Request().Context(), id, req, h.actor(c))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
+		}
+		if errors.Is(err, ErrInvalid) {
+			return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+		}
+		return response.JSON(c, http.StatusInternalServerError, "gagal memensiunkan perangkat", nil)
+	}
+	return response.JSON(c, http.StatusOK, "perangkat berhasil dipensiunkan", res)
 }
 
 func (h *Handler) Create(c echo.Context) error {

@@ -190,6 +190,26 @@ func (h *Handler) BulkTriageTransfers(c echo.Context) error {
 	return response.JSON(c, http.StatusCreated, "transfer barang berhasil dibuat", res)
 }
 
+// ListTriageDeviceUnits feeds the physical unit picker of a DEVICE triage line:
+// GET /item-requests/triage/device-units?line_id=<uuid>&source_outlet_id=<int>
+func (h *Handler) ListTriageDeviceUnits(c echo.Context) error {
+	lineID := strings.TrimSpace(c.QueryParam("line_id"))
+	sourceOutletID := 0
+	if raw := strings.TrimSpace(c.QueryParam("source_outlet_id")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			return response.JSON(c, http.StatusBadRequest, "parameter cabang sumber tidak valid", nil)
+		}
+		sourceOutletID = parsed
+	}
+	search := strings.TrimSpace(c.QueryParam("search"))
+	units, err := h.service.ListTriageDeviceUnits(c.Request().Context(), lineID, sourceOutletID, search)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat daftar unit perangkat")
+	}
+	return response.JSON(c, http.StatusOK, "daftar unit perangkat tersedia", units)
+}
+
 // itemRequestIDParam validates a UUID-ish identifier before hitting SQL.
 func itemRequestIDParam(c echo.Context) (string, bool) {
 	id := strings.TrimSpace(c.Param("id"))

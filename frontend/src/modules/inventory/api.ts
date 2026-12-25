@@ -22,6 +22,7 @@ import type {
   FulfillPayload,
   TriageFilter,
   TriageLineRow,
+  TriageDeviceUnit,
   TriageSummary,
   ManualMovementPayload,
   MovementFilter,
@@ -301,6 +302,14 @@ export const inventoryApi = {
     })
     return res.data
   },
+  listTriageDeviceUnits: async (params: { line_id?: string; source_outlet_id?: number | ''; search?: string } = {}) => {
+    const query: Record<string, string | number> = {}
+    if (params.line_id) query.line_id = params.line_id
+    if (params.source_outlet_id !== undefined && params.source_outlet_id !== '') query.source_outlet_id = params.source_outlet_id
+    if (params.search) query.search = params.search
+    const res = await apiClient.get<ApiEnvelope<TriageDeviceUnit[]>>('/inventory/item-requests/triage/device-units', { params: query })
+    return res.data.data
+  },
   listConvertibleItemRequestLines: async (filter: TriageFilter = {}) => {
     const res = await apiClient.get<ApiEnvelope<TriageLineRow[]>>('/inventory/item-requests/convertible-lines', {
       params: cleanParams({ ...filter }),
@@ -311,7 +320,7 @@ export const inventoryApi = {
     const res = await apiClient.post<ApiEnvelope<BulkTriageResult>>('/inventory/item-requests/bulk/purchase-request', payload)
     return res.data.data
   },
-  bulkTriageTransfer: async (payload: { line_ids: string[]; source_outlet_id: number | null; notes: string | null }) => {
+  bulkTriageTransfer: async (payload: { line_ids: string[]; source_outlet_id: number | null; notes: string | null; device_ids?: number[] }) => {
     const res = await apiClient.post<ApiEnvelope<BulkTriageResult>>('/inventory/item-requests/bulk/transfer', payload)
     return res.data.data
   },

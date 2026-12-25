@@ -20,6 +20,12 @@ var (
 	ErrDuplicate         = errors.New("data inventory sudah terdaftar (duplikat)")
 	ErrInsufficientStock = errors.New("stok tersedia tidak mencukupi")
 	ErrInvalidState      = errors.New("status dokumen tidak mengizinkan aksi ini")
+	// ErrInsufficientDeviceUnits is raised when the source outlet cannot cover
+	// the requested perangkat units with spec-matching spare units.
+	ErrInsufficientDeviceUnits = errors.New("Unit perangkat dengan spesifikasi sesuai tidak mencukupi di cabang sumber")
+	// ErrInvalidDeviceUnit is raised when an explicitly picked perangkat unit
+	// is not available at the source outlet or is already locked by a transfer.
+	ErrInvalidDeviceUnit = errors.New("Unit perangkat terpilih tidak tersedia di cabang sumber atau sudah dikunci transfer lain")
 )
 
 // DBTX is the minimal executor contract so stock balances, ledger entries, and
@@ -754,6 +760,11 @@ func (r *Repository) ListMovements(ctx context.Context, f domain.MovementFilter,
 		args = append(args, strings.TrimSpace(f.MovementType))
 		idx++
 	}
+	if itemType := strings.ToUpper(strings.TrimSpace(f.ItemType)); itemType != "" {
+		conditions = append(conditions, "EXISTS (SELECT 1 FROM inventory.stock_movement_details md WHERE md.stock_movement_id = m.id AND md.item_type = $"+strconv.Itoa(idx)+")")
+		args = append(args, itemType)
+		idx++
+	}
 	if strings.TrimSpace(f.StartDate) != "" {
 		conditions = append(conditions, "m.posted_at >= $"+strconv.Itoa(idx)+"::date")
 		args = append(args, strings.TrimSpace(f.StartDate))
@@ -766,7 +777,7 @@ func (r *Repository) ListMovements(ctx context.Context, f domain.MovementFilter,
 	}
 	if strings.TrimSpace(f.Search) != "" {
 		p := "$" + strconv.Itoa(idx)
-		conditions = append(conditions, "(m.movement_number ILIKE '%' || "+p+" || '%' OR m.reference_number ILIKE '%' || "+p+" || '%' OR m.notes ILIKE '%' || "+p+" || '%')")
+		conditions = append(conditions, "(m.movement_number ILIKE '%' || "+p+" || '%' OR m.reference_number ILIKE '%' || "+p+" || '%' OR m.notes ILIKE '%' || "+p+" || '%' OR EXISTS (SELECT 1 FROM inventory.stock_movement_details md LEFT JOIN master.devices dv ON dv.id = md.device_id WHERE md.stock_movement_id = m.id AND (dv.device_code ILIKE '%' || "+p+" || '%' OR dv.device_name ILIKE '%' || "+p+" || '%' OR dv.serial_number ILIKE '%' || "+p+" || '%')))")
 		args = append(args, strings.TrimSpace(f.Search))
 		idx++
 	}
@@ -832,11 +843,14 @@ type movementDetailRow struct {
 
 func (r *Repository) listMovementDetails(ctx context.Context, exec DBTX, movementIDs []string) ([]movementDetailRow, error) {
 	rows, err := exec.Query(ctx, `SELECT d.stock_movement_id::text, d.id::text, d.item_type, d.product_id, d.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name), d.quantity::float8, d.unit_cost::float8,
-		d.batch_id::text, b.batch_number, b.expiry_date::text
+		COALESCE(p.sku, i.code, dv.device_code), COALESCE(p.name, i.name, dv.device_name), d.quantity::float8, d.unit_cost::float8,
+		d.batch_id::text, b.batch_number, b.expiry_date::text,
+		d.device_id, dv.device_code, dv.device_name, dv.device_type, dv.serial_number, rm.name
 		FROM inventory.stock_movement_details d
 		LEFT JOIN master.products p ON p.id = d.product_id
 		LEFT JOIN master.ingredients i ON i.id = d.ingredient_id
+		LEFT JOIN master.devices dv ON dv.id = d.device_id
+		LEFT JOIN master.rooms rm ON rm.id = dv.room_id
 		LEFT JOIN inventory.item_batches b ON b.id = d.batch_id
 		WHERE d.stock_movement_id = ANY($1::uuid[])
 		ORDER BY d.created_at ASC, d.id ASC`, movementIDs)
@@ -849,7 +863,8 @@ func (r *Repository) listMovementDetails(ctx context.Context, exec DBTX, movemen
 		var mvID string
 		var d domain.MovementDetail
 		if err := rows.Scan(&mvID, &d.ID, &d.ItemType, &d.ProductID, &d.IngredientID, &d.ItemCode, &d.ItemName,
-			&d.Quantity, &d.UnitCost, &d.BatchID, &d.BatchNumber, &d.ExpiryDate); err != nil {
+			&d.Quantity, &d.UnitCost, &d.BatchID, &d.BatchNumber, &d.ExpiryDate,
+			&d.DeviceID, &d.DeviceCode, &d.DeviceName, &d.DeviceType, &d.SerialNumber, &d.RoomName); err != nil {
 			return nil, err
 		}
 		out = append(out, movementDetailRow{movementID: mvID, detail: d})
@@ -1515,6 +1530,69 @@ func (r *Repository) InsertMovementDetail(ctx context.Context, exec DBTX, moveme
 		return fmt.Errorf("insert movement detail: %w", err)
 	}
 	return nil
+}
+
+// InsertDeviceMovementDetail posts one non-stock DEVICE movement line. Devices
+// are tracked one unit per row and never touch batch or product stock.
+func (r *Repository) InsertDeviceMovementDetail(ctx context.Context, exec DBTX, movementID string, deviceID int, unitCost *float64) error {
+	_, err := exec.Exec(ctx, `INSERT INTO inventory.stock_movement_details
+		(stock_movement_id, item_type, device_id, quantity, unit_cost)
+		VALUES ($1::uuid, 'DEVICE', $2, 1, $3)`, movementID, deviceID, unitCost)
+	if err != nil {
+		return fmt.Errorf("insert device movement detail: %w", err)
+	}
+	return nil
+}
+
+// GetMovementDevice loads the device identity used to validate a manual
+// movement action.
+func (r *Repository) GetMovementDevice(ctx context.Context, exec DBTX, deviceID int) (*domain.MovementDevice, error) {
+	if exec == nil {
+		exec = r.db
+	}
+	var d domain.MovementDevice
+	err := exec.QueryRow(ctx, `SELECT dv.id, dv.device_code, dv.device_name, dv.device_type, dv.serial_number,
+		dv.outlet_id, dv.room_id, rm.name, dv.operational_status, dv.acquisition_cost::float8
+		FROM master.devices dv
+		LEFT JOIN master.rooms rm ON rm.id = dv.room_id
+		WHERE dv.id = $1`, deviceID).Scan(&d.ID, &d.DeviceCode, &d.DeviceName, &d.DeviceType, &d.SerialNumber,
+		&d.OutletID, &d.RoomID, &d.RoomName, &d.OperationalStatus, &d.AcquisitionCost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil perangkat untuk mutasi: %w", err)
+	}
+	return &d, nil
+}
+
+// UpdateDeviceRoom relocates a device to another room within the same outlet.
+func (r *Repository) UpdateDeviceRoom(ctx context.Context, exec DBTX, deviceID, roomID int) error {
+	if _, err := exec.Exec(ctx, `UPDATE master.devices SET room_id = $2, updated_at = NOW() WHERE id = $1`, deviceID, roomID); err != nil {
+		return fmt.Errorf("pindahkan perangkat ke ruangan: %w", err)
+	}
+	return nil
+}
+
+// UpdateDeviceOperationalStatus changes only the operational status.
+func (r *Repository) UpdateDeviceOperationalStatus(ctx context.Context, exec DBTX, deviceID int, status string) error {
+	if _, err := exec.Exec(ctx, `UPDATE master.devices SET operational_status = $2, updated_at = NOW() WHERE id = $1`, deviceID, status); err != nil {
+		return fmt.Errorf("ubah status operasional perangkat: %w", err)
+	}
+	return nil
+}
+
+// RoomBelongsToOutlet validates the destination room for a room relocation.
+func (r *Repository) RoomBelongsToOutlet(ctx context.Context, exec DBTX, roomID, outletID int) (bool, error) {
+	if exec == nil {
+		exec = r.db
+	}
+	var exists bool
+	if err := exec.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM master.rooms WHERE id = $1 AND outlet_id = $2)`,
+		roomID, outletID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("periksa ruangan cabang: %w", err)
+	}
+	return exists, nil
 }
 
 func (r *Repository) InsertDelta(ctx context.Context, exec DBTX, movementID, itemType string, productID, ingredientID *int, outletID int, delta float64, sourceType string, batchID *string) error {

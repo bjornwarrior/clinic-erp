@@ -3,6 +3,7 @@ import { BadgePercent, Pencil, Plus, Power, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
+import { DebouncedVendorSelect } from '../../components/ui/DebouncedMasterSelect'
 import {
   Alert,
   Badge,
@@ -157,19 +158,16 @@ function VendorDiscountsContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Vendor">
-              <SelectInput
-                aria-label="Filter vendor aturan diskon"
-                value={vendorId}
-                onChange={(event) => {
-                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedVendorSelect
+                valueId={vendorId}
+                onChange={(vendor) => {
+                  setVendorId(vendor?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua vendor</option>
-                {(options?.vendors ?? []).map((vendor) => (
-                  <option key={vendor.id} value={vendor.id}>{vendor.name}</option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Vendor"
+                ariaLabel="Filter vendor aturan diskon"
+                testId="discount-filter-vendor"
+              />
             </Field>
           </div>
           <div className="lg:col-span-3">
@@ -498,12 +496,14 @@ function DiscountEditorModal({
             <TextInput value={ruleName} onChange={(event) => setRuleName(event.target.value)} placeholder="Deskripsi singkat aturan" />
           </Field>
           <Field label="Vendor" required>
-            <SelectInput value={vendorId} onChange={(event) => setVendorId(event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">Pilih vendor</option>
-              {options.vendors.map((vendor) => (
-                <option key={vendor.id} value={vendor.id}>{vendor.name}</option>
-              ))}
-            </SelectInput>
+            <DebouncedVendorSelect
+              valueId={vendorId}
+              onChange={(vendor) => setVendorId(vendor?.id ?? '')}
+              placeholder="Pilih vendor"
+              ariaLabel="Vendor aturan diskon"
+              required
+              testId="discount-form-vendor"
+            />
           </Field>
           <Field label="Kategori Diskon" required>
             <SelectInput value={category} onChange={(event) => setCategory(event.target.value as DiscountCategory)}>

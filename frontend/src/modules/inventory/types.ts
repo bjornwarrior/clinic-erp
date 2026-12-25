@@ -1,5 +1,23 @@
 export type InventoryItemType = 'PRODUCT' | 'INGREDIENT'
 
+/** Item request / triage lines may also carry a DEVICE specification line. */
+export type RequestItemType = InventoryItemType | 'DEVICE'
+
+export interface DeviceReferenceOption {
+  id: number
+  device_code: string
+  device_name: string
+  device_type: string
+  serial_number: string | null
+  outlet_id: number
+  outlet_name?: string | null
+  operational_status: string
+  brand?: string | null
+  model_name?: string | null
+  room_name?: string | null
+  warranty_expires_at?: string | null
+}
+
 export interface InventoryOption {
   id: number
   code: string
@@ -173,9 +191,15 @@ export interface BatchRow {
 
 export interface MovementDetail {
   id: string
-  item_type: InventoryItemType
+  item_type: InventoryItemType | 'DEVICE'
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_code?: string | null
+  device_name?: string | null
+  device_type?: string | null
+  serial_number?: string | null
+  room_name?: string | null
   item_code: string
   item_name: string
   quantity: number
@@ -278,6 +302,7 @@ export interface BatchFilter {
 export interface MovementFilter {
   search?: string
   outlet_id?: number | ''
+  item_type?: InventoryItemType | 'DEVICE' | ''
   movement_type?: string
   start_date?: string
   end_date?: string
@@ -314,9 +339,11 @@ export interface OpeningBalancePayload {
 }
 
 export interface ManualMovementItemPayload {
-  item_type: InventoryItemType
+  item_type: InventoryItemType | 'DEVICE'
   product_id?: number | null
   ingredient_id?: number | null
+  device_id?: number | null
+  room_id?: number | null
   quantity: number
   unit_cost?: number | null
   batch_id?: string | null
@@ -415,9 +442,15 @@ export type TransferStatus =
 
 export interface TransferItem {
   id: string
-  item_type: InventoryItemType
+  item_type: RequestItemType
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
+  device_code?: string | null
+  device_name?: string | null
+  device_type?: string | null
+  device_serial_number?: string | null
+  serial_number?: string | null
   unit_id: number
   item_code: string
   item_name: string
@@ -483,9 +516,10 @@ export interface TransferFilter {
 }
 
 export interface TransferItemPayload {
-  item_type: InventoryItemType
+  item_type: RequestItemType
   product_id: number | null
   ingredient_id: number | null
+  device_id?: number | null
   quantity: number
   input_unit_id: number | null
   batch_id: string | null
@@ -494,6 +528,8 @@ export interface TransferItemPayload {
 export interface TransferCreatePayload {
   source_outlet_id: number | null
   target_outlet_id: number
+  goods_receipt_id?: string | null
+  item_request_id?: string | null
   status?: string
   notes: string | null
   items: TransferItemPayload[]
@@ -835,9 +871,14 @@ export interface CourierOption {
 export interface ItemRequestItemRow {
   id: string
   item_request_id: string
-  item_type: InventoryItemType
+  item_type: RequestItemType
   product_id: number | null
   ingredient_id: number | null
+  device_type?: string | null
+  device_name?: string | null
+  device_brand?: string | null
+  device_model?: string | null
+  reference_device_id?: number | null
   item_code: string
   item_name: string
   unit_id: number
@@ -932,9 +973,14 @@ export interface ItemRequestFilter {
 }
 
 export interface ItemRequestItemPayload {
-  item_type: InventoryItemType
+  item_type: RequestItemType
   product_id: number | null
   ingredient_id: number | null
+  device_type?: string | null
+  device_name?: string | null
+  device_brand?: string | null
+  device_model?: string | null
+  reference_device_id?: number | null
   unit_id: number
   quantity_requested: number
   notes: string | null
@@ -962,6 +1008,7 @@ export interface FulfillAllocationPayload {
   fulfilled_ingredient_id: number | null
   unit_id: number
   substitution_reason: string | null
+  fulfilled_device_ids?: number[]
 }
 
 export interface FulfillPayload {
@@ -978,21 +1025,42 @@ export interface TriageLineRow {
   department_name: string
   urgency: string
   needed_by_date: string | null
-  item_type: InventoryItemType
+  item_type: RequestItemType
   product_id: number | null
   ingredient_id: number | null
+  device_type?: string | null
+  device_name?: string | null
+  device_brand?: string | null
+  device_model?: string | null
+  reference_device_id?: number | null
   item_code: string
   item_name: string
   unit_id: number
   unit_code: string
   quantity_requested: number
   quantity_remaining: number
+  quantity_transferred?: number
+  quantity_purchased?: number
   quantity_delivered: number
+  quantity_processed?: number
+  quantity_unprocessed?: number
+  belum_diproses?: number
+  quantity_good?: number
+  quantity_damaged?: number
+  quantity_deficit?: number
+  quantity_remaining_real?: number
+  sisa_kebutuhan?: number
   real_atp: number
   source_outlet_id: number | null
   default_source_outlet_id: number | null
   requesting_department_id: number
   status: string
+  procurement_stage?: string
+  purchase_request_numbers?: string[]
+  purchase_order_numbers?: string[]
+  goods_receipt_numbers?: string[]
+  vendor_bill_numbers?: string[]
+  transfer_numbers?: string[]
   created_at: string
 }
 
@@ -1001,6 +1069,17 @@ export interface TriageSummary {
   requested_quantity: number
   available_quantity: number
   shortage_quantity: number
+}
+
+export interface TriageDeviceUnit {
+  id: number
+  device_code: string
+  device_name: string
+  device_type: string
+  device_brand: string | null
+  device_model: string | null
+  serial_number: string | null
+  operational_status: string
 }
 
 export interface TriageFilter {

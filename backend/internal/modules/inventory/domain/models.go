@@ -133,6 +133,12 @@ type MovementDetail struct {
 	ItemType     string   `json:"item_type"`
 	ProductID    *int     `json:"product_id"`
 	IngredientID *int     `json:"ingredient_id"`
+	DeviceID     *int     `json:"device_id"`
+	DeviceCode   *string  `json:"device_code"`
+	DeviceName   *string  `json:"device_name"`
+	DeviceType   *string  `json:"device_type"`
+	SerialNumber *string  `json:"serial_number"`
+	RoomName     *string  `json:"room_name"`
 	ItemCode     string   `json:"item_code"`
 	ItemName     string   `json:"item_name"`
 	Quantity     float64  `json:"quantity"`
@@ -140,6 +146,21 @@ type MovementDetail struct {
 	BatchID      *string  `json:"batch_id"`
 	BatchNumber  *string  `json:"batch_number"`
 	ExpiryDate   *string  `json:"expiry_date"`
+}
+
+// MovementDevice is the minimal device identity needed to post a non-stock
+// DEVICE movement (relocation, maintenance toggle, or inbound adjustment).
+type MovementDevice struct {
+	ID                int      `json:"id"`
+	DeviceCode        string   `json:"device_code"`
+	DeviceName        string   `json:"device_name"`
+	DeviceType        string   `json:"device_type"`
+	SerialNumber      *string  `json:"serial_number"`
+	OutletID          int      `json:"outlet_id"`
+	RoomID            *int     `json:"room_id"`
+	RoomName          *string  `json:"room_name"`
+	OperationalStatus string   `json:"operational_status"`
+	AcquisitionCost   *float64 `json:"acquisition_cost"`
 }
 
 // MovementRow is the stock-card ledger header with its details.
@@ -199,9 +220,11 @@ type Options struct {
 // --- Requests ---------------------------------------------------------------
 
 type ManualMovementItem struct {
-	ItemType         string   `json:"item_type" validate:"required,oneof=PRODUCT INGREDIENT"`
+	ItemType         string   `json:"item_type" validate:"required,oneof=PRODUCT INGREDIENT DEVICE"`
 	ProductID        *int     `json:"product_id" validate:"omitempty,gt=0"`
 	IngredientID     *int     `json:"ingredient_id" validate:"omitempty,gt=0"`
+	DeviceID         *int     `json:"device_id" validate:"omitempty,gt=0"`
+	RoomID           *int     `json:"room_id" validate:"omitempty,gt=0"`
 	Quantity         float64  `json:"quantity" validate:"required,gt=0"`
 	UnitCost         *float64 `json:"unit_cost" validate:"omitempty,gte=0"`
 	BatchID          *string  `json:"batch_id"`
@@ -301,6 +324,7 @@ type BatchFilter struct {
 type MovementFilter struct {
 	Search       string `query:"search"`
 	OutletID     *int   `query:"outlet_id"`
+	ItemType     string `query:"item_type"`
 	MovementType string `query:"movement_type"`
 	StartDate    string `query:"start_date"`
 	EndDate      string `query:"end_date"`

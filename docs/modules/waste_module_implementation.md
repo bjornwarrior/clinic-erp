@@ -456,3 +456,13 @@ stateDiagram-v2
 
 - Go: `TestStockOpnameDamageAndExpiryCreateWriteOff`, `TestDeliveryPodDamageCreatesWriteOff`, `TestDestroyOnSiteCreatesNonStockWriteOffAndDebitNote`, `TestDebitNoteConsumesRemainingRejectedQuantity`, `TestWasteLineageConnectsWriteOffAndManifest` — PASS.
 - Playwright: `waste-module.spec.ts` 7/7, `inventory-module.spec.ts` 20/20, `delivery-and-lineage.spec.ts` 8/8, `purchasing-module.spec.ts` 10/10 — PASS.
+
+## 11. Pensiun Perangkat & E-Waste (Gelombang 2)
+
+Perangkat medis/operasional yang dipensiunkan atau rusak dalam perjalanan dicatat pada buku limbah B3 sebagai e-waste.
+
+- `waste.clinical_waste_logs.source_type` menerima nilai **`DEVICE_RETIREMENT`** (migrasi `20261219120000_device_waste_source_type`), sehingga aksi **Pensiunkan** pada `/master/devices` menulis log TPS dengan jenis limbah yang dipilih pengguna, berat (kg), dan catatan.
+- `waste.stock_write_off_items` menerima baris `DEVICE` dengan `device_id` (migrasi `20261220120000_device_write_off_items`). Perangkat tidak memiliki batch, sehingga WOF perangkat bersifat **non-stok** (`deducts_inventory = false`) dan tidak memotong saldo/valuasi inventori.
+- Unit perangkat rusak pada POD transfer otomatis membuka WOF `DAMAGED_IN_TRANSIT`/`DELIVERY_POD` berisi baris perangkat; persetujuan WOF tetap menerbitkan timbulan TPS dan tidak mengubah status perangkat (`MAINTENANCE`).
+
+Pengujian Go: `TestDeviceTransitDamageCreatesMaintenanceWriteOff` dan suite waste penuh — PASS.

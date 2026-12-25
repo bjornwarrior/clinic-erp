@@ -265,9 +265,9 @@ func TestAttendanceIntegrationRollbackSafe(t *testing.T) {
 	}
 	clocked, err := repo.UpdateClockOut(ctx, tx, repository.UpdateClockOutParams{
 		DailyID: daily.ID, ClockOutAt: clockOutAt, ClockOutLogID: clockOutLogID,
-		TotalWorkMinutes: TotalWorkMinutes(clockInAt, clockOutAt),
+		TotalWorkMinutes:  TotalWorkMinutes(clockInAt, clockOutAt),
 		EarlyLeaveMinutes: EarlyLeaveMinutes(clockOutAt.Add(15*time.Minute), clockOutAt),
-		Status: "LATE",
+		Status:            "LATE",
 	})
 	if err != nil || clocked.TotalWorkMinutes == nil || *clocked.TotalWorkMinutes != int(clockOutAt.Sub(clockInAt).Minutes()) {
 		t.Fatalf("UpdateClockOut gagal: %+v err=%v", clocked, err)
@@ -286,7 +286,7 @@ func TestAttendanceIntegrationRollbackSafe(t *testing.T) {
 	if err := repo.InsertAudit(ctx, tx, repository.AuditEntry{
 		EntityType: "DAILY_ATTENDANCE", EntityID: daily.ID, Action: "SHIFT_CHANGED",
 		EmployeeID: &employeeID, ActorEmployeeID: &approverID, OutletID: &outletID,
-		Reason: strPtr("Rotasi shift kebutuhan klinik"),
+		Reason:    strPtr("Rotasi shift kebutuhan klinik"),
 		OldValues: map[string]any{"shift_name": "Shift Integrasi", "late_minutes": 20},
 		NewValues: map[string]any{"shift_name": "Shift Integrasi Diperbarui", "late_minutes": 20},
 	}); err != nil {
@@ -414,7 +414,7 @@ func TestAttendanceIntegrationRollbackSafe(t *testing.T) {
 	}
 }
 
-func intPtr(v int) *int            { return &v }
-func floatPtr(v float64) *float64  { return &v }
-func boolPtr(v bool) *bool         { return &v }
-func strPtr(v string) *string      { return &v }
+func intPtr(v int) *int           { return &v }
+func floatPtr(v float64) *float64 { return &v }
+func boolPtr(v bool) *bool        { return &v }
+func strPtr(v string) *string     { return &v }

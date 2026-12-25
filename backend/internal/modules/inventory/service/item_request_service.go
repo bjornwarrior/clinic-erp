@@ -79,14 +79,40 @@ func normalizeItemRequestInput(input *domain.ItemRequestInput) error {
 	for i := range input.Items {
 		item := &input.Items[i]
 		item.ItemType = strings.ToUpper(strings.TrimSpace(item.ItemType))
-		if item.ItemType != "PRODUCT" && item.ItemType != "INGREDIENT" {
-			return fmt.Errorf("%w: jenis item harus Produk atau Bahan Baku", ErrInvalidRequest)
-		}
-		if item.ItemType == "PRODUCT" && (item.ProductID == nil || *item.ProductID <= 0) {
-			return fmt.Errorf("%w: produk pada baris %d belum dipilih", ErrInvalidRequest, i+1)
-		}
-		if item.ItemType == "INGREDIENT" && (item.IngredientID == nil || *item.IngredientID <= 0) {
-			return fmt.Errorf("%w: bahan baku pada baris %d belum dipilih", ErrInvalidRequest, i+1)
+		switch item.ItemType {
+		case "PRODUCT":
+			if item.ProductID == nil || *item.ProductID <= 0 {
+				return fmt.Errorf("%w: produk pada baris %d belum dipilih", ErrInvalidRequest, i+1)
+			}
+			item.IngredientID = nil
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID = nil, nil, nil, nil, nil
+		case "INGREDIENT":
+			if item.IngredientID == nil || *item.IngredientID <= 0 {
+				return fmt.Errorf("%w: bahan baku pada baris %d belum dipilih", ErrInvalidRequest, i+1)
+			}
+			item.ProductID = nil
+			item.DeviceType, item.DeviceName, item.DeviceBrand, item.DeviceModel, item.ReferenceDeviceID = nil, nil, nil, nil, nil
+		case "DEVICE":
+			item.ProductID, item.IngredientID = nil, nil
+			item.DeviceType = trimOptionalString(item.DeviceType)
+			item.DeviceName = trimOptionalString(item.DeviceName)
+			item.DeviceBrand = trimOptionalString(item.DeviceBrand)
+			item.DeviceModel = trimOptionalString(item.DeviceModel)
+			if item.DeviceName == nil {
+				return fmt.Errorf("%w: nama perangkat pada baris %d wajib diisi", ErrInvalidRequest, i+1)
+			}
+			if item.DeviceType != nil {
+				normalized := strings.ToUpper(*item.DeviceType)
+				item.DeviceType = &normalized
+				if !validDeviceTypes[normalized] {
+					return fmt.Errorf("%w: jenis perangkat pada baris %d tidak dikenal", ErrInvalidRequest, i+1)
+				}
+			}
+			if item.ReferenceDeviceID != nil && *item.ReferenceDeviceID <= 0 {
+				item.ReferenceDeviceID = nil
+			}
+		default:
+			return fmt.Errorf("%w: jenis item harus Produk, Bahan Baku, atau Perangkat", ErrInvalidRequest)
 		}
 		if !item.Quantity.GreaterThan(decimal.Zero) {
 			return fmt.Errorf("%w: kuantitas pada baris %d harus lebih dari 0", ErrInvalidRequest, i+1)
@@ -96,6 +122,21 @@ func normalizeItemRequestInput(input *domain.ItemRequestInput) error {
 		}
 	}
 	return nil
+}
+
+var validDeviceTypes = map[string]bool{
+	"POS": true, "EDC": true, "SCANNER": true, "RFID": true, "PRINTER": true, "MEDICAL": true, "OTHER": true,
+}
+
+func trimOptionalString(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
 }
 
 func validateNeededByDate(value *string) error {
@@ -331,6 +372,16 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 			if sourceOutletID <= 0 {
 				return nil, fmt.Errorf("%w: gudang pusat belum ditandai, pilih cabang asal transfer", ErrInvalidRequest)
 			}
+			var deviceIDs []int
+			if strings.EqualFold(strings.TrimSpace(requestItem.ItemType), "DEVICE") {
+				if !allocation.Quantity.Equal(allocation.Quantity.Truncate(0)) || allocation.Quantity.IntPart() < 1 {
+					return nil, fmt.Errorf("%w: kuantitas perangkat harus bilangan bulat minimal 1", ErrInvalidRequest)
+				}
+				deviceIDs = allocation.FulfilledDeviceIDs
+				if len(deviceIDs) == 0 && allocation.FulfilledDeviceID != nil {
+					deviceIDs = []int{*allocation.FulfilledDeviceID}
+				}
+			}
 			transferID := transferIDs[sourceOutletID]
 			if transferID == "" {
 				number := movementNumber("TRF")
@@ -343,13 +394,22 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 				transferIDs[sourceOutletID] = created
 				transferNumbers[sourceOutletID] = number
 			}
-			transferItemID, err := s.repo.AddStockTransferItem(ctx, tx, transferID, requestItem, allocation.Quantity)
+			transferItemID, err := s.repo.AddStockTransferItem(ctx, tx, transferID, requestItem, allocation.Quantity, deviceIDs)
 			if err != nil {
 				return nil, err
 			}
 			transferItems[requestItem.ID] = transferItemID
 			allocation.SourceOutletID = &sourceOutletID
-			if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
+			// inventory.item_request_fulfillments only accepts PRODUCT and
+			// INGREDIENT rows, so a DEVICE allocation is recorded through the
+			// transfer link that keeps cancellation rollback and delivery sync
+			// working exactly like the bulk triage path.
+			if strings.EqualFold(strings.TrimSpace(requestItem.ItemType), "DEVICE") {
+				if err := s.repo.InsertTransferLink(ctx, tx, id, requestItem.ID, transferID, transferItemID,
+					allocation.Quantity, actorID); err != nil {
+					return nil, err
+				}
+			} else if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
 				transferID, transferItemID, "", "", actorID); err != nil {
 				return nil, err
 			}
@@ -367,7 +427,12 @@ func (s *Service) FulfillItemRequest(ctx context.Context, id string, input domai
 			if err != nil {
 				return nil, err
 			}
-			if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
+			if strings.EqualFold(strings.TrimSpace(requestItem.ItemType), "DEVICE") {
+				if err := s.repo.InsertPurchaseRequestLink(ctx, tx, id, requestItem.ID, purchaseRequestID, purchaseItemID,
+					allocation.Quantity, actorID); err != nil {
+					return nil, err
+				}
+			} else if err := s.repo.InsertItemRequestFulfillment(ctx, tx, id, requestItem, allocation,
 				"", "", purchaseRequestID, purchaseItemID, actorID); err != nil {
 				return nil, err
 			}

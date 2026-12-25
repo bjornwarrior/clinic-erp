@@ -13,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { extractErrorMessage } from '../../api/client'
 import { PermissionGuard } from '../../components/PermissionGuard'
 import { useAuth } from '../../contexts/auth-context'
@@ -32,6 +32,8 @@ import {
 } from '../catalog/ui'
 import { DebouncedItemSelect } from '../inventory/ItemPicker'
 import { nextSortState, SortableHeader } from '../inventory/SortableHeader'
+import { DebouncedDeviceSelect, DebouncedOutletSelect, DebouncedVendorSelect } from '../../components/ui/DebouncedMasterSelect'
+import { DEVICE_TYPE_OPTIONS, deviceTypeLabel } from '../master/device/labels'
 import type { SearchItem } from '../inventory/types'
 import { purchasingApi } from './api'
 import { MetaItem, MetaList, Modal, Pagination } from './components'
@@ -39,6 +41,7 @@ import { ConfirmActionModal, type ConfirmActionTone } from './components/Confirm
 import { PurchasingToastProvider, usePurchasingToast } from './components/ToastNotification'
 import { formatDateID, formatDateTimeWIB, formatQty, orderStatusLabel, orderStatusTone, todayISO, toNumber } from './format'
 import type {
+  ItemType,
   PurchaseOrderFilter,
   PurchaseOrderItemPayload,
   PurchaseOrderPayload,
@@ -108,13 +111,21 @@ function confirmCopy(action: OrderAction, row: PurchaseOrderRow): OrderConfirmCo
   }
 }
 
+interface OrderDeviceSpec {
+  reference_device_id: number | null
+  device_type: string
+  device_name: string
+  device_brand: string
+  device_model: string
+}
+
 interface OrderLine {
   key: string
   purchaseRequestItemId: string | null
   item: SearchItem | null
   itemName: string
   itemCode: string
-  itemType: 'PRODUCT' | 'INGREDIENT'
+  itemType: ItemType
   productId: number | null
   ingredientId: number | null
   unitId: string
@@ -123,9 +134,14 @@ interface OrderLine {
   unitPrice: string
   discount: string
   taxRate: string
+  device: OrderDeviceSpec
 }
 
 let orderLineSeq = 1
+
+function emptyOrderDeviceSpec(): OrderDeviceSpec {
+  return { reference_device_id: null, device_type: 'MEDICAL', device_name: '', device_brand: '', device_model: '' }
+}
 
 function lineFromItem(item: SearchItem): OrderLine {
   return {
@@ -143,6 +159,7 @@ function lineFromItem(item: SearchItem): OrderLine {
     unitPrice: '',
     discount: '0',
     taxRate: '0',
+    device: emptyOrderDeviceSpec(),
   }
 }
 
@@ -162,6 +179,13 @@ function lineFromRequestItem(item: PurchaseRequestItem): OrderLine {
     unitPrice: '',
     discount: '0',
     taxRate: '0',
+    device: {
+      reference_device_id: item.reference_device_id ?? null,
+      device_type: item.device_type ?? 'MEDICAL',
+      device_name: item.device_name ?? item.item_name ?? '',
+      device_brand: item.device_brand ?? '',
+      device_model: item.device_model ?? '',
+    },
   }
 }
 
@@ -178,13 +202,19 @@ function PurchaseOrdersContent() {
   const { activeOutletId } = useAuth()
   const queryClient = useQueryClient()
   const toast = usePurchasingToast()
+  const [searchParams] = useSearchParams()
+  const searchParam = searchParams.get('search') ?? ''
 
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [companyId, setCompanyId] = useState<number | ''>('')
+  const [outletFilter, setOutletFilter] = useState<number | ''>(activeOutletId ?? '')
   const [status, setStatus] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(searchParam)
+  useEffect(() => {
+    if (searchParam) setSearch(searchParam)
+  }, [searchParam])
   const [page, setPage] = useState(1)
   const [sortBy, setSortBy] = useState('')
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('')
@@ -195,9 +225,13 @@ function PurchaseOrdersContent() {
   const optionsQuery = useQuery({ queryKey: ['purchasing-options'], queryFn: purchasingApi.options })
   const options = optionsQuery.data
 
+  useEffect(() => {
+    setOutletFilter(activeOutletId ?? '')
+  }, [activeOutletId])
+
   const filter: PurchaseOrderFilter = {
     search,
-    outlet_id: activeOutletId ?? '',
+    outlet_id: outletFilter,
     vendor_id: vendorId,
     buyer_company_id: companyId,
     status,
@@ -258,6 +292,7 @@ function PurchaseOrdersContent() {
   const resetFilter = () => {
     setVendorId('')
     setCompanyId('')
+    setOutletFilter(activeOutletId ?? '')
     setStatus('')
     setDateFrom('')
     setDateTo('')
@@ -301,21 +336,16 @@ function PurchaseOrdersContent() {
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-3">
             <Field label="Pemasok">
-              <SelectInput
-                aria-label="Filter pemasok"
-                value={vendorId}
-                onChange={(event) => {
-                  setVendorId(event.target.value === '' ? '' : Number(event.target.value))
+              <DebouncedVendorSelect
+                valueId={vendorId}
+                onChange={(vendor) => {
+                  setVendorId(vendor?.id ?? '')
                   setPage(1)
                 }}
-              >
-                <option value="">Semua pemasok</option>
-                {(options?.vendors ?? []).map((vendor) => (
-                  <option key={vendor.id} value={vendor.id}>
-                    {vendor.name}
-                  </option>
-                ))}
-              </SelectInput>
+                placeholder="Semua Pemasok"
+                ariaLabel="Filter pemasok"
+                testId="po-filter-vendor"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -335,6 +365,20 @@ function PurchaseOrdersContent() {
                   </option>
                 ))}
               </SelectInput>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Cabang Tujuan">
+              <DebouncedOutletSelect
+                valueId={outletFilter}
+                onChange={(outlet) => {
+                  setOutletFilter(outlet?.id ?? '')
+                  setPage(1)
+                }}
+                placeholder="Semua Cabang"
+                ariaLabel="Filter cabang pesanan"
+                testId="po-filter-outlet"
+              />
             </Field>
           </div>
           <div className="lg:col-span-2">
@@ -446,7 +490,7 @@ function PurchaseOrdersContent() {
                 {rows.map((row) => {
                   const prNumbers = row.purchase_request_numbers ?? []
                   const irNumbers = row.item_request_numbers ?? []
-                  const totalDiscount = toNumber(row.order_discount_amount) + toNumber(row.discount_amount)
+                  const totalDiscount = toNumber(row.discount_amount)
                   const sourceLabel =
                     prNumbers.length === 0
                       ? 'PO Langsung'
@@ -615,6 +659,31 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
   const order = detailQuery.data ?? row
   const items = order.items ?? []
   const currency = order.currency_code
+  const totalOrdered = toNumber(order.total_ordered_qty ?? order.total_quantity_ordered)
+  const totalReceived = toNumber(order.total_received_qty ?? order.total_quantity_received)
+  const totalRemaining = toNumber(
+    order.total_remaining_qty ?? Math.max(totalOrdered - totalReceived, 0),
+  )
+  const allReceived =
+    items.length > 0
+      ? totalRemaining <= 0
+      : totalOrdered > 0 && totalRemaining <= 0
+  const canCreateGRN =
+    order.status !== 'CLOSED' &&
+    order.status !== 'CANCELLED' &&
+    !order.has_active_grn &&
+    !allReceived &&
+    totalRemaining > 0
+  const itemDiscountTotal =
+    order.item_discount_amount !== undefined
+      ? toNumber(order.item_discount_amount)
+      : Math.max(toNumber(order.discount_amount) - toNumber(order.order_discount_amount), 0)
+  const orderDiscountTotal = toNumber(order.order_discount_amount)
+  const grossTotal =
+    order.gross_amount !== undefined
+      ? toNumber(order.gross_amount)
+      : toNumber(order.subtotal_amount) + toNumber(order.discount_amount)
+  const footerColSpan = 8
 
   return (
     <Modal
@@ -669,7 +738,7 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                       {shipment.received_by_name ? ` · Diterima ${shipment.received_by_name}` : ''}
                     </span>
                   </div>
-                  {shipment.status === 'DELIVERED' && (
+                  {shipment.status === 'DELIVERED' && canCreateGRN && (
                     <Link
                       to={`/purchasing/receipts?purchase_order_id=${order.id}&shipment_id=${shipment.id}`}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--primary)]/30 bg-[var(--primary-soft-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:border-[var(--primary)]"
@@ -677,6 +746,18 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                       <PackageCheck className="h-3.5 w-3.5" />
                       Lanjut Buat Penerimaan Barang (GRN)
                     </Link>
+                  )}
+                  {shipment.status === 'DELIVERED' && order.has_active_grn && order.grn_number && (
+                    <Link
+                      to={`/purchasing/receipts?search=${encodeURIComponent(order.grn_number)}`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                    >
+                      <Badge tone="success">GRN Tercatat</Badge>
+                      <span className="font-mono">{order.grn_number}</span>
+                    </Link>
+                  )}
+                  {shipment.status === 'DELIVERED' && allReceived && !order.has_active_grn && (
+                    <Badge tone="success">Semua Barang Diterima</Badge>
                   )}
                 </div>
               ))}
@@ -695,8 +776,11 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                   <th className="px-3 py-2.5">Satuan</th>
                   <th className="px-3 py-2.5 text-right">Dipesan</th>
                   <th className="px-3 py-2.5 text-right">Diterima</th>
-                  <th className="px-3 py-2.5 text-right">Harga Satuan</th>
-                  <th className="px-3 py-2.5 text-right">Subtotal</th>
+                  <th className="px-3 py-2.5 text-right">Harga Satuan (Bruto)</th>
+                  <th className="px-3 py-2.5 text-right">Diskon</th>
+                  <th className="px-3 py-2.5 text-right">Subtotal (DPP)</th>
+                  <th className="px-3 py-2.5 text-right">Pajak</th>
+                  <th className="px-3 py-2.5 text-right">Total Baris</th>
                 </tr>
               </thead>
               <tbody>
@@ -705,17 +789,45 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
                     <td className="px-3 py-2.5">
                       <p className="text-xs font-semibold text-[var(--text-primary)]">{item.item_name}</p>
                       <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</p>
+                      {item.item_type === 'DEVICE' && (
+                        <p className="text-[10px] text-[var(--text-secondary)]">
+                          {[deviceTypeLabel(item.device_type), item.device_brand, item.device_model].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">{item.unit_name}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_ordered)}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatQty(item.quantity_received)}</td>
                     <td className="px-3 py-2.5 text-right text-xs">{formatRupiah(toNumber(item.unit_price), currency)}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      {toNumber(item.discount_amount) > 0 ? (
+                        <>
+                          <span>{formatRupiah(toNumber(item.discount_amount), currency)}</span>
+                          {toNumber(item.discount_percent) > 0 && (
+                            <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">
+                              ({toNumber(item.discount_percent)}%)
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[var(--text-secondary)]">-</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 text-right text-xs font-semibold">{formatRupiah(toNumber(item.subtotal_amount), currency)}</td>
+                    <td className="px-3 py-2.5 text-right text-xs">
+                      {formatRupiah(toNumber(item.tax_amount), currency)}
+                      {toNumber(item.tax_rate) > 0 && (
+                        <span className="mt-0.5 block text-[10px] text-[var(--text-secondary)]">({toNumber(item.tax_rate)}%)</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right text-xs font-semibold">
+                      {formatRupiah(toNumber(item.line_total ?? toNumber(item.subtotal_amount) + toNumber(item.tax_amount)), currency)}
+                    </td>
                   </tr>
                 ))}
                 {items.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
+                    <td colSpan={9} className="px-3 py-6 text-center text-xs text-[var(--text-secondary)]">
                       Belum ada item pada pesanan ini.
                     </td>
                   </tr>
@@ -724,34 +836,56 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
               {items.length > 0 && (
                 <tfoot className="text-xs">
                   <tr className="border-t border-[var(--border-card)]">
-                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                      Subtotal
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Bruto
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(grossTotal, currency)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total Diskon
+                      {itemDiscountTotal > 0 && orderDiscountTotal > 0 && (
+                        <span className="ml-1 text-[10px]">
+                          (Item {formatRupiah(itemDiscountTotal, currency)}
+                          {orderDiscountTotal > 0 ? ` · PO ${formatRupiah(orderDiscountTotal, currency)}` : ''})
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                      {formatRupiah(toNumber(order.discount_amount), currency)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Subtotal / DPP
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(order.subtotal_amount), currency)}
                     </td>
                   </tr>
-                  {toNumber(order.discount_amount) > 0 && (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                        Diskon
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
-                        {formatRupiah(toNumber(order.discount_amount), currency)}
-                      </td>
-                    </tr>
-                  )}
                   <tr>
-                    <td colSpan={5} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
-                      Pajak
+                    <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                      Total PPN
                     </td>
                     <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(order.tax_amount), currency)}
                     </td>
                   </tr>
+                  {toNumber(order.delivery_freight_total) > 0 && (
+                    <tr>
+                      <td colSpan={footerColSpan} className="px-3 py-1.5 text-right text-[var(--text-secondary)]">
+                        Ongkos Kirim
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-semibold text-[var(--text-primary)]">
+                        {formatRupiah(toNumber(order.delivery_freight_total), currency)}
+                      </td>
+                    </tr>
+                  )}
                   <tr className="border-t border-[var(--border-card)] bg-[var(--bg-muted)]/40">
-                    <td colSpan={5} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
-                      Total Pesanan
+                    <td colSpan={footerColSpan} className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
+                      Grand Total
                     </td>
                     <td className="px-3 py-2.5 text-right text-sm font-bold text-[var(--text-primary)]">
                       {formatRupiah(toNumber(order.total_amount), currency)}
@@ -765,11 +899,19 @@ function OrderDetailModal({ row, onClose }: { row: PurchaseOrderRow; onClose: ()
 
         {(order.receipts ?? []).length > 0 && (
           <div>
-            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Penerimaan Terkait</h3>
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Penerimaan Terkait
+              {allReceived && <span className="ml-2"><Badge tone="success">Semua Barang Diterima</Badge></span>}
+            </h3>
             <div className="divide-y divide-[var(--border-card)] rounded-xl border border-[var(--border-card)]">
               {(order.receipts ?? []).map((receipt) => (
-                <div key={receipt.id} className="flex items-center justify-between px-3 py-2 text-xs">
-                  <span className="font-mono font-semibold text-[var(--text-primary)]">{receipt.goods_receipt_number}</span>
+                <div key={receipt.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <Link
+                    to={`/purchasing/receipts?search=${encodeURIComponent(receipt.goods_receipt_number)}`}
+                    className="font-mono font-semibold text-[var(--primary)] hover:underline"
+                  >
+                    {receipt.goods_receipt_number}
+                  </Link>
                   <span className="text-[var(--text-secondary)]">{formatDateTime(receipt.received_at)}</span>
                   <Badge tone={receipt.status === 'RECEIVED' ? 'success' : 'neutral'}>{receipt.status === 'RECEIVED' ? 'Diterima' : 'Draf'}</Badge>
                 </div>
@@ -795,6 +937,7 @@ function OrderFormModal({
 }) {
   const [mode, setMode] = useState<'conversion' | 'direct'>('conversion')
   const [vendorId, setVendorId] = useState('')
+  const [destinationOutletId, setDestinationOutletId] = useState<number | ''>(outletId ?? '')
   const [companyId, setCompanyId] = useState('')
   const [expectedDate, setExpectedDate] = useState('')
   const [paymentTerms, setPaymentTerms] = useState('')
@@ -803,7 +946,7 @@ function OrderFormModal({
   const [lines, setLines] = useState<OrderLine[]>([])
   const [error, setError] = useState<string | null>(null)
 
-  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === outletId)?.company_id ?? null
+  const outletCompanyId = options?.outlets.find((outlet) => outlet.id === Number(destinationOutletId))?.company_id ?? null
   const defaultCompanyId = outletCompanyId ?? options?.default_company_id ?? null
 
   useEffect(() => {
@@ -811,11 +954,15 @@ function OrderFormModal({
   }, [defaultCompanyId])
 
   const approvedQuery = useQuery({
-    queryKey: ['purchasing-approved-requests', outletId],
-    queryFn: () => purchasingApi.approvedRequests(outletId),
-    enabled: mode === 'conversion',
+    queryKey: ['purchasing-approved-requests', destinationOutletId],
+    queryFn: () => purchasingApi.approvedRequests(destinationOutletId === '' ? null : destinationOutletId),
+    enabled: mode === 'conversion' && destinationOutletId !== '',
   })
   const approvedRequests = approvedQuery.data ?? []
+
+  const pcsUnit = (options?.units ?? []).find((unit) => unit.code.toUpperCase() === 'PCS') ?? (options?.units ?? [])[0]
+  const pcsUnitId = pcsUnit?.id ?? 0
+  const pcsUnitName = pcsUnit?.name ?? 'PCS'
 
   const totals = useMemo(() => {
     let subtotal = 0
@@ -853,7 +1000,7 @@ function OrderFormModal({
     mutationFn: async () => {
       if (!vendorId) throw new Error('Pemasok wajib dipilih.')
       if (!companyId) throw new Error('PT pembeli wajib dipilih.')
-      if (!outletId) throw new Error('Cabang tujuan belum dipilih pada sesi aktif.')
+      if (!destinationOutletId) throw new Error('Cabang tujuan wajib dipilih.')
       if (lines.length === 0) throw new Error('Pesanan minimal memiliki satu item.')
       if (expectedDate && expectedDate < todayISO()) {
         throw new Error('Tanggal perlu tiba tidak boleh lebih awal dari hari ini.')
@@ -861,7 +1008,7 @@ function OrderFormModal({
       const payload: PurchaseOrderPayload = {
         vendor_id: Number(vendorId),
         buyer_company_id: Number(companyId),
-        destination_outlet_id: outletId,
+        destination_outlet_id: Number(destinationOutletId),
         purchase_request_ids: mode === 'conversion' ? selectedRequestIds : [],
         currency_code: 'IDR',
         exchange_rate: 1,
@@ -874,6 +1021,29 @@ function OrderFormModal({
           if (!line.unitId) throw new Error(`Satuan ${line.itemName} wajib dipilih.`)
           const price = Number(line.unitPrice)
           if (!Number.isFinite(price) || price < 0) throw new Error(`Harga satuan ${line.itemName} tidak valid.`)
+          if (line.itemType === 'DEVICE') {
+            const deviceName = line.device.device_name.trim() || line.itemName.trim()
+            if (!deviceName) throw new Error('Nama perangkat wajib diisi.')
+            if (!Number.isInteger(quantity) || quantity < 1) throw new Error('Kuantitas perangkat harus bilangan bulat minimal 1.')
+            const devicePayload: PurchaseOrderItemPayload = {
+              purchase_request_item_id: line.purchaseRequestItemId,
+              item_type: 'DEVICE',
+              product_id: null,
+              ingredient_id: null,
+              device_type: line.device.device_type || 'OTHER',
+              device_name: deviceName,
+              device_brand: line.device.device_brand.trim() || null,
+              device_model: line.device.device_model.trim() || null,
+              reference_device_id: line.device.reference_device_id,
+              unit_id: Number(line.unitId) || pcsUnitId,
+              quantity_ordered: quantity,
+              unit_price: price,
+              discount_amount: Number(line.discount || 0),
+              tax_rate: Number(line.taxRate || 0),
+              buyer_company_id: Number(companyId),
+            }
+            return devicePayload
+          }
           const itemPayload: PurchaseOrderItemPayload = {
             purchase_request_item_id: line.purchaseRequestItemId,
             item_type: line.itemType,
@@ -953,14 +1123,14 @@ function OrderFormModal({
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           <Field label="Pemasok" required>
-            <SelectInput value={vendorId} onChange={(event) => setVendorId(event.target.value)}>
-              <option value="">Pilih pemasok</option>
-              {(options?.vendors ?? []).map((vendor) => (
-                <option key={vendor.id} value={vendor.id}>
-                  {vendor.name}
-                </option>
-              ))}
-            </SelectInput>
+            <DebouncedVendorSelect
+              valueId={vendorId ? Number(vendorId) : null}
+              onChange={(vendor) => setVendorId(vendor ? String(vendor.id) : '')}
+              placeholder="Pilih pemasok"
+              ariaLabel="Pemasok"
+              required
+              testId="po-form-vendor"
+            />
           </Field>
           <Field label="PT Pembeli" required>
             <SelectInput value={companyId} onChange={(event) => setCompanyId(event.target.value)}>
@@ -972,8 +1142,15 @@ function OrderFormModal({
               ))}
             </SelectInput>
           </Field>
-          <Field label="Cabang Tujuan" hint="Mengikuti cabang aktif pada sesi Anda.">
-            <TextInput value={(options?.outlets ?? []).find((outlet) => outlet.id === outletId)?.name ?? 'Cabang aktif'} disabled />
+          <Field label="Cabang Tujuan" required>
+            <DebouncedOutletSelect
+              valueId={destinationOutletId}
+              onChange={(outlet) => setDestinationOutletId(outlet?.id ?? '')}
+              placeholder="Pilih cabang tujuan"
+              ariaLabel="Cabang Tujuan"
+              required
+              testId="po-form-outlet"
+            />
           </Field>
           <Field label="Perlu Tiba" hint="Tidak boleh lebih awal dari hari ini.">
             <TextInput
@@ -1026,28 +1203,55 @@ function OrderFormModal({
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item Pesanan</h3>
             {mode === 'direct' && (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  const item: SearchItem = {
-                    item_type: 'PRODUCT',
-                    product_id: null,
-                    ingredient_id: null,
-                    item_code: '',
-                    item_name: '',
-                    unit_id: 0,
-                    unit_code: '',
-                    unit_name: '',
-                    quantity: 0,
-                    available_quantity: 0,
-                    conversions: [],
-                  }
-                  setLines((current) => [...current, lineFromItem(item)])
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Baris
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const item: SearchItem = {
+                      item_type: 'PRODUCT',
+                      product_id: null,
+                      ingredient_id: null,
+                      item_code: '',
+                      item_name: '',
+                      unit_id: 0,
+                      unit_code: '',
+                      unit_name: '',
+                      quantity: 0,
+                      available_quantity: 0,
+                      conversions: [],
+                    }
+                    setLines((current) => [...current, lineFromItem(item)])
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Barang
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const deviceLine = lineFromItem({
+                      item_type: 'PRODUCT',
+                      product_id: null,
+                      ingredient_id: null,
+                      item_code: 'DEV',
+                      item_name: '',
+                      unit_id: pcsUnitId,
+                      unit_code: 'PCS',
+                      unit_name: pcsUnitName,
+                      quantity: 0,
+                      available_quantity: 0,
+                      conversions: [],
+                    })
+                    setLines((current) => [
+                      ...current,
+                      { ...deviceLine, item: null, itemType: 'DEVICE', itemName: '', itemCode: 'DEV', unitId: String(pcsUnitId), unitName: pcsUnitName },
+                    ])
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Perangkat
+                </Button>
+              </div>
             )}
           </div>
 
@@ -1059,10 +1263,113 @@ function OrderFormModal({
             <div className="space-y-2">
               {lines.map((line, index) => (
                 <div key={line.key} className="grid gap-2 border-b border-[var(--border-card)] pb-3 last:border-b-0 last:pb-0 md:grid-cols-12">
+                  {line.itemType === 'DEVICE' && (
+                    <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)]/40 p-3 md:col-span-12">
+                      <div className="mb-2 flex items-center justify-between">
+                        <Badge tone="info">Perangkat / Alat Klinik</Badge>
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          {mode === 'conversion' ? 'Metadata disalin dari permintaan pembelian' : 'Satuan otomatis PCS'}
+                        </span>
+                      </div>
+                      {mode === 'direct' ? (
+                        <div className="grid gap-2 lg:grid-cols-12 lg:items-end">
+                          <div className="lg:col-span-4">
+                            <Field label="Spesifikasi Acuan">
+                              <DebouncedDeviceSelect
+                                mode="spec"
+                                valueId={line.device.reference_device_id}
+                                onChange={(reference) => {
+                                  if (!reference) {
+                                    updateLine(line.key, { device: { ...line.device, reference_device_id: null } })
+                                    return
+                                  }
+                                  updateLine(line.key, {
+                                    device: {
+                                      reference_device_id: reference.id,
+                                      device_type: reference.device_type || 'MEDICAL',
+                                      device_name: reference.device_name || '',
+                                      device_brand: reference.brand ?? '',
+                                      device_model: reference.model_name ?? '',
+                                    },
+                                    itemName: reference.device_name || line.itemName,
+                                  })
+                                }}
+                                placeholder="Tulis spesifikasi baru atau cari perangkat..."
+                                ariaLabel={`Spesifikasi acuan perangkat baris ${index + 1}`}
+                                testId={`po-device-ref-${index + 1}`}
+                              />
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-2">
+                            <Field label="Jenis Perangkat">
+                              <SelectInput
+                                aria-label={`Jenis perangkat baris ${index + 1}`}
+                                value={line.device.device_type}
+                                onChange={(event) => updateLine(line.key, { device: { ...line.device, device_type: event.target.value } })}
+                              >
+                                {DEVICE_TYPE_OPTIONS.map((option) => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+                              </SelectInput>
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-3">
+                            <Field label="Nama Perangkat" required>
+                              <TextInput
+                                aria-label={`Nama perangkat baris ${index + 1}`}
+                                value={line.device.device_name}
+                                onChange={(event) =>
+                                  updateLine(line.key, {
+                                    device: { ...line.device, device_name: event.target.value },
+                                    itemName: event.target.value,
+                                  })
+                                }
+                                placeholder="Contoh: USG Portable"
+                              />
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-2">
+                            <Field label="Merek">
+                              <TextInput
+                                aria-label={`Merek perangkat baris ${index + 1}`}
+                                value={line.device.device_brand}
+                                onChange={(event) => updateLine(line.key, { device: { ...line.device, device_brand: event.target.value } })}
+                              />
+                            </Field>
+                          </div>
+                          <div className="lg:col-span-1">
+                            <Field label="Model">
+                              <TextInput
+                                aria-label={`Model perangkat baris ${index + 1}`}
+                                value={line.device.device_model}
+                                onChange={(event) => updateLine(line.key, { device: { ...line.device, device_model: event.target.value } })}
+                              />
+                            </Field>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                          <span className="font-semibold text-[var(--text-primary)]">{line.device.device_name || line.itemName}</span>
+                          <Badge tone="neutral">{deviceTypeLabel(line.device.device_type)}</Badge>
+                          {line.device.device_brand && <span>Merek {line.device.device_brand}</span>}
+                          {line.device.device_model && <span>Model {line.device.device_model}</span>}
+                          <span>Satuan {line.unitName || pcsUnitName}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="md:col-span-4">
-                    {mode === 'direct' ? (
+                    {line.itemType === 'DEVICE' ? (
+                      <div className="flex h-full flex-col justify-center">
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Item {index + 1}</p>
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{line.device.device_name || line.itemName || 'Perangkat baru'}</p>
+                        <p className="font-mono text-[10px] text-[var(--text-secondary)]">{line.itemCode || 'DEV'}</p>
+                      </div>
+                    ) : mode === 'direct' ? (
                       <DebouncedItemSelect
-                        outletId={outletId ?? ''}
+                        outletId={destinationOutletId}
                         value={line.item && line.item.item_name ? line.item : null}
                         onChange={(item) => {
                           if (!item) {
@@ -1093,6 +1400,7 @@ function OrderFormModal({
                   <div className="md:col-span-2">
                     <Field label="Satuan">
                       <SelectInput
+                        aria-label={line.itemType === 'DEVICE' ? `Satuan perangkat baris ${index + 1}` : `Satuan item ${index + 1}`}
                         value={line.unitId}
                         onChange={(event) => {
                           const selected = (line.item?.conversions ?? []).find((conversion) => String(conversion.unit_id) === event.target.value)
@@ -1122,12 +1430,26 @@ function OrderFormModal({
                   </div>
                   <div className="md:col-span-2">
                     <Field label="Kuantitas">
-                      <TextInput type="number" min="0" step="any" value={line.quantity} onChange={(event) => updateLine(line.key, { quantity: event.target.value })} />
+                      <TextInput
+                        type="number"
+                        min="0"
+                        step="any"
+                        aria-label={line.itemType === 'DEVICE' ? `Kuantitas perangkat baris ${index + 1}` : `Kuantitas item ${index + 1}`}
+                        value={line.quantity}
+                        onChange={(event) => updateLine(line.key, { quantity: event.target.value })}
+                      />
                     </Field>
                   </div>
                   <div className="md:col-span-2">
                     <Field label="Harga Satuan">
-                      <TextInput type="number" min="0" step="any" value={line.unitPrice} onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })} />
+                      <TextInput
+                        type="number"
+                        min="0"
+                        step="any"
+                        aria-label={line.itemType === 'DEVICE' ? `Harga perangkat baris ${index + 1}` : `Harga item ${index + 1}`}
+                        value={line.unitPrice}
+                        onChange={(event) => updateLine(line.key, { unitPrice: event.target.value })}
+                      />
                     </Field>
                   </div>
                   <div className="md:col-span-1">

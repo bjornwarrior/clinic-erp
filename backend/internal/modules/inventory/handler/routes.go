@@ -81,6 +81,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	g.GET("/item-requests/options", h.ItemRequestOptions, mw.RequirePermission("inventory:item_request:read"))
 	g.GET("/item-requests", h.ListItemRequests, mw.RequirePermission("inventory:item_request:read"))
 	g.GET("/item-requests/triage", h.ListTriageLines, mw.RequirePermission("inventory:item_request:triage"))
+	g.GET("/item-requests/triage/device-units", h.ListTriageDeviceUnits, mw.RequirePermission("inventory:item_request:triage"))
 	g.GET("/item-requests/convertible-lines", h.ListConvertibleItemRequestLines, mw.RequirePermission("inventory:item_request:triage"))
 	g.POST("/item-requests/bulk/purchase-request", h.BulkTriagePurchaseRequests, mw.RequirePermission("inventory:item_request:triage"))
 	g.POST("/item-requests/bulk/transfer", h.BulkTriageTransfers, mw.RequirePermission("inventory:item_request:triage"))

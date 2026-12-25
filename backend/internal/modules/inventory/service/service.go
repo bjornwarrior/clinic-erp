@@ -20,6 +20,12 @@ var (
 	ErrInsufficientStock = repository.ErrInsufficientStock
 	ErrInvalidState      = repository.ErrInvalidState
 	ErrInvalidRequest    = errors.New("permintaan inventory tidak valid")
+	// ErrInsufficientDeviceUnits maps to HTTP 400 with the exact sentence the
+	// triage picker shows when the source warehouse runs out of matching units.
+	ErrInsufficientDeviceUnits = repository.ErrInsufficientDeviceUnits
+	// ErrInvalidDeviceUnit maps to HTTP 400 when an explicitly picked unit is
+	// unavailable or already locked by another transfer.
+	ErrInvalidDeviceUnit = repository.ErrInvalidDeviceUnit
 )
 
 type Service struct {
@@ -321,15 +327,24 @@ func validMovementType(movementType, direction string) bool {
 	inbound := map[string]bool{
 		"PURCHASE_RECEIPT": true, "TRANSFER_IN": true, "RETURN_IN": true,
 		"ADJUSTMENT": true, "OPNAME": true,
+		"ROOM_RELOCATION": true, "MAINTENANCE_IN": true, "ADJUSTMENT_IN": true,
 	}
 	outbound := map[string]bool{
 		"TRANSFER_OUT": true, "SALE": true, "WASTE": true,
 		"RECIPE_DEDUCT": true, "BOM_DEDUCT": true, "ADJUSTMENT": true, "OPNAME": true,
+		"ROOM_RELOCATION": true, "MAINTENANCE_OUT": true,
 	}
 	if direction == "IN" {
 		return inbound[movementType]
 	}
 	return outbound[movementType]
+}
+
+var deviceMovementActions = map[string]bool{
+	"ROOM_RELOCATION": true,
+	"MAINTENANCE_OUT": true,
+	"MAINTENANCE_IN":  true,
+	"ADJUSTMENT_IN":   true,
 }
 
 // OpeningBalance records the first batch and stock balance for an item at an outlet.
@@ -471,6 +486,20 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 	firstItemName, firstItemCode, firstBatchNumber := "", "", ""
 	for _, raw := range req.Items {
 		item := raw
+		if deviceMovementActions[req.MovementType] && !strings.EqualFold(strings.TrimSpace(item.ItemType), "DEVICE") {
+			return nil, fmt.Errorf("%w: jenis mutasi perangkat hanya berlaku untuk item perangkat", ErrInvalidRequest)
+		}
+		if strings.EqualFold(strings.TrimSpace(item.ItemType), "DEVICE") {
+			auditEntry, deviceName, deviceCode, err := s.postDeviceMovement(ctx, tx, movementID, outletID, req.MovementType, req.Direction, item)
+			if err != nil {
+				return nil, err
+			}
+			if firstItemName == "" {
+				firstItemName, firstItemCode = deviceName, deviceCode
+			}
+			auditItems = append(auditItems, auditEntry)
+			continue
+		}
 		itemType, err := normalizeItemRefs(item.ItemType, &item.ProductID, &item.IngredientID)
 		if err != nil {
 			return nil, err
@@ -637,6 +666,105 @@ func (s *Service) CreateManualMovement(ctx context.Context, req domain.ManualMov
 		return nil, fmt.Errorf("commit mutasi stok: %w", err)
 	}
 	return result, nil
+}
+
+// postDeviceMovement applies one non-stock DEVICE action (room relocation,
+// maintenance toggle, or inbound adjustment) and appends its movement line.
+func (s *Service) postDeviceMovement(ctx context.Context, exec repository.DBTX, movementID string, outletID int,
+	movementType, direction string, item domain.ManualMovementItem) (map[string]any, string, string, error) {
+	if item.DeviceID == nil || *item.DeviceID <= 0 {
+		return nil, "", "", fmt.Errorf("%w: perangkat wajib dipilih", ErrInvalidRequest)
+	}
+	if !deviceMovementActions[movementType] {
+		return nil, "", "", fmt.Errorf("%w: jenis mutasi %s tidak mendukung perangkat", ErrInvalidRequest, movementType)
+	}
+	if item.Quantity < 1-1e-9 || item.Quantity > 1+1e-9 {
+		return nil, "", "", fmt.Errorf("%w: kuantitas perangkat harus tepat 1 unit", ErrInvalidRequest)
+	}
+	device, err := s.repo.GetMovementDevice(ctx, exec, *item.DeviceID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if device.OutletID != outletID {
+		return nil, "", "", fmt.Errorf("%w: perangkat %s bukan milik cabang aktif", ErrInvalidRequest, device.DeviceCode)
+	}
+	if device.OperationalStatus == "IN_TRANSIT" {
+		return nil, "", "", fmt.Errorf("%w: perangkat %s sedang dalam perjalanan", ErrInvalidRequest, device.DeviceCode)
+	}
+	if device.OperationalStatus == "RETIRED" {
+		return nil, "", "", fmt.Errorf("%w: perangkat %s sudah dipensiunkan", ErrInvalidRequest, device.DeviceCode)
+	}
+
+	switch movementType {
+	case "ROOM_RELOCATION":
+		if item.RoomID == nil || *item.RoomID <= 0 {
+			return nil, "", "", fmt.Errorf("%w: ruangan tujuan wajib dipilih", ErrInvalidRequest)
+		}
+		ok, err := s.repo.RoomBelongsToOutlet(ctx, exec, *item.RoomID, outletID)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !ok {
+			return nil, "", "", fmt.Errorf("%w: ruangan tujuan tidak berada pada cabang aktif", ErrInvalidRequest)
+		}
+		if device.RoomID != nil && *device.RoomID == *item.RoomID {
+			return nil, "", "", fmt.Errorf("%w: perangkat sudah berada pada ruangan tersebut", ErrInvalidRequest)
+		}
+		if err := s.repo.UpdateDeviceRoom(ctx, exec, device.ID, *item.RoomID); err != nil {
+			return nil, "", "", err
+		}
+	case "MAINTENANCE_OUT":
+		if device.OperationalStatus == "MAINTENANCE" {
+			return nil, "", "", fmt.Errorf("%w: perangkat %s sudah dalam perawatan", ErrInvalidRequest, device.DeviceCode)
+		}
+		if err := s.repo.UpdateDeviceOperationalStatus(ctx, exec, device.ID, "MAINTENANCE"); err != nil {
+			return nil, "", "", err
+		}
+	case "MAINTENANCE_IN":
+		if device.OperationalStatus != "MAINTENANCE" {
+			return nil, "", "", fmt.Errorf("%w: hanya perangkat dalam perawatan yang dapat diselesaikan", ErrInvalidRequest)
+		}
+		if err := s.repo.UpdateDeviceOperationalStatus(ctx, exec, device.ID, "AVAILABLE"); err != nil {
+			return nil, "", "", err
+		}
+	case "ADJUSTMENT_IN":
+		if err := s.repo.UpdateDeviceOperationalStatus(ctx, exec, device.ID, "AVAILABLE"); err != nil {
+			return nil, "", "", err
+		}
+		if item.RoomID != nil && *item.RoomID > 0 {
+			ok, err := s.repo.RoomBelongsToOutlet(ctx, exec, *item.RoomID, outletID)
+			if err != nil {
+				return nil, "", "", err
+			}
+			if !ok {
+				return nil, "", "", fmt.Errorf("%w: ruangan perangkat tidak berada pada cabang aktif", ErrInvalidRequest)
+			}
+			if err := s.repo.UpdateDeviceRoom(ctx, exec, device.ID, *item.RoomID); err != nil {
+				return nil, "", "", err
+			}
+		}
+	}
+
+	if err := s.repo.InsertDeviceMovementDetail(ctx, exec, movementID, device.ID, device.AcquisitionCost); err != nil {
+		return nil, "", "", err
+	}
+	entry := map[string]any{
+		"item_type":   "DEVICE",
+		"device_id":   device.ID,
+		"device_code": device.DeviceCode,
+		"device_name": device.DeviceName,
+		"device_type": device.DeviceType,
+		"quantity":    1,
+		"direction":   direction,
+		"action":      movementType,
+	}
+	if device.SerialNumber != nil {
+		entry["serial_number"] = *device.SerialNumber
+	}
+	if item.RoomID != nil {
+		entry["room_id"] = *item.RoomID
+	}
+	return entry, device.DeviceName, device.DeviceCode, nil
 }
 
 // PreviewFEFO returns the batch allocation plan without mutating stock.

@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
+	accountingrepo "github.com/username/project-erp/backend/internal/modules/accounting/repository"
+	accountingsvc "github.com/username/project-erp/backend/internal/modules/accounting/service"
 	"github.com/username/project-erp/backend/internal/modules/iam"
 	"github.com/username/project-erp/backend/internal/modules/supplychain/domain"
 	"github.com/username/project-erp/backend/internal/modules/supplychain/repository"
@@ -30,7 +32,11 @@ func ResourceDefinitions() []iam.ResourceDef {
 	}
 }
 
-type Handler struct{ service *service.Service }
+type Handler struct {
+	service    *service.Service
+	accounting *accountingsvc.Service
+	iam        *iam.Middleware
+}
 
 func NewHandler(s *service.Service) *Handler { return &Handler{service: s} }
 
@@ -45,6 +51,39 @@ func (h *Handler) Lineage(c echo.Context) error {
 			return response.JSON(c, http.StatusNotFound, err.Error(), nil)
 		}
 		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
+	}
+	result.JournalEntries = []domain.LineageJournalSummary{}
+	if h.accounting != nil && h.iam != nil {
+		if authCtx, ok := iam.GetAuthContext(c); ok {
+			allowed, permErr := h.iam.HasPermission(c.Request().Context(), authCtx.UserID, authCtx.OutletID, "accounting:journal:read")
+			if permErr == nil && allowed {
+				ids := make([]string, 0, len(result.Nodes))
+				for _, node := range result.Nodes {
+					if node.DocumentID != "" {
+						ids = append(ids, node.DocumentID)
+					}
+				}
+				summaries, err := h.accounting.ListSummariesForDocuments(c.Request().Context(), ids)
+				if err == nil {
+					for _, s := range summaries {
+						result.JournalEntries = append(result.JournalEntries, domain.LineageJournalSummary{
+							ID:                   s.ID,
+							JournalNumber:        s.JournalNumber,
+							EntryType:            s.EntryType,
+							EventType:            s.EventType,
+							SourceDocumentType:   s.SourceDocumentType,
+							SourceDocumentID:     s.SourceDocumentID,
+							SourceDocumentNumber: s.SourceDocumentNumber,
+							LinkedDocumentID:     s.LinkedDocumentID,
+							TotalDebitAmount:     s.TotalDebitAmount,
+							IsReversed:           s.IsReversed,
+							Status:               s.Status,
+							PostingDate:          s.PostingDate,
+						})
+					}
+				}
+			}
+		}
 	}
 	return response.JSON(c, http.StatusOK, "alur dokumen berhasil dimuat", result)
 }
@@ -68,6 +107,8 @@ func (h *Handler) Search(c echo.Context) error {
 func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) {
 	svc := service.New(repository.New(db))
 	h := NewHandler(svc)
+	h.accounting = accountingsvc.New(accountingrepo.New(db))
+	h.iam = mw
 	g := v1.Group("/supply-chain", mw.Authenticate)
 	g.GET("/lineage", h.Lineage, mw.RequirePermission("supply_chain:lineage:read"))
 	g.GET("/lineage/search", h.Search, mw.RequirePermission("supply_chain:lineage:read"))

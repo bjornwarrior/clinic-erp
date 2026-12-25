@@ -12,6 +12,23 @@ import (
 	"github.com/username/project-erp/backend/internal/shared/queryutil"
 )
 
+const vendorBillOutletExpr = `COALESCE(po.destination_outlet_id,
+	(SELECT COALESCE(s.target_outlet_id, s.source_outlet_id, 1)
+	 FROM purchasing.vendor_bill_shipments vbs
+	 JOIN delivery.shipments s ON s.id = vbs.shipment_id
+	 WHERE vbs.vendor_bill_id = vb.id AND vbs.is_active = TRUE
+	 ORDER BY vbs.created_at LIMIT 1),
+	(SELECT COALESCE(s.target_outlet_id, s.source_outlet_id, 1)
+	 FROM purchasing.vendor_bill_shipments vbs
+	 JOIN delivery.shipments s ON s.id = vbs.shipment_id
+	 WHERE vbs.vendor_bill_id = vb.id
+	 ORDER BY vbs.created_at DESC LIMIT 1), 1)`
+
+const vendorBillMatchExpr = `CASE WHEN vb.bill_type = 'FREIGHT' THEN 'FREIGHT' ELSE COALESCE(twm.match_status, 'PENDING') END`
+
+const vendorBillRemainingExpr = `CASE WHEN vb.payment_status = 'CANCELLED' THEN 0::numeric
+	ELSE GREATEST(vb.total_amount - vb.credited_amount - vb.paid_amount, 0) END`
+
 var vendorBillSortColumns = map[string]string{
 	"vendor_bill_number": "vb.vendor_bill_number",
 	"bill_date":          "vb.bill_date",
@@ -19,29 +36,33 @@ var vendorBillSortColumns = map[string]string{
 	"vendor_name":        "v.name",
 	"total_amount":       "vb.total_amount",
 	"payment_status":     "vb.payment_status",
-	"match_status":       "COALESCE(twm.match_status, 'PENDING')",
+	"paid_amount":        "vb.paid_amount",
+	"remaining_amount":   vendorBillRemainingExpr,
+	"match_status":       vendorBillMatchExpr,
 }
 
 const vendorBillBase = `
 FROM purchasing.vendor_bills vb
-JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
+LEFT JOIN purchasing.purchase_orders po ON po.id = vb.purchase_order_id
 LEFT JOIN purchasing.three_way_matches twm ON twm.vendor_bill_id = vb.id
 JOIN master.vendors v ON v.id = vb.vendor_id
 JOIN master.companies c ON c.id = vb.buyer_company_id
-JOIN master.outlets o ON o.id = po.destination_outlet_id
+LEFT JOIN master.outlets o ON o.id = ` + vendorBillOutletExpr + `
 LEFT JOIN purchasing.goods_receipts gr ON gr.id = twm.goods_receipt_id
 LEFT JOIN iam.users cu ON cu.id = vb.created_by_user_id
 LEFT JOIN iam.users vu ON vu.id = twm.verified_by_user_id`
 
 const vendorBillHeaderColumns = `SELECT vb.id::text, vb.vendor_bill_number, vb.vendor_invoice_number,
-	vb.purchase_order_id::text, po.purchase_order_number,
+	COALESCE(vb.bill_type, 'GOODS'),
+	COALESCE(vb.purchase_order_id::text, ''), COALESCE(po.purchase_order_number, ''),
 	vb.vendor_id, v.name, vb.buyer_company_id, c.name,
-	po.destination_outlet_id, o.name,
+	` + vendorBillOutletExpr + `, COALESCE(o.name, ''),
 	twm.goods_receipt_id::text, gr.goods_receipt_number,
 	vb.bill_date::text, vb.due_date::text,
 	vb.subtotal_amount::text, vb.tax_amount::text, vb.shipping_fee_amount::text,
-	vb.total_amount::text, vb.credited_amount::text, vb.payment_status,
-	COALESCE(twm.match_status, 'PENDING'),
+	vb.total_amount::text, vb.credited_amount::text, vb.paid_amount::text,
+	` + vendorBillRemainingExpr + `::text, vb.payment_status,
+	` + vendorBillMatchExpr + `,
 	COALESCE(twm.is_quantity_matched, false), COALESCE(twm.is_price_matched, false), COALESCE(twm.is_tax_matched, false),
 	COALESCE(twm.price_variance_amount, 0)::text, COALESCE(twm.quantity_variance, 0)::text,
 	(SELECT COALESCE(SUM(poi.quantity_ordered), 0)::text
@@ -65,9 +86,12 @@ func vendorBillConditions(f domain.VendorBillFilter, outletScope *int) (string, 
 		idx++
 	}
 	if f.OutletID != nil {
-		add("po.destination_outlet_id = %s", *f.OutletID)
+		add("("+vendorBillOutletExpr+") = %s", *f.OutletID)
 	} else if outletScope != nil {
-		add("po.destination_outlet_id = %s", *outletScope)
+		add("("+vendorBillOutletExpr+") = %s", *outletScope)
+	}
+	if v := strings.ToUpper(strings.TrimSpace(f.BillType)); v != "" {
+		add("vb.bill_type = %s", v)
 	}
 	if f.VendorID != nil {
 		add("vb.vendor_id = %s", *f.VendorID)
@@ -79,7 +103,7 @@ func vendorBillConditions(f domain.VendorBillFilter, outletScope *int) (string, 
 		add("vb.payment_status = %s", v)
 	}
 	if v := strings.TrimSpace(f.MatchStatus); v != "" {
-		add("COALESCE(twm.match_status, 'PENDING') = %s", v)
+		add("("+vendorBillMatchExpr+") = %s", v)
 	}
 	if v := strings.TrimSpace(f.DateFrom); v != "" {
 		add("vb.bill_date >= %s::date", v)
@@ -91,8 +115,12 @@ func vendorBillConditions(f domain.VendorBillFilter, outletScope *int) (string, 
 		pattern := "%" + v + "%"
 		conditions = append(conditions, fmt.Sprintf(
 			`(vb.vendor_bill_number ILIKE %s OR vb.vendor_invoice_number ILIKE %s
-			  OR po.purchase_order_number ILIKE %s OR v.name ILIKE %s)`,
-			argument(idx), argument(idx), argument(idx), argument(idx)))
+			  OR COALESCE(po.purchase_order_number, '') ILIKE %s OR v.name ILIKE %s
+			  OR EXISTS (
+				SELECT 1 FROM purchasing.vendor_bill_shipments vbs2
+				JOIN delivery.shipments s2 ON s2.id = vbs2.shipment_id
+				WHERE vbs2.vendor_bill_id = vb.id AND s2.shipment_number ILIKE %s))`,
+			argument(idx), argument(idx), argument(idx), argument(idx), argument(idx)))
 		args = append(args, pattern)
 	}
 	return "WHERE " + strings.Join(conditions, " AND "), args
@@ -106,20 +134,29 @@ func (r *Repository) ListVendorBills(ctx context.Context, f domain.VendorBillFil
 		return nil, 0, nil, fmt.Errorf("hitung faktur pemasok: %w", err)
 	}
 	summary := &domain.VendorBillSummary{}
-	var payable string
+	var payable, paidThisMonth string
 	summarySQL := `SELECT COUNT(*),
 		COUNT(*) FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')),
-		COUNT(*) FILTER (WHERE COALESCE(twm.match_status, 'PENDING') IN ('DISCREPANCY', 'PENDING')),
+		COUNT(*) FILTER (WHERE (` + vendorBillMatchExpr + `) IN ('DISCREPANCY', 'PENDING')),
 		COUNT(*) FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')
 			AND vb.due_date <= CURRENT_DATE + 7),
-		COALESCE(SUM(GREATEST(vb.total_amount - vb.credited_amount, 0))
-			FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)::text
+		COALESCE(SUM((` + vendorBillRemainingExpr + `))
+			FILTER (WHERE vb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)::text,
+		COALESCE(SUM((
+			SELECT COALESCE(SUM(vbp.amount), 0)
+			FROM purchasing.vendor_bill_payments vbp
+			WHERE vbp.vendor_bill_id = vb.id
+			  AND vbp.status = 'POSTED'
+			  AND vbp.payment_date >= date_trunc('month', CURRENT_DATE)::date
+			  AND vbp.payment_date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date
+		)), 0)::text
 		` + vendorBillBase + " " + where
 	if err := r.db.QueryRow(ctx, summarySQL, args...).Scan(&summary.TotalBills, &summary.UnpaidBillCount,
-		&summary.DiscrepancyOrPendingCount, &summary.OverdueOrDueSoonCount, &payable); err != nil {
+		&summary.DiscrepancyOrPendingCount, &summary.OverdueOrDueSoonCount, &payable, &paidThisMonth); err != nil {
 		return nil, 0, nil, fmt.Errorf("ringkasan faktur pemasok: %w", err)
 	}
 	summary.TotalPayableAmount = dec(payable)
+	summary.TotalPaidThisMonthAmount = dec(paidThisMonth)
 
 	query := vendorBillHeaderColumns + " " + where + " ORDER BY " +
 		sortedClause(f.SortBy, f.SortDir, vendorBillSortColumns, "vb.bill_date DESC, vb.created_at DESC") +
@@ -143,12 +180,12 @@ func (r *Repository) ListVendorBills(ctx context.Context, f domain.VendorBillFil
 
 func scanVendorBillHeader(row rowScanner) (*domain.VendorBillRow, error) {
 	var out domain.VendorBillRow
-	var subtotal, tax, shipping, total, credited, priceVariance, quantityVariance, qtyOrdered, qtyAccepted string
-	if err := row.Scan(&out.ID, &out.VendorBillNumber, &out.VendorInvoiceNumber,
+	var subtotal, tax, shipping, total, credited, paid, remaining, priceVariance, quantityVariance, qtyOrdered, qtyAccepted string
+	if err := row.Scan(&out.ID, &out.VendorBillNumber, &out.VendorInvoiceNumber, &out.BillType,
 		&out.PurchaseOrderID, &out.PurchaseOrderNumber, &out.VendorID, &out.VendorName,
 		&out.BuyerCompanyID, &out.CompanyName, &out.DestinationOutletID, &out.OutletName,
 		&out.GoodsReceiptID, &out.GoodsReceiptNumber, &out.BillDate, &out.DueDate,
-		&subtotal, &tax, &shipping, &total, &credited, &out.PaymentStatus, &out.MatchStatus,
+		&subtotal, &tax, &shipping, &total, &credited, &paid, &remaining, &out.PaymentStatus, &out.MatchStatus,
 		&out.IsQuantityMatched, &out.IsPriceMatched, &out.IsTaxMatched,
 		&priceVariance, &quantityVariance, &qtyOrdered, &qtyAccepted,
 		&out.DiscrepancyNotes, &out.VerifiedByUserID, &out.VerifiedByName, &out.VerifiedAt,
@@ -156,10 +193,13 @@ func scanVendorBillHeader(row rowScanner) (*domain.VendorBillRow, error) {
 		return nil, err
 	}
 	out.SubtotalAmount = dec(subtotal)
+	out.GrossAmount = out.SubtotalAmount
 	out.TaxAmount = dec(tax)
 	out.ShippingFeeAmount = dec(shipping)
 	out.TotalAmount = dec(total)
 	out.CreditedAmount = dec(credited)
+	out.PaidAmount = dec(paid)
+	out.RemainingAmount = dec(remaining)
 	out.PriceVarianceAmount = dec(priceVariance)
 	out.QuantityVariance = dec(quantityVariance)
 	out.QuantityOrdered = dec(qtyOrdered)
@@ -186,7 +226,25 @@ func (r *Repository) getVendorBillTx(ctx context.Context, exec DBTX, id string) 
 	if err != nil {
 		return nil, fmt.Errorf("ambil faktur pemasok: %w", err)
 	}
-	row.Items, err = r.vendorBillItems(ctx, exec, id, row.SubtotalAmount)
+	if row.BillType != "FREIGHT" {
+		row.Items, err = r.vendorBillItems(ctx, exec, id, row.SubtotalAmount)
+		if err != nil {
+			return nil, err
+		}
+		gross := decimal.Zero
+		for _, item := range row.Items {
+			gross = gross.Add(item.LineSubtotal.Add(item.DiscountAmount))
+		}
+		row.GrossAmount = gross.Round(4)
+		row.DiscountAmount = row.GrossAmount.Sub(row.SubtotalAmount).Round(4)
+		if row.DiscountAmount.LessThan(decimal.Zero) {
+			row.DiscountAmount = decimal.Zero
+		}
+	} else {
+		row.GrossAmount = row.SubtotalAmount
+		row.DiscountAmount = decimal.Zero
+	}
+	row.Shipments, err = r.vendorBillShipments(ctx, exec, id)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +256,8 @@ func (r *Repository) getVendorBillTx(ctx context.Context, exec DBTX, id string) 
 // lines proportionally to the ordered line value (last line absorbs rounding).
 func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID string, billSubtotal decimal.Decimal) ([]domain.VendorBillItemComparison, error) {
 	rows, err := exec.Query(ctx, `SELECT poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name),
 		poi.unit_id, u.code, u.name,
 		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
 		COALESCE((SELECT SUM(gri.quantity_accepted)
@@ -213,7 +272,7 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 		WHERE poi.purchase_order_id = (
 			SELECT purchase_order_id FROM purchasing.vendor_bills WHERE id = $1
 		)
-		ORDER BY COALESCE(p.name, i.name)`, billID)
+		ORDER BY COALESCE(p.name, i.name, poi.device_name)`, billID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil perbandingan item faktur: %w", err)
 	}
@@ -235,9 +294,14 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 		}
 		l.item.QuantityOrdered = dec(qty)
 		l.item.UnitPrice = dec(price)
+		l.item.GrossUnitPrice = l.item.UnitPrice
+		l.item.DiscountAmount = dec(discount)
 		l.item.TaxRate = dec(taxRate)
 		l.item.QuantityAccepted = dec(accepted)
 		l.netOrdered = l.item.QuantityOrdered.Mul(l.item.UnitPrice).Sub(dec(discount)).Round(4)
+		if l.item.QuantityOrdered.GreaterThan(decimal.Zero) {
+			l.item.NetUnitPrice = l.netOrdered.Div(l.item.QuantityOrdered).Round(4)
+		}
 		l.item.PurchaseOrderValue = l.netOrdered
 		l.item.QuantityBilled = l.item.QuantityOrdered
 		totalNet = totalNet.Add(l.netOrdered)
@@ -281,6 +345,20 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 		if totalReceived.GreaterThan(decimal.Zero) {
 			l.item.QuantityBilled = l.item.QuantityAccepted
 		}
+		if l.item.QuantityBilled.GreaterThan(decimal.Zero) {
+			l.item.NetUnitPrice = l.item.BilledValue.Div(l.item.QuantityBilled).Round(4)
+		}
+		l.item.LineSubtotal = l.item.BilledValue
+		l.item.DiscountAmount = l.item.QuantityBilled.Mul(l.item.GrossUnitPrice).Sub(l.item.BilledValue).Round(4)
+		if l.item.DiscountAmount.LessThan(decimal.Zero) {
+			l.item.DiscountAmount = decimal.Zero
+		}
+		grossLine := l.item.QuantityBilled.Mul(l.item.GrossUnitPrice)
+		if grossLine.GreaterThan(decimal.Zero) {
+			l.item.DiscountPercent = l.item.DiscountAmount.Mul(decimal.NewFromInt(100)).Div(grossLine).Round(2)
+		}
+		l.item.TaxAmount = l.item.LineSubtotal.Mul(l.item.TaxRate).Div(decimal.NewFromInt(100)).Round(4)
+		l.item.LineTotal = l.item.LineSubtotal.Add(l.item.TaxAmount).Round(4)
 		out = append(out, l.item)
 	}
 	return out, nil
@@ -288,13 +366,17 @@ func (r *Repository) vendorBillItems(ctx context.Context, exec DBTX, billID stri
 
 func (r *Repository) CreateVendorBill(ctx context.Context, exec DBTX, input domain.VendorBillInput, number, actorID string,
 	total decimal.Decimal) (string, error) {
+	billType := strings.ToUpper(strings.TrimSpace(input.BillType))
+	if billType == "" {
+		billType = "GOODS"
+	}
 	var id string
 	if err := exec.QueryRow(ctx, `INSERT INTO purchasing.vendor_bills
-		(vendor_bill_number, vendor_invoice_number, purchase_order_id, vendor_id, buyer_company_id,
+		(vendor_bill_number, vendor_invoice_number, bill_type, purchase_order_id, vendor_id, buyer_company_id,
 		 bill_date, due_date, subtotal_amount, tax_amount, shipping_fee_amount, total_amount, created_by_user_id)
-		VALUES ($1, $2, $3::uuid, $4, $5, $6::date, $7::date, $8, $9, $10, $11, $12::uuid)
+		VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13::uuid)
 		RETURNING id::text`,
-		number, input.VendorInvoiceNumber, input.PurchaseOrderID, input.VendorID, input.BuyerCompanyID,
+		number, input.VendorInvoiceNumber, billType, input.PurchaseOrderID, input.VendorID, input.BuyerCompanyID,
 		input.BillDate, input.DueDate, input.SubtotalAmount, input.TaxAmount, input.ShippingFeeAmount,
 		total, actorID).Scan(&id); err != nil {
 		return "", fmt.Errorf("simpan faktur pemasok: %w", err)
@@ -378,7 +460,9 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 	out.LatestReceiptID = receiptID
 
 	rows, err := exec.Query(ctx, `SELECT poi.id::text, poi.item_type, poi.product_id, poi.ingredient_id,
-		COALESCE(p.sku, i.code), COALESCE(p.name, i.name),
+		poi.device_type, poi.device_name, poi.device_brand, poi.device_model, poi.reference_device_id,
+		COALESCE(p.sku, i.code, CASE WHEN poi.item_type = 'DEVICE' THEN 'DEV' ELSE '' END),
+		COALESCE(p.name, i.name, poi.device_name),
 		poi.unit_id, u.code, u.name,
 		poi.quantity_ordered::text, poi.unit_price::text, poi.discount_amount::text, poi.tax_rate::text,
 		COALESCE((SELECT SUM(gri.quantity_accepted)
@@ -391,7 +475,7 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 		LEFT JOIN master.products p ON p.id = poi.product_id
 		LEFT JOIN master.ingredients i ON i.id = poi.ingredient_id
 		WHERE poi.purchase_order_id = $1
-		ORDER BY COALESCE(p.name, i.name)`, orderID)
+		ORDER BY COALESCE(p.name, i.name, poi.device_name)`, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("ambil item pesanan untuk pencocokan: %w", err)
 	}
@@ -400,6 +484,7 @@ func (r *Repository) LoadPurchaseOrderMatchContext(ctx context.Context, exec DBT
 		var l domain.PurchaseOrderMatchLine
 		var qty, price, discount, taxRate, accepted string
 		if err := rows.Scan(&l.ID, &l.ItemType, &l.ProductID, &l.IngredientID,
+			&l.DeviceType, &l.DeviceName, &l.DeviceBrand, &l.DeviceModel, &l.ReferenceDeviceID,
 			&l.ItemCode, &l.ItemName, &l.UnitID, &l.UnitCode, &l.UnitName,
 			&qty, &price, &discount, &taxRate, &accepted); err != nil {
 			return nil, err

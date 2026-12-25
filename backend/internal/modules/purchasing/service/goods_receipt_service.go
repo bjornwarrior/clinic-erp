@@ -7,6 +7,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
+	"github.com/username/project-erp/backend/internal/modules/purchasing/repository"
 )
 
 var validAllocationMethods = map[string]bool{
@@ -77,6 +78,21 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsRece
 	if outletScope != nil && order.DestinationOutletID != *outletScope {
 		return "", ErrNotFound
 	}
+	if input.ShipmentID == nil || strings.TrimSpace(*input.ShipmentID) == "" {
+		input.ShipmentID = order.ShipmentID
+	} else {
+		trimmed := strings.TrimSpace(*input.ShipmentID)
+		input.ShipmentID = &trimmed
+	}
+	if input.ShipmentID != nil && *input.ShipmentID != "" {
+		if existing, err := s.repo.ActiveGoodsReceiptForShipment(ctx, tx, *input.ShipmentID); err != nil {
+			return "", err
+		} else if existing != "" {
+			return "", fmt.Errorf("%w: pengiriman ini sudah memiliki penerimaan barang aktif (%s)", ErrInvalidState, existing)
+		}
+	} else {
+		input.ShipmentID = nil
+	}
 	// Anti-dobel ongkos kirim: bila modul delivery sudah mencatat freight cost
 	// aktif pada PO ini, GRN wajib mengirim shipping_cost = 0 agar HPP tidak terbebani ganda.
 	if hasDeliveryFreight, deliveryFreightTotal, shipmentNumbers, err := s.repo.CheckPurchaseOrderDeliveryFreight(ctx, tx, order.ID); err != nil {
@@ -109,6 +125,21 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsRece
 			item.UnitID != ref.UnitID {
 			return "", fmt.Errorf("%w: referensi item/satuan penerimaan tidak sesuai PO", ErrInvalidInput)
 		}
+		if item.ItemType == "DEVICE" {
+			if err := normalizeGoodsReceiptDeviceInput(item, ref); err != nil {
+				return "", err
+			}
+			if _, err := validateDeviceUnits(domain.GoodsReceiptItemRow{
+				ItemName:         ref.ItemName,
+				ItemCode:         ref.ItemCode,
+				QuantityAccepted: item.QuantityAccepted,
+				DeviceUnits:      item.DeviceUnits,
+			}); err != nil {
+				return "", err
+			}
+		} else {
+			item.DeviceUnits = nil
+		}
 		if item.QuantityReceived.LessThan(decimal.Zero) || item.QuantityAccepted.LessThan(decimal.Zero) || item.QuantityRejected.LessThan(decimal.Zero) {
 			return "", fmt.Errorf("%w: kuantitas penerimaan tidak boleh negatif", ErrInvalidInput)
 		}
@@ -116,7 +147,7 @@ func (s *Service) CreateGoodsReceipt(ctx context.Context, input domain.GoodsRece
 			return "", fmt.Errorf("%w: kuantitas lolos + ditolak harus sama dengan kuantitas diterima", ErrInvalidInput)
 		}
 		if item.QuantityReceived.GreaterThan(ref.RemainingQuantity) {
-			return "", fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan %s", ErrInvalidInput, ref.ItemName)
+			return "", fmt.Errorf("%w: kuantitas diterima melebihi sisa pesanan %s (sisa %s)", ErrInvalidState, ref.ItemName, ref.RemainingQuantity.StringFixed(4))
 		}
 		if item.QuantityRejected.GreaterThan(decimal.Zero) && (item.RejectionReason == nil || strings.TrimSpace(*item.RejectionReason) == "") {
 			return "", fmt.Errorf("%w: alasan penolakan wajib diisi bila ada barang ditolak", ErrInvalidInput)
@@ -163,6 +194,7 @@ type allocationSource struct {
 	WeightGram            decimal.Decimal
 	VolumeCubicCentimeter decimal.Decimal
 	BatchID               string
+	RefID                 string
 }
 
 // calculateCostAllocation implements the four PRD-015 methods with 4-decimal
@@ -244,6 +276,7 @@ func calculateCostAllocation(sources []allocationSource, shippingCost decimal.De
 			AllocatedAmount:       allocated,
 			UnitCostIncrease:      increase,
 			BatchID:               source.BatchID,
+			RefID:                 source.RefID,
 		})
 	}
 	return result, nil
@@ -336,6 +369,91 @@ func (s *Service) CancelGoodsReceipt(ctx context.Context, id, actorID string, re
 	return tx.Commit(ctx)
 }
 
+// normalizeGoodsReceiptDeviceInput copies device metadata from the PO line when
+// the GRN omits it and converts legacy serial lists into per-unit objects.
+func normalizeGoodsReceiptDeviceInput(item *domain.GoodsReceiptItemInput, ref domain.PurchaseOrderItemRow) error {
+	if len(item.DeviceUnits) == 0 && len(item.SerialNumbers) > 0 {
+		for _, serial := range item.SerialNumbers {
+			trimmed := strings.TrimSpace(serial)
+			if trimmed != "" {
+				item.DeviceUnits = append(item.DeviceUnits, domain.DeviceUnit{SerialNumber: trimmed})
+			}
+		}
+	}
+	if item.DeviceType == nil {
+		item.DeviceType = ref.DeviceType
+	}
+	if item.DeviceName == nil {
+		item.DeviceName = ref.DeviceName
+	}
+	if item.DeviceBrand == nil {
+		item.DeviceBrand = ref.DeviceBrand
+	}
+	if item.DeviceModel == nil {
+		item.DeviceModel = ref.DeviceModel
+	}
+	if item.ReferenceDeviceID == nil {
+		item.ReferenceDeviceID = ref.ReferenceDeviceID
+	}
+	item.DeviceType = trimOptional(item.DeviceType)
+	item.DeviceName = trimOptional(item.DeviceName)
+	item.DeviceBrand = trimOptional(item.DeviceBrand)
+	item.DeviceModel = trimOptional(item.DeviceModel)
+	if item.DeviceName == nil {
+		return fmt.Errorf("%w: nama perangkat pada baris penerimaan wajib diisi", ErrInvalidInput)
+	}
+	if item.DeviceType != nil {
+		normalized := strings.ToUpper(*item.DeviceType)
+		item.DeviceType = &normalized
+		if !validDeviceTypes[normalized] {
+			return fmt.Errorf("%w: jenis perangkat tidak dikenal", ErrInvalidInput)
+		}
+	}
+	// Devices never use batch tracking.
+	item.BatchNumber = nil
+	item.ExpiryDate = nil
+	item.SerialNumbers = nil
+	for i := range item.DeviceUnits {
+		item.DeviceUnits[i].SerialNumber = strings.TrimSpace(item.DeviceUnits[i].SerialNumber)
+		item.DeviceUnits[i].WarrantyExpiresAt = trimOptional(item.DeviceUnits[i].WarrantyExpiresAt)
+	}
+	return nil
+}
+
+// validateDeviceUnits enforces one serial number per accepted unit and rejects
+// duplicates inside the receipt and against the existing device registry.
+func validateDeviceUnits(item domain.GoodsReceiptItemRow) ([]domain.DeviceUnit, error) {
+	accepted := item.QuantityAccepted
+	if !accepted.Equal(accepted.Truncate(0)) {
+		return nil, fmt.Errorf("%w: kuantitas lolos perangkat %s harus bilangan bulat", ErrInvalidInput, item.ItemName)
+	}
+	expected := int(accepted.IntPart())
+	if expected < 0 {
+		return nil, fmt.Errorf("%w: kuantitas lolos perangkat tidak valid", ErrInvalidInput)
+	}
+	if len(item.DeviceUnits) != expected {
+		return nil, fmt.Errorf("%w: nomor seri perangkat %s harus %d unit, diterima %d", ErrInvalidInput,
+			item.ItemName, expected, len(item.DeviceUnits))
+	}
+	seen := map[string]bool{}
+	units := make([]domain.DeviceUnit, 0, expected)
+	for _, unit := range item.DeviceUnits {
+		serial := strings.TrimSpace(unit.SerialNumber)
+		if serial == "" {
+			return nil, fmt.Errorf("%w: nomor seri perangkat %s tidak boleh kosong", ErrInvalidInput, item.ItemName)
+		}
+		key := strings.ToLower(serial)
+		if seen[key] {
+			return nil, fmt.Errorf("%w: nomor seri %s duplikat dalam penerimaan", ErrInvalidInput, serial)
+		}
+		seen[key] = true
+		unit.SerialNumber = serial
+		unit.WarrantyExpiresAt = trimOptional(unit.WarrantyExpiresAt)
+		units = append(units, unit)
+	}
+	return units, nil
+}
+
 // PostGoodsReceipt performs the atomic GRN posting: batch FEFO creation, branch// balances, stock card, valuation layers, serial numbers, landed cost
 // allocation, PO receipt status, and audit — all in one DBTX transaction.
 func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) error {
@@ -388,10 +506,68 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 	allocSources := make([]allocationSource, 0, len(receipt.Items))
 	batchNumbers := make(map[string]string, len(receipt.Items))
 
+	type deviceLine struct {
+		index    int
+		item     domain.GoodsReceiptItemRow
+		ref      domain.PurchaseOrderItemRow
+		baseQty  decimal.Decimal
+		unitCost decimal.Decimal
+	}
+	deviceLines := make([]deviceLine, 0)
+	deviceUnitsByItem := make(map[string][]domain.DeviceUnit)
+	deviceCostIncrease := make(map[string]decimal.Decimal)
+	journalAmounts := make(map[journalAmount]decimal.Decimal)
+
 	for index, item := range receipt.Items {
 		ref, ok := orderItems[item.PurchaseOrderItemID]
 		if !ok {
 			return fmt.Errorf("%w: item penerimaan tidak lagi ditemukan pada PO", ErrInvalidInput)
+		}
+		if item.ItemType == "DEVICE" {
+			if item.QuantityAccepted.GreaterThan(decimal.Zero) {
+				units, err := validateDeviceUnits(item)
+				if err != nil {
+					return err
+				}
+				for _, unit := range units {
+					inUse, err := s.repo.DeviceSerialInUse(ctx, tx, unit.SerialNumber)
+					if err != nil {
+						return err
+					}
+					if inUse {
+						return fmt.Errorf("%w: nomor seri perangkat %s sudah terdaftar", ErrInvalidInput, unit.SerialNumber)
+					}
+				}
+				factor := decimal.NewFromInt(1)
+				baseQty := round4(item.QuantityAccepted.Mul(factor))
+				unitCost := baseUnitCost(ref, order.ExchangeRate, factor)
+				acceptedValue := round4(baseQty.Mul(unitCost))
+				if acceptedValue.GreaterThan(decimal.Zero) {
+					key := journalAmount{ItemType: "DEVICE", DeviceType: deviceTypeValue(item.DeviceType)}
+					journalAmounts[key] = journalAmounts[key].Add(acceptedValue)
+				}
+				weight := item.WeightGram
+				if weight.LessThanOrEqual(decimal.Zero) {
+					weight = decimal.NewFromInt(1)
+				}
+				volume := item.VolumeCubicCentimeter
+				if volume.LessThanOrEqual(decimal.Zero) {
+					volume = decimal.NewFromInt(1)
+				}
+				allocSources = append(allocSources, allocationSource{
+					ItemType: item.ItemType, ProductID: item.ProductID, IngredientID: item.IngredientID,
+					ItemCode: item.ItemCode, ItemName: item.ItemName,
+					BaseQuantityAccepted: baseQty, BaseUnitCost: unitCost,
+					WeightGram: weight, VolumeCubicCentimeter: volume,
+					RefID: item.ID,
+				})
+				deviceLines = append(deviceLines, deviceLine{index: index, item: item, ref: ref, baseQty: baseQty, unitCost: unitCost})
+				deviceUnitsByItem[item.ID] = units
+			}
+			if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityAccepted); err != nil {
+				return err
+			}
+			continue
 		}
 		if item.QuantityAccepted.GreaterThan(decimal.Zero) {
 			factor, err := s.repo.ItemConversionFactor(ctx, tx, item.ItemType, item.ProductID, item.IngredientID, item.UnitID)
@@ -400,6 +576,12 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 			}
 			baseQty := round4(item.QuantityAccepted.Mul(factor))
 			unitCost := baseUnitCost(ref, order.ExchangeRate, factor)
+			acceptedValue := round4(baseQty.Mul(unitCost))
+			if acceptedValue.GreaterThan(decimal.Zero) {
+				itemType := strings.ToUpper(strings.TrimSpace(item.ItemType))
+				key := journalAmount{ItemType: itemType}
+				journalAmounts[key] = journalAmounts[key].Add(acceptedValue)
+			}
 			batchNumber := ""
 			if item.BatchNumber != nil {
 				batchNumber = strings.TrimSpace(*item.BatchNumber)
@@ -451,7 +633,7 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 				BatchID: batchID,
 			})
 		}
-		if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityReceived); err != nil {
+		if err := s.repo.AddReceivedQuantity(ctx, tx, item.PurchaseOrderItemID, item.QuantityAccepted); err != nil {
 			return err
 		}
 	}
@@ -474,6 +656,10 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 			return err
 		}
 		for _, line := range allocation.Lines {
+			if line.RefID != "" {
+				deviceCostIncrease[line.RefID] = line.UnitCostIncrease
+				continue
+			}
 			batchID := line.BatchID
 			if batchID == "" {
 				continue
@@ -489,10 +675,64 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 		}
 	}
 
+	if len(deviceLines) > 0 {
+		itemRequestID, err := s.repo.ItemRequestIDForOrder(ctx, tx, order.ID)
+		if err != nil {
+			return err
+		}
+		purchaseDate := receipt.ReceivedAt.Format("2006-01-02")
+		for _, line := range deviceLines {
+			units := deviceUnitsByItem[line.item.ID]
+			acquisitionCost := line.unitCost.Add(deviceCostIncrease[line.item.ID])
+			createdIDs := make([]int, 0, len(units))
+			for _, unit := range units {
+				code, err := s.repo.NextDeviceCode(ctx, tx)
+				if err != nil {
+					return err
+				}
+				deviceType := "OTHER"
+				if line.item.DeviceType != nil && strings.TrimSpace(*line.item.DeviceType) != "" {
+					deviceType = strings.ToUpper(strings.TrimSpace(*line.item.DeviceType))
+				}
+				deviceID, err := s.repo.RegisterDevice(ctx, tx, repository.DeviceRegistration{
+					OutletID:          receipt.DestinationOutletID,
+					DeviceCode:        code,
+					DeviceName:        line.item.ItemName,
+					DeviceType:        deviceType,
+					SerialNumber:      unit.SerialNumber,
+					Brand:             line.item.DeviceBrand,
+					ModelName:         line.item.DeviceModel,
+					RoomID:            unit.RoomID,
+					OperationalStatus: "AVAILABLE",
+					PurchaseDate:      &purchaseDate,
+					WarrantyExpiresAt: unit.WarrantyExpiresAt,
+					AcquisitionCost:   acquisitionCost,
+					ItemRequestID:     itemRequestID,
+					PurchaseOrderID:   &order.ID,
+					GoodsReceiptID:    &receipt.ID,
+				})
+				if err != nil {
+					return err
+				}
+				if err := s.repo.InsertStockMovementDeviceDetail(ctx, tx, movementID, deviceID, acquisitionCost); err != nil {
+					return err
+				}
+				createdIDs = append(createdIDs, deviceID)
+			}
+			if err := s.repo.SetGoodsReceiptItemDevices(ctx, tx, line.item.ID, createdIDs); err != nil {
+				return err
+			}
+			receipt.Items[line.index].CreatedDeviceIDs = createdIDs
+		}
+	}
+
+	if err := s.repo.SetGoodsReceiptPosted(ctx, tx, id); err != nil {
+		return err
+	}
 	if err := s.repo.UpdatePurchaseOrderReceiptStatus(ctx, tx, order.ID); err != nil {
 		return err
 	}
-	if err := s.repo.SetGoodsReceiptPosted(ctx, tx, id); err != nil {
+	if err := s.repo.SyncItemRequestDeliveriesForGoodsReceipt(ctx, tx, id); err != nil {
 		return err
 	}
 	if err := s.autoDraftItemRequestTransfers(ctx, tx, receipt, order, actorID); err != nil {
@@ -520,6 +760,9 @@ func (s *Service) PostGoodsReceipt(ctx context.Context, id, actorID string) erro
 		if err := s.repo.InsertAudit(ctx, tx, "ITEM_BATCH", id, "POSTED", actorID, &receipt.DestinationOutletID, nil, nil, payload); err != nil {
 			return err
 		}
+	}
+	if err := s.postGoodsReceiptJournal(ctx, tx, receipt, order, journalAmounts, actorID); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit posting penerimaan: %w", err)

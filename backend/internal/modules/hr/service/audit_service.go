@@ -72,12 +72,18 @@ func toMap(v any) map[string]any {
 
 func diffMaps(oldM, newM map[string]any) []string {
 	keys := map[string]struct{}{}
-	for k := range oldM { keys[k] = struct{}{} }
-	for k := range newM { keys[k] = struct{}{} }
+	for k := range oldM {
+		keys[k] = struct{}{}
+	}
+	for k := range newM {
+		keys[k] = struct{}{}
+	}
 	changed := make([]string, 0)
 	for k := range keys {
 		// skip noisy timestamps
-		if k == "created_at" || k == "updated_at" { continue }
+		if k == "created_at" || k == "updated_at" {
+			continue
+		}
 		if !reflect.DeepEqual(oldM[k], newM[k]) {
 			changed = append(changed, k)
 		}
@@ -116,11 +122,15 @@ func (s *AuditService) Log(ctx context.Context, tx DBTX, entityType, entityID st
 	var err error
 	if oldMap != nil {
 		oldJSON, err = json.Marshal(oldMap)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	}
 	if newMap != nil {
 		newJSON, err = json.Marshal(newMap)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO logs.hr_audit_logs (
@@ -135,13 +145,19 @@ func (s *AuditService) Log(ctx context.Context, tx DBTX, entityType, entityID st
 }
 
 func nilIfEmpty(s *string) *string {
-	if s == nil { return nil }
+	if s == nil {
+		return nil
+	}
 	t := strings.TrimSpace(*s)
-	if t == "" { return nil }
+	if t == "" {
+		return nil
+	}
 	return &t
 }
 
 func nullableJSON(b []byte) any {
-	if len(b) == 0 || string(b) == "null" { return nil }
+	if len(b) == 0 || string(b) == "null" {
+		return nil
+	}
 	return string(b)
 }

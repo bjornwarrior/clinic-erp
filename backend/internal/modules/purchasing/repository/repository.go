@@ -118,6 +118,14 @@ type ItemIdentity struct {
 func (r *Repository) GetItemIdentity(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int) (*ItemIdentity, error) {
 	var identity ItemIdentity
 	identity.ItemType = itemType
+	if itemType == "DEVICE" {
+		identity.Code = "DEV"
+		identity.Name = "Perangkat"
+		if err := exec.QueryRow(ctx, `SELECT id FROM master.units WHERE code = 'PCS' AND is_active LIMIT 1`).Scan(&identity.UnitID); err != nil {
+			return nil, fmt.Errorf("ambil satuan perangkat: %w", err)
+		}
+		return &identity, nil
+	}
 	var err error
 	if itemType == "PRODUCT" {
 		if productID == nil {
@@ -144,6 +152,9 @@ func (r *Repository) GetItemIdentity(ctx context.Context, exec DBTX, itemType st
 // ItemConversionFactor returns how many base units one purchase unit contains.
 // The base unit itself always maps to factor 1.
 func (r *Repository) ItemConversionFactor(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int, unitID int) (decimal.Decimal, error) {
+	if strings.EqualFold(strings.TrimSpace(itemType), "DEVICE") {
+		return decimal.NewFromInt(1), nil
+	}
 	identity, err := r.GetItemIdentity(ctx, exec, itemType, productID, ingredientID)
 	if err != nil {
 		return decimal.Zero, err
@@ -178,6 +189,9 @@ func (r *Repository) ItemConversionFactor(ctx context.Context, exec DBTX, itemTy
 
 // ItemDimensions returns weight (gram) and volume (cm3) per base unit.
 func (r *Repository) ItemDimensions(ctx context.Context, exec DBTX, itemType string, productID, ingredientID *int) (decimal.Decimal, decimal.Decimal, error) {
+	if strings.EqualFold(strings.TrimSpace(itemType), "DEVICE") {
+		return decimal.Zero, decimal.Zero, nil
+	}
 	var weight, volume string
 	var err error
 	if itemType == "PRODUCT" {
@@ -196,6 +210,7 @@ func (r *Repository) Options(ctx context.Context, userID string) (*domain.Option
 	out := &domain.Options{
 		Vendors: []domain.Option{}, Companies: []domain.Option{}, Departments: []domain.Option{},
 		Outlets: []domain.Option{}, Couriers: []domain.Option{}, Units: []domain.UnitOption{},
+		PaymentMethods: []domain.Option{}, Banks: []domain.Option{}, PaymentGateways: []domain.Option{},
 	}
 	if err := loadOptions(ctx, r.db, `SELECT id, vendor_code, name FROM master.vendors WHERE is_active = true ORDER BY name`, &out.Vendors); err != nil {
 		return nil, err
@@ -210,6 +225,15 @@ func (r *Repository) Options(ctx context.Context, userID string) (*domain.Option
 		return nil, err
 	}
 	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.couriers WHERE is_active = true ORDER BY name`, &out.Couriers); err != nil {
+		return nil, err
+	}
+	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.payment_methods WHERE is_active = true ORDER BY name`, &out.PaymentMethods); err != nil {
+		return nil, err
+	}
+	if err := loadOptions(ctx, r.db, `SELECT id, bank_code, name FROM master.banks WHERE is_active = true ORDER BY name`, &out.Banks); err != nil {
+		return nil, err
+	}
+	if err := loadOptions(ctx, r.db, `SELECT id, code, name FROM master.payment_gateways WHERE is_active = true ORDER BY name`, &out.PaymentGateways); err != nil {
 		return nil, err
 	}
 	rows, err := r.db.Query(ctx, `SELECT id, code, name, COALESCE(symbol, '') FROM master.units WHERE is_active = true ORDER BY name`)
@@ -298,6 +322,9 @@ func (r *Repository) PurchaseUnitOptions(ctx context.Context, exec DBTX, itemTyp
 		return nil, err
 	}
 	out = append(out, base)
+	if strings.EqualFold(strings.TrimSpace(itemType), "DEVICE") {
+		return out, nil
+	}
 	col := "product_id"
 	arg := productID
 	if itemType == "INGREDIENT" {

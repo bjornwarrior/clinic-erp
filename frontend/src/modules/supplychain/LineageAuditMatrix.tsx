@@ -239,6 +239,16 @@ function ThreeWayRow({ item, onViewAudit }: { item: ThreeWayItem; onViewAudit: (
         <p className="text-[11px] font-semibold text-[var(--text-primary)]">{item.item_name}</p>
         <p className="font-mono text-[10px] text-[var(--text-secondary)]">{item.item_code}</p>
         <p className="text-[9px] text-[var(--text-secondary)]">{item.item_type_label}</p>
+        {(item.device_codes ?? []).length > 0 && (
+          <p className="mt-0.5 font-mono text-[9px] text-[var(--text-secondary)]">
+            {(item.device_codes ?? []).join(', ')}
+          </p>
+        )}
+        {(item.device_serials ?? []).length > 0 && (
+          <p className="font-mono text-[9px] text-[var(--text-secondary)]">
+            SN: {(item.device_serials ?? []).join(', ')}
+          </p>
+        )}
       </td>
       <td className="px-3 py-2.5">
         <p className="font-mono text-[10px] font-semibold text-[var(--text-primary)]">

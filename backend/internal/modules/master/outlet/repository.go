@@ -19,7 +19,7 @@ var (
 )
 
 const (
-	selectColumnsSQL = `t."id", t."company_id", t."code", t."name", t."outlet_type", t."region_id", t."address", t."phone", t."email", t."timezone", t."is_headquarters", t."is_active", t."created_at", t."updated_at", fk_region_id."code" AS "region_code", fk_region_id."name" AS "region_name", fk_company_id."code" AS "company_code", fk_company_id."name" AS "company_name"`
+	selectColumnsSQL = `t."id", t."company_id", t."code", t."name", t."outlet_type", t."region_id", t."address", t."phone", t."email", t."timezone", t."is_headquarters", t."is_central_warehouse", t."is_active", t."created_at", t."updated_at", fk_region_id."code" AS "region_code", fk_region_id."name" AS "region_name", fk_company_id."code" AS "company_code", fk_company_id."name" AS "company_name"`
 	fromClauseSQL    = `"master"."outlets" t
 LEFT JOIN "master"."regions" fk_region_id ON t."region_id" = fk_region_id.id
 LEFT JOIN "master"."companies" fk_company_id ON t."company_id" = fk_company_id.id`
@@ -78,6 +78,7 @@ func (r *Repository) GetByID(ctx context.Context, id int) (*Outlet, error) {
 		&item.Email,
 		&item.Timezone,
 		&item.IsHeadquarters,
+		&item.IsCentralWarehouse,
 		&item.IsActive,
 		&item.CreatedAt,
 		&item.UpdatedAt,
@@ -149,33 +150,40 @@ func (r *Repository) List(ctx context.Context, filter ListOutletFilter) ([]Outle
 	}
 
 	allowedSort := map[string]string{
-		"id":              `t."id"`,
-		"company_id":      `t."company_id"`,
-		"code":            `t."code"`,
-		"name":            `t."name"`,
-		"outlet_type":     `t."outlet_type"`,
-		"region_id":       `t."region_id"`,
-		"address":         `t."address"`,
-		"phone":           `t."phone"`,
-		"email":           `t."email"`,
-		"timezone":        `t."timezone"`,
-		"is_headquarters": `t."is_headquarters"`,
-		"is_active":       `t."is_active"`,
-		"created_at":      `t."created_at"`,
-		"updated_at":      `t."updated_at"`,
-		"region_code":     `fk_region_id."code"`,
-		"region_name":     `fk_region_id."name"`,
-		"company_code":    `fk_company_id."code"`,
-		"company_name":    `fk_company_id."name"`,
+		"id":                   `t."id"`,
+		"company_id":           `t."company_id"`,
+		"code":                 `t."code"`,
+		"name":                 `t."name"`,
+		"outlet_type":          `t."outlet_type"`,
+		"region_id":            `t."region_id"`,
+		"address":              `t."address"`,
+		"phone":                `t."phone"`,
+		"email":                `t."email"`,
+		"timezone":             `t."timezone"`,
+		"is_headquarters":      `t."is_headquarters"`,
+		"is_central_warehouse": `t."is_central_warehouse"`,
+		"is_active":            `t."is_active"`,
+		"created_at":           `t."created_at"`,
+		"updated_at":           `t."updated_at"`,
+		"region_code":          `fk_region_id."code"`,
+		"region_name":          `fk_region_id."name"`,
+		"company_code":         `fk_company_id."code"`,
+		"company_name":         `fk_company_id."name"`,
 	}
-	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
+	orderBy := ""
+	if strings.TrimSpace(filter.SortBy) == "" && strings.TrimSpace(filter.Search) == "" {
+		orderBy = `t."is_central_warehouse" DESC, t."name" ASC`
+	} else {
+		sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, filter.SortOrder, allowedSort, "t.created_at")
+		orderBy = sortCol + " " + sortDir
+	}
 
 	limitPlaceholder := "$" + strconv.Itoa(argIdx)
 	offsetPlaceholder := "$" + strconv.Itoa(argIdx+1)
 	args = append(args, filter.Limit, (filter.Page-1)*filter.Limit)
 
-	listQuery := fmt.Sprintf("SELECT %s FROM %s %s ORDER BY %s %s LIMIT %s OFFSET %s",
-		selectColumnsSQL, fromClauseSQL, whereClause, sortCol, sortDir, limitPlaceholder, offsetPlaceholder)
+	listQuery := fmt.Sprintf("SELECT %s FROM %s %s ORDER BY %s LIMIT %s OFFSET %s",
+		selectColumnsSQL, fromClauseSQL, whereClause, orderBy, limitPlaceholder, offsetPlaceholder)
 
 	rows, err := r.db.Query(ctx, listQuery, args...)
 	if err != nil {
@@ -198,6 +206,7 @@ func (r *Repository) List(ctx context.Context, filter ListOutletFilter) ([]Outle
 			&item.Email,
 			&item.Timezone,
 			&item.IsHeadquarters,
+			&item.IsCentralWarehouse,
 			&item.IsActive,
 			&item.CreatedAt,
 			&item.UpdatedAt,

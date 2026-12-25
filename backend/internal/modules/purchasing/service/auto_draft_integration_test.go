@@ -155,8 +155,8 @@ func TestFifoAutoDraftTransferOnPartialCentralReceipt(t *testing.T) {
 	if transferred != "4.0000" {
 		t.Fatalf("kuantitas transfer tercatat harus 4, dapat %s", transferred)
 	}
-	if requestStatus != "PARTIALLY_FULFILLED" {
-		t.Fatalf("status permintaan harus PARTIALLY_FULFILLED, dapat %s", requestStatus)
+	if requestStatus != "PROCESSING" {
+		t.Fatalf("status permintaan dengan alokasi belum diterima harus PROCESSING, dapat %s", requestStatus)
 	}
 
 	// Stok gudang pusat wajib terkunci aktif sebesar kuota yang dijanjikan,

@@ -205,6 +205,11 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		subtotal = subtotal.Add(item.Quantity.Mul(unitPrice))
 	}
 	subtotal = round4(subtotal)
+	tax := round4(input.TaxAmount)
+	if tax.LessThan(decimal.Zero) {
+		return result, fmt.Errorf("%w: nilai pajak nota debit finansial tidak boleh negatif", ErrInvalidInput)
+	}
+	total := round4(subtotal.Add(tax))
 	notes := strings.TrimSpace(input.Notes)
 	if notes == "" {
 		notes = "Kredit finansial otomatis untuk pemusnahan barang ditolak."
@@ -221,9 +226,10 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		GoodsReceiptID: &receipt.ID,
 		VendorBillID:   billID,
 		ReturnReason:   reason,
+		TaxAmount:      tax,
 		Notes:          strPtr(notes),
 		Items:          items,
-	}, number, actorID, subtotal, subtotal)
+	}, number, actorID, subtotal, total)
 	if err != nil {
 		return result, err
 	}
@@ -236,12 +242,39 @@ func (s *Service) CreateFinancialDebitNote(ctx context.Context, tx repository.DB
 		"vendor_name":          receipt.VendorName,
 		"goods_receipt_number": receipt.GoodsReceiptNumber,
 		"subtotal_amount":      subtotal,
-		"total_amount":         subtotal,
+		"tax_amount":           tax,
+		"total_amount":         total,
 		"financial_only":       true,
 		"stock_reduced":        false,
 	}, number, "", "", "")
 	if err := s.repo.InsertAudit(ctx, tx, "DEBIT_NOTE", id, "ISSUED_TO_VENDOR", actorID,
 		&receipt.DestinationOutletID, strPtr(notes), nil, newValues); err != nil {
+		return result, err
+	}
+	journalLines := make([]debitNoteJournalLine, 0, len(items))
+	for _, item := range items {
+		amount := round4(item.QuantityReturned.Mul(item.UnitPrice))
+		if amount.GreaterThan(decimal.Zero) {
+			journalLines = append(journalLines, debitNoteJournalLine{
+				ItemType: item.ItemType,
+				Amount:   amount,
+				Rejected: true,
+			})
+		}
+	}
+	if err := s.postDebitNoteJournal(ctx, tx, debitNoteJournalData{
+		ID:               id,
+		Number:           number,
+		CompanyID:        receipt.ReceiverCompanyID,
+		OutletID:         receipt.DestinationOutletID,
+		VendorID:         receipt.VendorID,
+		VendorBillID:     billID,
+		GoodsReceiptID:   &receipt.ID,
+		TaxAmount:        tax,
+		Lines:            journalLines,
+		FallbackSubtotal: subtotal,
+		TransactionDate:  todayDate(),
+	}, actorID); err != nil {
 		return result, err
 	}
 	return wastedomain.FinancialDebitNoteResult{ID: id, Number: number}, nil

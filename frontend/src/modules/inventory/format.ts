@@ -11,6 +11,12 @@ export const MOVEMENT_TYPE_LABEL: Record<string, string> = {
   BOM_DEDUCT: 'Pemakaian BOM Tindakan',
   ADJUSTMENT: 'Penyesuaian',
   OPNAME: 'Stok Opname',
+  ROOM_RELOCATION: 'Pindah Ruangan',
+  MAINTENANCE_OUT: 'Masuk Perawatan',
+  MAINTENANCE_IN: 'Selesai Perawatan',
+  ADJUSTMENT_IN: 'Penyesuaian Masuk',
+  PURCHASE_RETURN: 'Retur Pembelian',
+  PURCHASE_RETURN_REVERSAL: 'Pembalik Retur Pembelian',
 }
 
 export const EXPIRY_STATUS_LABEL: Record<string, string> = {
@@ -40,7 +46,9 @@ export function expiryTone(status: string): BadgeTone {
 }
 
 export function itemTypeLabel(itemType: string): string {
-  return itemType === 'PRODUCT' ? 'Produk' : 'Bahan Baku'
+  if (itemType === 'PRODUCT') return 'Produk'
+  if (itemType === 'DEVICE') return 'Perangkat'
+  return 'Bahan Baku'
 }
 
 export function movementTypeLabel(value: string | null | undefined): string {
@@ -69,6 +77,13 @@ const AUDIT_KEY_LABEL: Record<string, string> = {
   item_code: 'Kode Item',
   product_id: 'Produk',
   ingredient_id: 'Bahan Baku',
+  device_id: 'Perangkat',
+  device_code: 'Kode Perangkat',
+  device_name: 'Nama Perangkat',
+  device_type: 'Jenis Perangkat',
+  room_id: 'Ruangan',
+  room_name: 'Ruangan',
+  action: 'Tindakan',
   from_unit_id: 'Satuan Kemasan',
   from_unit_code: 'Kode Satuan Kemasan',
   from_unit_name: 'Satuan Kemasan',

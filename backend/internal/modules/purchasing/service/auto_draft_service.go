@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"github.com/shopspring/decimal"
 	"github.com/username/project-erp/backend/internal/modules/purchasing/domain"
@@ -26,6 +27,12 @@ func (s *Service) autoDraftItemRequestTransfers(ctx context.Context, exec reposi
 	available := map[autoDraftKey]decimal.Decimal{}
 	for _, item := range receipt.Items {
 		if !item.QuantityAccepted.GreaterThan(decimal.Zero) {
+			continue
+		}
+		// Devices are distributed explicitly through triage (item transit) by
+		// picking a concrete unit, so automatic FIFO allocation only applies to
+		// consumables.
+		if strings.EqualFold(item.ItemType, "DEVICE") {
 			continue
 		}
 		factor := repository.ItemBaseUnitFactor(item.ConversionFactor)
