@@ -224,6 +224,7 @@ export function ProductWorkspace() {
               sourceRef={`PRODUCT:${productId}`}
               documentNumber={form.sku || undefined}
               label="Dokumen SKU"
+              menuPosition="bottom"
             />
           )}
           <PermissionGuard permission={isNew ? 'master:product:create' : 'master:product:update'}>

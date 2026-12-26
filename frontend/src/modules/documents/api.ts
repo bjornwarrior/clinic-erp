@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { apiClient, type ApiEnvelope } from '../../api/client'
+import { apiClient, extractErrorMessage, type ApiEnvelope } from '../../api/client'
 import type {
   AssignSignatoryPayload,
   DocumentTemplate,
@@ -18,6 +18,93 @@ import type {
   TemplateFilter,
   TemplateInput,
 } from './types'
+
+export interface DocumentPdfDownload {
+  blob: Blob
+  filename: string
+}
+
+function sanitizePdfFilename(raw: string, fallback: string): string {
+  const cleaned = raw
+    .replace(/[\r\n\t]/g, ' ')
+    .replace(/[\\/]/g, '-')
+    .replace(/\.\.+/g, '-')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 120)
+  const base = cleaned || fallback
+  return /\.pdf$/i.test(base) ? base : `${base}.pdf`
+}
+
+function pdfFallbackFilename(docType: string, sourceRef: string): string {
+  return sanitizePdfFilename(
+    `${docType}-${sourceRef}`.replace(/[^A-Za-z0-9_-]+/g, '-'),
+    'dokumen',
+  )
+}
+
+export function pdfFilenameFromContentDisposition(
+  header: string | undefined,
+  docType: string,
+  sourceRef: string,
+): string {
+  const fallback = pdfFallbackFilename(docType, sourceRef)
+  if (!header) return fallback
+  const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)
+  const plainMatch = header.match(/filename\s*=\s*"?([^";\r\n]+)"?/i)
+  const raw = plainMatch?.[1] ?? utf8Match?.[1] ?? ''
+  if (!raw) return fallback
+  let decoded = raw
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {
+    decoded = raw
+  }
+  return sanitizePdfFilename(decoded, fallback)
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = objectUrl
+  anchor.download = filename
+  anchor.rel = 'noopener'
+  anchor.style.display = 'none'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+}
+
+export async function extractPdfErrorMessage(err: unknown, fallback: string): Promise<string> {
+  if (axios.isAxiosError(err)) {
+    const status = err.response?.status
+    const data = err.response?.data
+    let serverMessage = ''
+    if (data instanceof Blob) {
+      try {
+        const text = await data.text()
+        const parsed = JSON.parse(text) as { message?: unknown }
+        if (typeof parsed?.message === 'string') serverMessage = parsed.message
+      } catch {
+        serverMessage = ''
+      }
+    } else if (data && typeof data === 'object' && typeof (data as { message?: unknown }).message === 'string') {
+      serverMessage = (data as { message: string }).message
+    }
+    if (serverMessage) return serverMessage
+    if (status === 503) {
+      return 'Layanan pembuat PDF sedang tidak tersedia. Silakan coba lagi beberapa saat.'
+    }
+    if (status === 504) {
+      return 'Pembuatan PDF melebihi batas waktu. Silakan coba lagi.'
+    }
+    if (status === 413) {
+      return 'Dokumen terlalu besar untuk dibuat PDF.'
+    }
+  }
+  return extractErrorMessage(err, fallback)
+}
 
 const publicBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api/v1'
 
@@ -116,6 +203,20 @@ export const documentsApi = {
       { responseType: 'blob' },
     )
     return res.data
+  },
+  downloadPdf: async (docType: string, sourceRef: string): Promise<DocumentPdfDownload> => {
+    const res = await apiClient.get<Blob>(
+      `/documents/${encodeURIComponent(docType)}/${encodeURIComponent(sourceRef)}/pdf`,
+      { responseType: 'blob' },
+    )
+    return {
+      blob: res.data,
+      filename: pdfFilenameFromContentDisposition(
+        res.headers['content-disposition'] as string | undefined,
+        docType,
+        sourceRef,
+      ),
+    }
   },
   searchSigners: async (params: SignerSearchParams = {}): Promise<PaginatedResult<SignerOption>> => {
     const query: Record<string, string | number | boolean> = {}

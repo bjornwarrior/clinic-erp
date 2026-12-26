@@ -1177,6 +1177,20 @@ func (r *Repository) GetEmployeeIDByUserID(ctx context.Context, exec DBTX, userI
 	return id, nil
 }
 
+func (r *Repository) HasPriorPrintOrDownload(ctx context.Context, exec DBTX, docTypeCode, sourceRef string) (bool, error) {
+	var exists bool
+	err := exec.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM documents.document_access_logs
+		WHERE document_type_code = $1
+		  AND source_document_ref = $2
+		  AND action IN ('PRINT', 'DOWNLOAD_PDF')
+	)`, strings.ToUpper(strings.TrimSpace(docTypeCode)), strings.TrimSpace(sourceRef)).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("periksa riwayat cetak/unduh dokumen: %w", err)
+	}
+	return exists, nil
+}
+
 func (r *Repository) InsertAccessLog(ctx context.Context, exec DBTX, input domain.AccessLogInput) error {
 	_, err := exec.Exec(ctx, `INSERT INTO documents.document_access_logs
 		(document_type_code, source_document_ref, snapshot_id, template_id, action, is_copy,

@@ -172,6 +172,7 @@ export function TreatmentWorkspace() {
               sourceRef={`TREATMENT:${treatmentId}`}
               documentNumber={form.code || undefined}
               label="Dokumen SKU"
+              menuPosition="bottom"
             />
           )}
           <PermissionGuard permission={isNew ? 'master:treatment:create' : 'master:treatment:update'}>

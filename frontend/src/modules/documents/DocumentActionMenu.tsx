@@ -1,9 +1,18 @@
-import { ChevronDown, Copy, Eye, FileText, Printer } from 'lucide-react'
+import { ChevronDown, Copy, Download, Eye, FileText, Loader2, Printer } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { useToast } from '../../components/ui/ToastProvider'
 import { Button } from '../catalog/ui'
+import {
+  documentsApi,
+  extractPdfErrorMessage,
+  triggerBlobDownload,
+} from './api'
 import { DocumentPreviewModal } from './DocumentPreviewModal'
 
 type PreviewAction = 'preview' | 'print' | 'copy'
+
+const PDF_WATERMARK_HINT =
+  'PDF resmi otomatis memuat watermark SALINAN untuk salinan/unduhan ulang, DIBATALKAN untuk dokumen yang dibatalkan, dan DIGANTIKAN untuk versi yang telah digantikan.'
 
 interface DocumentActionMenuProps {
   docType: string
@@ -30,6 +39,8 @@ export function DocumentActionMenu({
 }: DocumentActionMenuProps) {
   const [open, setOpen] = useState(false)
   const [previewAction, setPreviewAction] = useState<PreviewAction | null>(null)
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const toast = useToast()
   const containerRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -55,6 +66,22 @@ export function DocumentActionMenu({
     setPreviewAction(action)
   }
 
+  const handleDownloadPdf = async () => {
+    if (downloadingPdf || !docType || !sourceRef) return
+    setDownloadingPdf(true)
+    try {
+      const { blob, filename } = await documentsApi.downloadPdf(docType, sourceRef)
+      triggerBlobDownload(blob, filename)
+      setOpen(false)
+      toast.success('PDF dokumen berhasil diunduh.')
+    } catch (err) {
+      const message = await extractPdfErrorMessage(err, 'Gagal mengunduh PDF dokumen.')
+      toast.error(message)
+    } finally {
+      setDownloadingPdf(false)
+    }
+  }
+
   const positionClass =
     menuPosition === 'bottom' ? 'top-full mt-2 right-0' : 'bottom-full mb-2 right-0'
 
@@ -62,7 +89,7 @@ export function DocumentActionMenu({
     <div ref={containerRef} className="relative inline-block text-left">
       <Button
         variant={variant}
-        disabled={disabled || !sourceRef}
+        disabled={disabled || !sourceRef || downloadingPdf}
         aria-haspopup="menu"
         aria-expanded={open}
         data-testid="document-action-menu-trigger"
@@ -97,6 +124,22 @@ export function DocumentActionMenu({
           >
             <Printer className="h-3.5 w-3.5 text-[var(--primary)]" />
             Cetak / Simpan PDF
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={downloadingPdf || !sourceRef}
+            title={PDF_WATERMARK_HINT}
+            onClick={() => void handleDownloadPdf()}
+            data-testid="document-download-pdf-menu-item"
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-muted)] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {downloadingPdf ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--primary)]" />
+            ) : (
+              <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
+            )}
+            {downloadingPdf ? 'Mengunduh PDF...' : 'Unduh PDF'}
           </button>
           <button
             type="button"

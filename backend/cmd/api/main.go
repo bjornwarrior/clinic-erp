@@ -86,6 +86,7 @@ func main() {
 		AllowCredentials: true,
 		AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
 		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "X-Idempotency-Key", iam.HeaderOutletID},
+		ExposeHeaders:    []string{"Content-Disposition", "Content-Length"},
 	}))
 	e.Use(middleware.BodyLimit(cfg.MaxRequestBodySize))
 	e.Use(middleware.ContextTimeout(time.Duration(cfg.RequestTimeoutSeconds) * time.Second))
@@ -136,6 +137,7 @@ func main() {
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	accountinghandler.RegisterRoutes(v1, dbPool, iamService)
 	documentsService := documentshandler.RegisterRoutes(v1, dbPool, iamService, objectStorage)
+	documentsService.ConfigurePDFExport(cfg.GotenbergURL, time.Duration(cfg.GotenbergTimeoutSeconds)*time.Second)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
 	inventoryhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)

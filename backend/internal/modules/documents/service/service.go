@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/username/project-erp/backend/internal/modules/documents/domain"
+	documentspdf "github.com/username/project-erp/backend/internal/modules/documents/pdf"
 	"github.com/username/project-erp/backend/internal/modules/documents/provider"
 	"github.com/username/project-erp/backend/internal/modules/documents/repository"
 	"github.com/username/project-erp/backend/internal/shared/dbtx"
@@ -50,6 +52,8 @@ type Service struct {
 	permissions PermissionChecker
 	publicBase  string
 	store       storage.ObjectStorage
+	pdfClient   *documentspdf.Client
+	uploadsRoot string
 }
 
 func New(repo *repository.Repository, reg *provider.Registry, permissions PermissionChecker, stores ...storage.ObjectStorage) *Service {
@@ -60,13 +64,45 @@ func New(repo *repository.Repository, reg *provider.Registry, permissions Permis
 	if len(stores) > 0 {
 		store = stores[0]
 	}
+	gotenbergURL := strings.TrimSpace(os.Getenv("GOTENBERG_URL"))
+	if gotenbergURL == "" {
+		gotenbergURL = "http://gotenberg:3000"
+	}
+	timeoutSeconds := 30
+	if raw := strings.TrimSpace(os.Getenv("GOTENBERG_TIMEOUT_SECONDS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			timeoutSeconds = parsed
+		}
+	}
+	uploadsRoot := strings.TrimSpace(os.Getenv("UPLOADS_ROOT"))
+	if uploadsRoot == "" {
+		uploadsRoot = "uploads"
+	}
 	return &Service{
 		repo:        repo,
 		registry:    reg,
 		permissions: permissions,
 		publicBase:  strings.TrimRight(strings.TrimSpace(os.Getenv("APP_PUBLIC_URL")), "/"),
 		store:       store,
+		pdfClient:   documentspdf.NewClient(gotenbergURL, time.Duration(timeoutSeconds)*time.Second),
+		uploadsRoot: uploadsRoot,
 	}
+}
+
+// ConfigurePDFExport overrides the Gotenberg sidecar endpoint/timeout. It is
+// used by main wiring and by handler tests injecting an httptest mock.
+func (s *Service) ConfigurePDFExport(baseURL string, timeout time.Duration) {
+	s.pdfClient = documentspdf.NewClient(baseURL, timeout)
+}
+
+// SetUploadsRoot overrides the local uploads directory used to resolve
+// PhotoRef paths for PDF export (defaults to ./uploads).
+func (s *Service) SetUploadsRoot(dir string) {
+	if strings.TrimSpace(dir) == "" {
+		s.uploadsRoot = "uploads"
+		return
+	}
+	s.uploadsRoot = strings.TrimSpace(dir)
 }
 
 func (s *Service) Repo() *repository.Repository { return s.repo }
@@ -1320,11 +1356,14 @@ func (s *Service) authorizeDocument(ctx context.Context, actor domain.ActorConte
 	return docType, p, nil
 }
 
-func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef, mode string) (*domain.RenderResponse, error) {
+// resolveDocumentAccess applies the shared document access guard used by both
+// /render and /pdf: permission check for the document type, assigned-signer
+// inbox bypass, and row-level HR/Attendance ownership enforcement.
+func (s *Service) resolveDocumentAccess(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef string) (domain.ActorContext, string, *domain.DocumentType, provider.Provider, error) {
 	actor = s.resolveActor(ctx, actor)
 	sourceRef = strings.TrimSpace(sourceRef)
 	if sourceRef == "" {
-		return nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
+		return actor, sourceRef, nil, nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
 	}
 	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
 	assignedBypass := false
@@ -1340,20 +1379,30 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 		}
 	}
 	if err != nil {
-		return nil, err
+		return actor, sourceRef, nil, nil, err
 	}
 	if ownErr := s.enforceOwnership(ctx, actor, docType, sourceRef); ownErr != nil && !assignedBypass {
 		if errors.Is(ownErr, ErrForbidden) && actor.UserID != "" {
 			if ok, okErr := s.repo.IsAssignedSignerForSource(ctx, s.repo.DB(), actor.UserID, docTypeCode, sourceRef); okErr == nil && ok {
 				assignedBypass = true
 			} else {
-				return nil, ownErr
+				return actor, sourceRef, nil, nil, ownErr
 			}
 		} else {
-			return nil, ownErr
+			return actor, sourceRef, nil, nil, ownErr
 		}
 	}
-	_ = assignedBypass
+	return actor, sourceRef, docType, p, nil
+}
+
+func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef, mode string) (*domain.RenderResponse, error) {
+	var err error
+	var docType *domain.DocumentType
+	var p provider.Provider
+	actor, sourceRef, docType, p, err = s.resolveDocumentAccess(ctx, actor, docTypeCode, sourceRef)
+	if err != nil {
+		return nil, err
+	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
 		mode = "live"

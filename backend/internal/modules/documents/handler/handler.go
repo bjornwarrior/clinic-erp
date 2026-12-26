@@ -95,6 +95,14 @@ func (h *Handler) writeServiceError(c echo.Context, err error, fallback string) 
 		return response.JSON(c, http.StatusUnprocessableEntity, err.Error(), nil)
 	case errors.Is(err, repository.ErrNotFound):
 		return response.JSON(c, http.StatusNotFound, "Dokumen tidak ditemukan", nil)
+	case errors.Is(err, service.ErrPDFUnavailable):
+		return response.JSON(c, http.StatusServiceUnavailable, "Layanan pembuat PDF sedang tidak tersedia. Silakan coba lagi beberapa saat.", nil)
+	case errors.Is(err, service.ErrPDFTimeout):
+		return response.JSON(c, http.StatusGatewayTimeout, "Pembuatan PDF melebihi batas waktu. Silakan coba lagi.", nil)
+	case errors.Is(err, service.ErrPDFPayloadTooLarge):
+		return response.JSON(c, http.StatusRequestEntityTooLarge, "Dokumen terlalu besar untuk dibuat PDF.", nil)
+	case errors.Is(err, service.ErrPDFBadGateway):
+		return response.JSON(c, http.StatusBadGateway, "Gagal membuat PDF dokumen. Silakan coba lagi.", nil)
 	default:
 		return response.JSON(c, http.StatusInternalServerError, fallback, nil)
 	}
@@ -361,6 +369,34 @@ func (h *Handler) Render(c echo.Context) error {
 		return h.writeServiceError(c, err, "gagal merender dokumen")
 	}
 	return response.JSON(c, http.StatusOK, "dokumen berhasil dirender", resp)
+}
+
+// RenderPDF streams the on-the-fly Gotenberg PDF with strict download headers
+// and records DOWNLOAD_PDF audit only after a successful render.
+func (h *Handler) RenderPDF(c echo.Context) error {
+	copyFlag, err := parseOptionalBoolQuery(c, "copy")
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, "Parameter copy harus bernilai true atau false", nil)
+	}
+	headers := c.Response().Header()
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Cache-Control", "private, no-store")
+	headers.Set("Referrer-Policy", "no-referrer")
+	ip := c.RealIP()
+	res, err := h.service.RenderPDF(c.Request().Context(), actorFromContext(c),
+		c.Param("docType"), decodeSourceRef(c.Param("sourceRef")), service.PDFExportOptions{
+			Mode:      c.QueryParam("mode"),
+			Copy:      copyFlag,
+			IPHash:    hashIP(ip),
+			UserAgent: c.Request().UserAgent(),
+		})
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal membuat PDF dokumen")
+	}
+	headers.Set("Content-Type", "application/pdf")
+	headers.Set("Content-Disposition", `attachment; filename="`+res.Filename+`"`)
+	headers.Set("Content-Length", strconv.Itoa(len(res.PDF)))
+	return c.Blob(http.StatusOK, "application/pdf", res.PDF)
 }
 
 func (h *Handler) Snapshot(c echo.Context) error {

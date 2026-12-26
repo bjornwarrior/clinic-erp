@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, FileCheck2, FileText, Loader2, PenLine, Printer, RefreshCw, Save, UserCheck, X } from 'lucide-react'
+import { Copy, Download, FileCheck2, FileText, Loader2, PenLine, Printer, RefreshCw, Save, UserCheck, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useReactToPrint } from 'react-to-print'
 import { extractErrorMessage } from '../../api/client'
@@ -8,7 +8,11 @@ import { useToast } from '../../components/ui/ToastProvider'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime } from '../catalog/format'
 import { Alert, Badge, Button, Field, LoadingBlock, TextInput } from '../catalog/ui'
-import { documentsApi } from './api'
+import {
+  documentsApi,
+  extractPdfErrorMessage,
+  triggerBlobDownload,
+} from './api'
 import { DocumentSheet, DocumentSheetFrame } from './DocumentSheet'
 import { signatureStatusLabel, signingModeLabel, verificationStatusLabel } from './format'
 import { SignaturePadModal } from './SignaturePadModal'
@@ -82,7 +86,7 @@ export function DocumentPreviewModal({
   const [overrideData, setOverrideData] = useState<RenderResponse | null>(null)
   const [printCopy, setPrintCopy] = useState(false)
   const [pendingPrint, setPendingPrint] = useState(false)
-  const [busyAction, setBusyAction] = useState<'print' | 'copy' | 'snapshot' | null>(null)
+  const [busyAction, setBusyAction] = useState<'print' | 'pdf' | 'copy' | 'snapshot' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [signatureError, setSignatureError] = useState<string | null>(null)
   const [signatureBusy] = useState<string | null>(null)
@@ -233,6 +237,24 @@ export function DocumentPreviewModal({
       setActionError(extractErrorMessage(err, 'Gagal menyiapkan dokumen untuk dicetak'))
     }
   }, [display, busyAction, viewMode, docType, sourceRef, toast, refreshRender, isLiveType])
+
+  const performDownloadPdf = useCallback(async () => {
+    if (!docType || !sourceRef || busyAction === 'pdf') return
+    setActionError(null)
+    setBusyAction('pdf')
+    try {
+      const { blob, filename } = await documentsApi.downloadPdf(docType, sourceRef)
+      triggerBlobDownload(blob, filename)
+      toast.success('PDF dokumen berhasil diunduh.')
+      refreshRender()
+    } catch (err) {
+      const message = await extractPdfErrorMessage(err, 'Gagal mengunduh PDF dokumen.')
+      setActionError(message)
+      toast.error(message)
+    } finally {
+      setBusyAction(null)
+    }
+  }, [docType, sourceRef, busyAction, toast, refreshRender])
 
   const performCopy = useCallback(async () => {
     if (!display || busyAction === 'copy') return
@@ -922,6 +944,20 @@ export function DocumentPreviewModal({
             >
               {busyAction === 'copy' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
               Salin Teks
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={!display || busyAction !== null}
+              title="PDF resmi otomatis memuat watermark SALINAN untuk salinan/unduhan ulang, DIBATALKAN untuk dokumen yang dibatalkan, dan DIGANTIKAN untuk versi yang telah digantikan."
+              data-testid="document-download-pdf-button"
+              onClick={() => void performDownloadPdf()}
+            >
+              {busyAction === 'pdf' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {busyAction === 'pdf' ? 'Mengunduh PDF...' : 'Unduh PDF'}
             </Button>
             <Button variant="primary" disabled={!display || busyAction !== null} onClick={() => void performPrint()}>
               {busyAction === 'print' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}

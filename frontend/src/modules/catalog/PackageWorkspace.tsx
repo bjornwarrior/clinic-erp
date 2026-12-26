@@ -158,6 +158,7 @@ export function PackageWorkspace() {
               sourceRef={`PACKAGE:${packageId}`}
               documentNumber={form.code || undefined}
               label="Dokumen SKU"
+              menuPosition="bottom"
             />
           )}
           <PermissionGuard permission={isNew ? 'master:package:create' : 'master:package:update'}>

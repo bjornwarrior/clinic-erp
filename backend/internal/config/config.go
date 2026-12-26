@@ -33,6 +33,8 @@ type Config struct {
 	RequestTimeoutSeconds   int
 	StorageDriver           string
 	StorageLocalRoot        string
+	GotenbergURL            string
+	GotenbergTimeoutSeconds int
 }
 
 // Load reads environment variables (optionally from .env via godotenv) and
@@ -92,6 +94,16 @@ func Load() (*Config, error) {
 	}
 
 	requestTimeoutSec, err := parsePositiveIntEnv("REQUEST_TIMEOUT_SECONDS", 15)
+	if err != nil {
+		return nil, err
+	}
+
+	gotenbergURL := strings.TrimSpace(os.Getenv("GOTENBERG_URL"))
+	if gotenbergURL == "" {
+		gotenbergURL = "http://gotenberg:3000"
+	}
+
+	gotenbergTimeoutSec, err := parsePositiveIntEnv("GOTENBERG_TIMEOUT_SECONDS", 30)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +168,8 @@ func Load() (*Config, error) {
 		RequestTimeoutSeconds:   requestTimeoutSec,
 		StorageDriver:           storageDriver,
 		StorageLocalRoot:        storageRoot,
+		GotenbergURL:            gotenbergURL,
+		GotenbergTimeoutSeconds: gotenbergTimeoutSec,
 	}, nil
 }
 

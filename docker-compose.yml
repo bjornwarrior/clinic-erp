@@ -12,6 +12,8 @@ services:
       - "${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - erp_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -47,11 +49,16 @@ services:
       REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_LOCAL_ROOT: /var/lib/erp/storage
+      GOTENBERG_URL: ${GOTENBERG_URL:-http://gotenberg:3000}
+      GOTENBERG_TIMEOUT_SECONDS: ${GOTENBERG_TIMEOUT_SECONDS:-30}
     ports:
       - "${APP_PORT}:${APP_PORT}"
     volumes:
       - ./storage/uploads:/app/uploads
       - ${ERP_STORAGE_HOST_PATH:-./storage}:/var/lib/erp/storage
+    networks:
+      - erp_net
+      - erp_pdf_internal
 
   frontend:
     build:
@@ -70,6 +77,61 @@ services:
     volumes:
       - ./frontend:/app
       - /app/node_modules
+    networks:
+      - erp_net
+
+  # Isolated PDF sidecar (on-the-fly HTML -> PDF). No published ports; only
+  # reachable by erp_backend on the internal bridge, with outbound network
+  # access disabled and strictly hardened at runtime.
+  gotenberg:
+    build:
+      context: ./docker/gotenberg
+      dockerfile: Dockerfile
+    container_name: erp_gotenberg
+    restart: unless-stopped
+    environment:
+      API_DISABLE_DOWNLOAD_FROM: "true"
+      WEBHOOK_DISABLE: "true"
+      PDF_DISABLE_ROUTES: "true"
+      PDF_DISABLE_STAGES: "true"
+      CHROMIUM_DISABLE_JAVASCRIPT: "true"
+      CHROMIUM_DENY_PRIVATE_IPS: "true"
+      CHROMIUM_DENY_PUBLIC_IPS: "true"
+      API_TIMEOUT: 30s
+      API_BODY_LIMIT: 10MB
+      CHROMIUM_MAX_CONCURRENCY: "1"
+      CHROMIUM_MAX_QUEUE_SIZE: "5"
+      CHROMIUM_MAX_MEMORY: 384MB
+      CHROMIUM_RESTART_AFTER: "50"
+      GOMEMLIMIT: 512MiB
+    networks:
+      - erp_pdf_internal
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /home/gotenberg:size=64m,uid=1001,gid=1001
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 256m
+    mem_limit: 768m
+    cpus: "1.0"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   postgres_data:
+
+networks:
+  erp_net:
+    name: erp_net
+    driver: bridge
+  erp_pdf_internal:
+    name: erp_pdf_internal
+    driver: bridge
+    internal: true

@@ -58,6 +58,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware, stores
 	// per-type permissions and SELF_DEVICE/SHARED_DEVICE authorization are
 	// enforced inside the service.
 	g.GET("/:docType/:sourceRef/render", h.Render)
+	g.GET("/:docType/:sourceRef/pdf", h.RenderPDF)
 	g.POST("/:docType/:sourceRef/snapshot", h.Snapshot)
 	g.POST("/:docType/:sourceRef/audit-access", h.AuditAccess)
 	g.POST("/snapshots/:snapshotId/signatures", h.RecordSignature)
