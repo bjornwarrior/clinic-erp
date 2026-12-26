@@ -60,7 +60,7 @@ import {
   VendorBillsPage,
   VendorDiscountsPage,
 } from './modules/purchasing'
-import { DocumentTemplatesPage, PublicVerifyPage } from './modules/documents'
+import { DocumentPendingSignaturesPage, DocumentTemplatesPage, PublicVerifyPage } from './modules/documents'
 import { RoleFormPage } from './modules/iam/RoleFormPage'
 import { RolesListPage } from './modules/iam/RolesListPage'
 import { UsersListPage } from './modules/iam/UsersListPage'
@@ -91,6 +91,16 @@ export function App() {
                   <ProtectedRoute permission="documents:template:read">
                     <DashboardLayout>
                       <DocumentTemplatesPage />
+                    </DashboardLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/documents/pending-signatures"
+                element={
+                  <ProtectedRoute>
+                    <DashboardLayout>
+                      <DocumentPendingSignaturesPage />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

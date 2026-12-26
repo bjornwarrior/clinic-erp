@@ -1,16 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, FileCheck2, FileText, Loader2, Printer, RefreshCw, X } from 'lucide-react'
+import { Copy, FileCheck2, FileText, Loader2, PenLine, Printer, RefreshCw, Save, UserCheck, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useReactToPrint } from 'react-to-print'
 import { extractErrorMessage } from '../../api/client'
+import { DebouncedSignerSelect } from '../../components/ui/DebouncedSignerSelect'
 import { useToast } from '../../components/ui/ToastProvider'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime } from '../catalog/format'
-import { Alert, Badge, Button, LoadingBlock } from '../catalog/ui'
+import { Alert, Badge, Button, Field, LoadingBlock, TextArea, TextInput } from '../catalog/ui'
 import { documentsApi } from './api'
 import { DocumentSheet, DocumentSheetFrame } from './DocumentSheet'
-import { verificationStatusLabel } from './format'
-import type { RenderResponse, RenderedSignatory } from './types'
+import { signatureStatusLabel, signingModeLabel, verificationStatusLabel } from './format'
+import type { AssignSignatoryPayload, RenderResponse, RenderedSignatory, SignerOption } from './types'
 
 interface DocumentPreviewModalProps {
   docType: string
@@ -61,7 +62,15 @@ export function DocumentPreviewModal({
 }: DocumentPreviewModalProps) {
   const toast = useToast()
   const queryClient = useQueryClient()
-  const { hasPermission } = useAuth()
+  const { user, hasPermission } = useAuth()
+  const currentUserId = user?.profile?.id ?? ''
+  const roleCodes = useMemo(
+    () => (user?.roles ?? []).map((role) => (role.role_code || '').toUpperCase()),
+    [user],
+  )
+  const isAdminOrHRD = roleCodes.some(
+    (code) => code === 'SUPER_ADMIN' || code === 'HR_MGR' || code === 'HRD' || code === 'HO_MANAGER' || code.startsWith('HR_'),
+  )
   const canManageSignature = hasPermission('documents:signature:manage')
   const contentRef = useRef<HTMLDivElement>(null)
   const autoHandledRef = useRef(false)
@@ -76,6 +85,20 @@ export function DocumentPreviewModal({
   const [actionError, setActionError] = useState<string | null>(null)
   const [signatureError, setSignatureError] = useState<string | null>(null)
   const [signatureBusy, setSignatureBusy] = useState<string | null>(null)
+  const [assignSlotKey, setAssignSlotKey] = useState<string | null>(null)
+  const [assignMode, setAssignMode] = useState<'search' | 'manual'>('search')
+  const [assignSelected, setAssignSelected] = useState<SignerOption | null>(null)
+  const [assignManual, setAssignManual] = useState({ name: '', role: '' })
+  const [assignBusy, setAssignBusy] = useState(false)
+  const [assignError, setAssignError] = useState<string | null>(null)
+  const [actionPanel, setActionPanel] = useState<{
+    slotKey: string
+    mode: 'SELF_DEVICE' | 'SHARED_DEVICE'
+    status: 'SIGNED' | 'REFUSED_TO_SIGN'
+  } | null>(null)
+  const [actionNotes, setActionNotes] = useState('')
+  const [actionConsent, setActionConsent] = useState(false)
+  const [actionValidation, setActionValidation] = useState<string | null>(null)
 
   const renderQuery = useQuery({
     queryKey: ['document-render', docType, sourceRef, viewMode],
@@ -235,41 +258,150 @@ export function DocumentPreviewModal({
     else toast.error('Gagal menyalin tautan verifikasi.')
   }
 
-  const recordSignature = useCallback(
-    async (slot: RenderedSignatory, status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING') => {
-      if (!display?.snapshot_meta) return
-      setSignatureError(null)
-      setSignatureBusy(slot.slot_key)
-      try {
-        const signerName =
-          display.signatures?.find((item) => item.slot_key === slot.slot_key)?.signer_name ||
-          slot.signer_name ||
-          display.data.signatories?.[slot.slot_key] ||
-          ''
-        await documentsApi.recordSignature(display.snapshot_meta.id, {
-          slot_key: slot.slot_key,
-          signature_status: status,
-          signer_name: signerName || undefined,
-          signer_role: slot.role_hint || undefined,
-          consent_accepted: status === 'SIGNED',
-          notes: status === 'REFUSED_TO_SIGN' ? 'Menolak menandatangani' : undefined,
-        })
-        const refreshed = await documentsApi.render(docType, sourceRef, viewMode)
-        queryClient.setQueryData(['document-render', docType, sourceRef, viewMode], refreshed)
-        setOverrideData(refreshed)
-        toast.success(
-          status === 'REFUSED_TO_SIGN'
-            ? 'Status menolak menandatangani berhasil dicatat.'
-            : 'Status tanda tangan berhasil dicatat.',
-        )
-      } catch (err) {
-        setSignatureError(extractErrorMessage(err, 'Gagal mencatat status tanda tangan'))
-      } finally {
-        setSignatureBusy(null)
+  const openAssignPanel = (slot: RenderedSignatory) => {
+    setSignatureError(null)
+    setAssignError(null)
+    setActionPanel(null)
+    setAssignSlotKey(slot.slot_key)
+    setAssignSelected(null)
+    setAssignManual({ name: '', role: slot.role_hint || '' })
+    const source = (slot.signer_source || '').toUpperCase()
+    setAssignMode(['VENDOR', 'COURIER', 'PATIENT'].includes(source) ? 'manual' : 'search')
+  }
+
+  const submitAssign = async () => {
+    if (!display?.snapshot_meta || !assignSlotKey) return
+    const slot = signatureSlots.find((item) => item.slot_key === assignSlotKey)
+    if (!slot) return
+    const source = (slot.signer_source || '').toUpperCase()
+    const allowManual = ['VENDOR', 'COURIER', 'PATIENT', 'WITNESS', 'MANUAL', 'RECEIVER'].includes(source)
+    setAssignError(null)
+    let payload: AssignSignatoryPayload
+    if (assignMode === 'manual') {
+      if (!allowManual) {
+        setAssignError('Slot ini wajib memilih penanda tangan dari daftar karyawan internal.')
+        return
       }
-    },
-    [display, docType, sourceRef, viewMode, queryClient, toast],
-  )
+      if (!assignManual.name.trim()) {
+        setAssignError('Nama penanda tangan wajib diisi.')
+        return
+      }
+      payload = {
+        signer_name: assignManual.name.trim(),
+        signer_role: assignManual.role.trim() || undefined,
+        assigned_user_id: null,
+        employee_id: null,
+      }
+    } else {
+      if (!assignSelected) {
+        setAssignError('Pilih penanda tangan dari daftar terlebih dahulu.')
+        return
+      }
+      payload = {
+        employee_id: assignSelected.employee_id,
+        assigned_user_id: assignSelected.user_id ?? null,
+        signer_name: assignSelected.full_name,
+        signer_role: assignSelected.position_name || assignSelected.role_badge || undefined,
+      }
+    }
+    setAssignBusy(true)
+    try {
+      await documentsApi.assignSignatory(display.snapshot_meta.id, slot.slot_key, payload)
+      const refreshed = await documentsApi.render(docType, sourceRef, viewMode)
+      queryClient.setQueryData(['document-render', docType, sourceRef, viewMode], refreshed)
+      setOverrideData(refreshed)
+      setAssignSlotKey(null)
+      setAssignSelected(null)
+      setAssignError(null)
+      void queryClient.invalidateQueries({ queryKey: ['document-pending-signatures'] })
+      toast.success('Penanda tangan berhasil ditetapkan.')
+    } catch (err) {
+      setAssignError(extractErrorMessage(err, 'Gagal menetapkan penanda tangan'))
+    } finally {
+      setAssignBusy(false)
+    }
+  }
+
+  const openActionPanel = (
+    slotKey: string,
+    mode: 'SELF_DEVICE' | 'SHARED_DEVICE',
+    status: 'SIGNED' | 'REFUSED_TO_SIGN',
+  ) => {
+    setSignatureError(null)
+    setActionValidation(null)
+    setAssignSlotKey(null)
+    setActionPanel({ slotKey, mode, status })
+    setActionNotes('')
+    setActionConsent(false)
+  }
+
+  const submitSignature = async () => {
+    if (!display?.snapshot_meta || !actionPanel) return
+    const { slotKey, mode, status } = actionPanel
+    const slot = signatureSlots.find((item) => item.slot_key === slotKey)
+    if (!slot) return
+    const needsConsent = Boolean(display.resolved_template?.is_need_consent)
+    if (status === 'SIGNED' && needsConsent && !actionConsent) {
+      setActionValidation('Persetujuan penanda tangan wajib dicentang sebelum menandatangani.')
+      return
+    }
+    if (status === 'REFUSED_TO_SIGN' && !actionNotes.trim()) {
+      setActionValidation('Alasan penolakan wajib diisi.')
+      return
+    }
+    setSignatureBusy(slotKey)
+    setSignatureError(null)
+    setActionValidation(null)
+    try {
+      const signature = display.signatures?.find((item) => item.slot_key === slotKey)
+      await documentsApi.recordSignature(display.snapshot_meta.id, {
+        slot_key: slotKey,
+        signature_status: status,
+        signing_mode: mode,
+        signer_name:
+          signature?.signer_name ||
+          slot.signer_name ||
+          display.data.signatories?.[slotKey] ||
+          undefined,
+        signer_role: signature?.signer_role || slot.role_hint || undefined,
+        consent_accepted: status === 'SIGNED' ? (needsConsent ? actionConsent : true) : false,
+        notes: actionNotes.trim() || undefined,
+      })
+      const refreshed = await documentsApi.render(docType, sourceRef, viewMode)
+      queryClient.setQueryData(['document-render', docType, sourceRef, viewMode], refreshed)
+      setOverrideData(refreshed)
+      setActionPanel(null)
+      setActionNotes('')
+      setActionConsent(false)
+      setActionValidation(null)
+      void queryClient.invalidateQueries({ queryKey: ['document-pending-signatures'] })
+      toast.success(
+        status === 'REFUSED_TO_SIGN'
+          ? 'Penolakan tanda tangan berhasil dicatat.'
+          : 'Tanda tangan berhasil dicatat.',
+      )
+    } catch (err) {
+      setSignatureError(extractErrorMessage(err, 'Gagal mencatat status tanda tangan'))
+    } finally {
+      setSignatureBusy(null)
+    }
+  }
+
+  const issueSnapshot = useCallback(async () => {
+    if (!display || busyAction !== null) return
+    setActionError(null)
+    setBusyAction('snapshot')
+    try {
+      const next = await documentsApi.snapshot(docType, sourceRef)
+      setOverrideData(next)
+      refreshRender()
+      toast.success('Snapshot resmi dokumen berhasil dibekukan. Penanda tangan kini dapat ditetapkan.')
+    } catch (err) {
+      setActionError(extractErrorMessage(err, 'Gagal menerbitkan snapshot dokumen'))
+    } finally {
+      setBusyAction(null)
+    }
+  }, [display, busyAction, docType, sourceRef, toast, refreshRender])
 
   const title = documentNumber || display?.data.document_number || 'Pratinjau Dokumen'
   const statusTone = isLiveType
@@ -297,6 +429,16 @@ export function DocumentPreviewModal({
         : [],
     [display?.resolved_template],
   )
+
+  const isSnapshotActive = snapshotMeta?.verification_status === 'ACTIVE'
+  const requiredPermission = display?.document_type?.required_permission || ''
+  const canOperateShared =
+    canManageSignature || isAdminOrHRD || (requiredPermission ? hasPermission(requiredPermission) : false)
+  const canAssign =
+    canOperateShared ||
+    Boolean(currentUserId && snapshotMeta?.issued_by && snapshotMeta.issued_by === currentUserId)
+  const completion = display?.completion_summary ?? null
+  const needsConsent = Boolean(display?.resolved_template?.is_need_consent)
 
   return (
     <div
@@ -386,6 +528,32 @@ export function DocumentPreviewModal({
                 </div>
               ) : null}
 
+              {!hasSnapshot && !isLiveType && signatureSlots.length > 0 ? (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      Dokumen belum memiliki snapshot resmi
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                      Terbitkan snapshot terlebih dahulu sebelum menetapkan penanda tangan atau merekam tanda tangan.
+                    </p>
+                  </div>
+                  <Button
+                    variant="primary"
+                    disabled={busyAction !== null}
+                    data-testid="issue-snapshot-button"
+                    onClick={() => void issueSnapshot()}
+                  >
+                    {busyAction === 'snapshot' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileCheck2 className="h-3.5 w-3.5" />
+                    )}
+                    Terbitkan Snapshot
+                  </Button>
+                </div>
+              ) : null}
+
               {hasSnapshot && signatureSlots.length > 0 ? (
                 <div className="mb-3 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 px-3 py-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -396,6 +564,41 @@ export function DocumentPreviewModal({
                       Tercatat pada snapshot resmi dokumen
                     </span>
                   </div>
+
+                  {completion ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="signature-completion-summary">
+                      <Badge tone="neutral">Menunggu {completion.pending_count}</Badge>
+                      <Badge tone="success">Ditandatangani {completion.signed_count}</Badge>
+                      <Badge tone="danger">Ditolak {completion.refused_count}</Badge>
+                      <Badge tone={completion.required_remaining > 0 ? 'warning' : 'success'}>
+                        Wajib tersisa {completion.required_remaining}
+                      </Badge>
+                      <Badge
+                        tone={
+                          completion.completion_status === 'COMPLETE'
+                            ? 'success'
+                            : completion.completion_status === 'PARTIAL'
+                              ? 'warning'
+                              : 'info'
+                        }
+                      >
+                        {completion.completion_status === 'COMPLETE'
+                          ? 'Lengkap'
+                          : completion.completion_status === 'PARTIAL'
+                            ? 'Sebagian'
+                            : 'Menunggu'}
+                      </Badge>
+                    </div>
+                  ) : null}
+
+                  {!isSnapshotActive ? (
+                    <div className="mt-2">
+                      <Alert tone="warning">
+                        Snapshot dokumen tidak berstatus ACTIVE sehingga penanda tangan tidak dapat diubah atau ditandatangani ulang.
+                      </Alert>
+                    </div>
+                  ) : null}
+
                   {signatureError ? (
                     <div className="mt-2">
                       <Alert tone="error" onClose={() => setSignatureError(null)}>
@@ -403,74 +606,355 @@ export function DocumentPreviewModal({
                       </Alert>
                     </div>
                   ) : null}
+
                   <div className="mt-2 space-y-2">
                     {signatureSlots.map((slot) => {
                       const signature = display.signatures?.find((item) => item.slot_key === slot.slot_key)
-                      const status = signature?.signature_status
+                      const status = signature?.signature_status || 'PENDING'
                       const signerName =
                         signature?.signer_name ||
                         slot.signer_name ||
                         display.data.signatories?.[slot.slot_key] ||
                         ''
-                      const label =
-                        status === 'REFUSED_TO_SIGN'
-                          ? 'Menolak Menandatangani'
-                          : status === 'SIGNED'
-                            ? 'Ditandatangani'
-                            : status === 'PENDING'
-                              ? 'Menunggu'
-                              : 'Belum ditandatangani'
+                      const signerRole = signature?.signer_role || slot.role_hint || ''
+                      const isTerminal = status === 'SIGNED' || status === 'REFUSED_TO_SIGN'
+                      const assignedUserId = signature?.assigned_user_id || null
+                      const signerUserId = signature?.signer_user_id || null
+                      const isAssignedToCurrent = Boolean(currentUserId && assignedUserId === currentUserId)
+                      const referenceSignerId = assignedUserId || signerUserId
+                      const recordedByOther = Boolean(
+                        signature?.captured_by_user_id &&
+                          (!referenceSignerId || signature.captured_by_user_id !== referenceSignerId),
+                      )
+                      const source = (slot.signer_source || '').toUpperCase()
+                      const allowManual = ['VENDOR', 'COURIER', 'PATIENT', 'WITNESS', 'MANUAL', 'RECEIVER'].includes(
+                        source,
+                      )
                       return (
                         <div
                           key={slot.slot_key}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-2"
+                          data-testid={`signature-slot-${slot.slot_key}`}
+                          className="space-y-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-2"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[var(--text-primary)]">
-                              {slot.label}
-                              {slot.role_hint ? ` · ${slot.role_hint}` : ''}
-                            </p>
-                            <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
-                              {signerName || 'Nama penanda tangan belum tersedia'}
-                              {signature?.notes ? ` · ${signature.notes}` : ''}
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge
-                              tone={
-                                status === 'REFUSED_TO_SIGN'
-                                  ? 'danger'
-                                  : status === 'SIGNED'
-                                    ? 'success'
-                                    : 'neutral'
-                              }
-                            >
-                              {label}
-                            </Badge>
-                            {canManageSignature && status !== 'REFUSED_TO_SIGN' ? (
-                              <Button
-                                variant="secondary"
-                                disabled={signatureBusy !== null}
-                                data-testid={`record-refuse-signature-${slot.slot_key}`}
-                                onClick={() => void recordSignature(slot, 'REFUSED_TO_SIGN')}
-                              >
-                                {signatureBusy === slot.slot_key ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[var(--text-primary)]">
+                                {slot.label}
+                                {signerRole ? ` · ${signerRole}` : ''}
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                                {signerName || 'Nama penanda tangan belum tersedia'}
+                                {signature?.notes ? ` · ${signature.notes}` : ''}
+                              </p>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                <Badge
+                                  tone={
+                                    status === 'REFUSED_TO_SIGN'
+                                      ? 'danger'
+                                      : status === 'SIGNED'
+                                        ? 'success'
+                                        : 'neutral'
+                                  }
+                                >
+                                  {signatureStatusLabel(status)}
+                                </Badge>
+                                {signature?.signing_mode ? (
+                                  <Badge tone={signature.signing_mode === 'SELF_DEVICE' ? 'primary' : 'warning'}>
+                                    {signingModeLabel(signature.signing_mode)}
+                                  </Badge>
                                 ) : null}
-                                Menolak Menandatangani
-                              </Button>
-                            ) : null}
-                            {canManageSignature && status !== 'SIGNED' ? (
-                              <Button
-                                variant="secondary"
-                                disabled={signatureBusy !== null}
-                                data-testid={`record-signed-signature-${slot.slot_key}`}
-                                onClick={() => void recordSignature(slot, 'SIGNED')}
-                              >
-                                Tandai Ditandatangani
-                              </Button>
-                            ) : null}
+                                <Badge tone={slot.is_required ? 'warning' : 'neutral'}>
+                                  {slot.is_required ? 'Wajib' : 'Opsional'}
+                                </Badge>
+                                {recordedByOther ? (
+                                  <span className="text-[10px] text-[var(--text-secondary)]">
+                                    Dicatat oleh: {signature?.captured_by_name || 'Petugas lain'}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isSnapshotActive && !isTerminal && canAssign ? (
+                                <Button
+                                  variant="secondary"
+                                  disabled={assignBusy || signatureBusy !== null}
+                                  data-testid={`assign-signatory-${slot.slot_key}`}
+                                  onClick={() => openAssignPanel(slot)}
+                                >
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  Tetapkan / Ganti Penanda Tangan
+                                </Button>
+                              ) : null}
+                            </div>
                           </div>
+
+                          {assignSlotKey === slot.slot_key && isSnapshotActive && !isTerminal ? (
+                            <div
+                              className="space-y-3 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 p-3"
+                              data-testid={`assign-panel-${slot.slot_key}`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                                  Pilih Penanda Tangan · {slot.label}
+                                </p>
+                                {allowManual ? (
+                                  <div className="inline-flex rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] p-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setAssignMode('search')}
+                                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                                        assignMode === 'search'
+                                          ? 'bg-[var(--primary)] text-white'
+                                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                      }`}
+                                    >
+                                      Cari Karyawan
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setAssignMode('manual')}
+                                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                                        assignMode === 'manual'
+                                          ? 'bg-[var(--primary)] text-white'
+                                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                      }`}
+                                      data-testid={`assign-manual-toggle-${slot.slot_key}`}
+                                    >
+                                      Input Manual
+                                    </button>
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              {assignError ? (
+                                <Alert tone="error" onClose={() => setAssignError(null)}>
+                                  {assignError}
+                                </Alert>
+                              ) : null}
+
+                              {assignMode === 'search' ? (
+                                <>
+                                  <DebouncedSignerSelect
+                                    value={assignSelected}
+                                    onChange={setAssignSelected}
+                                    signerSource={slot.signer_source}
+                                    companyId={display.data.company_id}
+                                    outletId={display.data.outlet_id}
+                                    placeholder="Cari nama, NIP, atau jabatan penanda tangan..."
+                                    ariaLabel={`Pilih penanda tangan untuk slot ${slot.label}`}
+                                    testId={`signer-select-${slot.slot_key}`}
+                                  />
+                                  {assignSelected ? (
+                                    <p className="text-[11px] text-[var(--text-secondary)]">
+                                      Terpilih: <span className="font-semibold text-[var(--text-primary)]">{assignSelected.full_name}</span>
+                                      {assignSelected.position_name ? ` · ${assignSelected.position_name}` : ''}
+                                      {assignSelected.outlet_name ? ` · ${assignSelected.outlet_name}` : ''}
+                                      {' · '}
+                                      {assignSelected.has_erp_account ? 'Punya Akun ERP' : 'Tanpa Akun'}
+                                    </p>
+                                  ) : null}
+                                </>
+                              ) : (
+                                <div className="grid gap-3 md:grid-cols-2">
+                                  <Field label="Nama Penanda Tangan" required>
+                                    <TextInput
+                                      value={assignManual.name}
+                                      onChange={(event) =>
+                                        setAssignManual((prev) => ({ ...prev, name: event.target.value }))
+                                      }
+                                      placeholder="Nama lengkap penanda tangan"
+                                      data-testid={`manual-signer-name-${slot.slot_key}`}
+                                    />
+                                  </Field>
+                                  <Field label="Jabatan / Peran">
+                                    <TextInput
+                                      value={assignManual.role}
+                                      onChange={(event) =>
+                                        setAssignManual((prev) => ({ ...prev, role: event.target.value }))
+                                      }
+                                      placeholder="Contoh: Saksi, Kurir, Vendor"
+                                      data-testid={`manual-signer-role-${slot.slot_key}`}
+                                    />
+                                  </Field>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap justify-end gap-2">
+                                <Button
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setAssignSlotKey(null)
+                                    setAssignError(null)
+                                  }}
+                                >
+                                  Batal
+                                </Button>
+                                <Button
+                                  variant="primary"
+                                  disabled={assignBusy}
+                                  data-testid={`save-assign-signatory-${slot.slot_key}`}
+                                  onClick={() => void submitAssign()}
+                                >
+                                  {assignBusy ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Save className="h-3.5 w-3.5" />
+                                  )}
+                                  Simpan Penanda Tangan
+                                </Button>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {isSnapshotActive && !isTerminal ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isAssignedToCurrent ? (
+                                <>
+                                  <Button
+                                    variant="primary"
+                                    disabled={signatureBusy !== null || assignBusy}
+                                    data-testid={`record-signed-signature-${slot.slot_key}`}
+                                    data-signing-mode="SELF_DEVICE"
+                                    onClick={() => openActionPanel(slot.slot_key, 'SELF_DEVICE', 'SIGNED')}
+                                  >
+                                    <PenLine className="h-3.5 w-3.5" />
+                                    Tandai Ditandatangani · Perangkat Sendiri
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    disabled={signatureBusy !== null || assignBusy}
+                                    data-testid={`record-refuse-signature-${slot.slot_key}`}
+                                    data-signing-mode="SELF_DEVICE"
+                                    onClick={() => openActionPanel(slot.slot_key, 'SELF_DEVICE', 'REFUSED_TO_SIGN')}
+                                  >
+                                    Menolak Menandatangani · Perangkat Sendiri
+                                  </Button>
+                                </>
+                              ) : canOperateShared ? (
+                                <>
+                                  <Button
+                                    variant="secondary"
+                                    disabled={signatureBusy !== null || assignBusy}
+                                    data-testid={`record-signed-signature-${slot.slot_key}`}
+                                    data-signing-mode="SHARED_DEVICE"
+                                    onClick={() => openActionPanel(slot.slot_key, 'SHARED_DEVICE', 'SIGNED')}
+                                  >
+                                    <PenLine className="h-3.5 w-3.5" />
+                                    Rekam di Perangkat Ini: Tandai Ditandatangani
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    disabled={signatureBusy !== null || assignBusy}
+                                    data-testid={`record-refuse-signature-${slot.slot_key}`}
+                                    data-signing-mode="SHARED_DEVICE"
+                                    onClick={() => openActionPanel(slot.slot_key, 'SHARED_DEVICE', 'REFUSED_TO_SIGN')}
+                                  >
+                                    Rekam di Perangkat Ini: Menolak Menandatangani
+                                  </Button>
+                                  <span className="text-[10px] text-[var(--text-secondary)]">
+                                    Atas nama: {signerName || 'penanda tangan terpilih'}
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          {actionPanel && actionPanel.slotKey === slot.slot_key && isSnapshotActive && !isTerminal ? (
+                            <div
+                              className="space-y-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 p-3"
+                              data-testid={`signature-action-panel-${slot.slot_key}`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                                  {actionPanel.status === 'SIGNED'
+                                    ? 'Konfirmasi Tanda Tangan'
+                                    : 'Konfirmasi Penolakan Tanda Tangan'}
+                                  {' · '}
+                                  {signingModeLabel(actionPanel.mode)}
+                                </p>
+                                <Badge tone={actionPanel.mode === 'SELF_DEVICE' ? 'primary' : 'warning'}>
+                                  {actionPanel.mode === 'SELF_DEVICE'
+                                    ? 'Anda menandatangani sendiri'
+                                    : `Merekam atas nama: ${signerName || 'penanda tangan'}`}
+                                </Badge>
+                              </div>
+                              {actionPanel.mode === 'SHARED_DEVICE' ? (
+                                <p className="text-[11px] text-[var(--text-secondary)]">
+                                  Tindakan ini dicatat atas nama{' '}
+                                  <span className="font-semibold text-[var(--text-primary)]">
+                                    {signerName || 'penanda tangan terpilih'}
+                                  </span>
+                                  , bukan nama operator yang login.
+                                </p>
+                              ) : null}
+                              {actionPanel.status === 'SIGNED' && needsConsent ? (
+                                <label className="flex items-start gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
+                                  <input
+                                    type="checkbox"
+                                    className="mt-0.5 h-3.5 w-3.5 accent-[var(--primary)]"
+                                    checked={actionConsent}
+                                    onChange={(event) => setActionConsent(event.target.checked)}
+                                    data-testid={`consent-checkbox-${slot.slot_key}`}
+                                  />
+                                  <span>
+                                    {display.resolved_template?.consent_text ||
+                                      'Penanda tangan menyetujui pernyataan persetujuan dokumen ini.'}
+                                  </span>
+                                </label>
+                              ) : null}
+                              <Field
+                                label={
+                                  actionPanel.status === 'REFUSED_TO_SIGN'
+                                    ? 'Alasan Penolakan'
+                                    : 'Catatan (opsional)'
+                                }
+                                required={actionPanel.status === 'REFUSED_TO_SIGN'}
+                              >
+                                <TextArea
+                                  rows={2}
+                                  value={actionNotes}
+                                  onChange={(event) => setActionNotes(event.target.value)}
+                                  placeholder={
+                                    actionPanel.status === 'REFUSED_TO_SIGN'
+                                      ? 'Tuliskan alasan penolakan penanda tangan...'
+                                      : 'Tambahkan catatan bila diperlukan...'
+                                  }
+                                  data-testid={`signature-notes-${slot.slot_key}`}
+                                />
+                              </Field>
+                              {actionValidation ? (
+                                <p className="text-[11px] font-semibold text-rose-500">{actionValidation}</p>
+                              ) : null}
+                              <div className="flex flex-wrap justify-end gap-2">
+                                <Button
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setActionPanel(null)
+                                    setActionValidation(null)
+                                  }}
+                                >
+                                  Batal
+                                </Button>
+                                <Button
+                                  variant={actionPanel.status === 'REFUSED_TO_SIGN' ? 'danger' : 'primary'}
+                                  disabled={signatureBusy !== null}
+                                  data-testid={`confirm-signature-${slot.slot_key}`}
+                                  onClick={() => void submitSignature()}
+                                >
+                                  {signatureBusy === slot.slot_key ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : actionPanel.status === 'REFUSED_TO_SIGN' ? (
+                                    <X className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <PenLine className="h-3.5 w-3.5" />
+                                  )}
+                                  {actionPanel.status === 'REFUSED_TO_SIGN'
+                                    ? 'Catat Penolakan'
+                                    : 'Konfirmasi Tanda Tangan'}
+                                </Button>
+                              </div>
+                            </div>
+                          ) : null}
                         </div>
                       )
                     })}

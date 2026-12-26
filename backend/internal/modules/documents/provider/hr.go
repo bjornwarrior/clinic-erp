@@ -21,21 +21,116 @@ type employeePersonalInfo struct {
 	BankAccountName, BankAccountNumber            string
 }
 
-// fetchHROfficialName resolves the active HR manager/head-office official used
-// as the default signer name for HR letters. Falls back to a generic label.
-func fetchHROfficialName(ctx context.Context, q dbtx.DBTX) string {
-	var name string
-	err := q.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(u.full_name),''), u.username)
-		FROM iam.users u
-		JOIN iam.user_roles ur ON ur.user_id = u.id
-		JOIN iam.roles r ON r.id = ur.role_id
-		WHERE r.code IN ('HR_MGR','HO_MANAGER') AND u.is_active = TRUE AND u.deleted_at IS NULL
-		ORDER BY CASE WHEN r.code = 'HR_MGR' THEN 0 ELSE 1 END, u.created_at
-		LIMIT 1`).Scan(&name)
-	if err != nil || strings.TrimSpace(name) == "" {
-		return "Manajemen / HRD"
+// resolveHRDOfficialName resolves the single unambiguous active HRD official
+// for a company (preferring the document's outlet when supplied). Clinical
+// practitioners (doctors, therapists, nurses, pharmacists) are never treated
+// as HRD unless they also carry an explicit HR role; when no single primary
+// candidate exists it returns an empty string so the operator can assign the
+// signer explicitly through the UI.
+func resolveHRDOfficialName(ctx context.Context, q dbtx.DBTX, companyID, outletID int) string {
+	type candidate struct {
+		name        string
+		outletMatch bool
 	}
-	return strings.TrimSpace(name)
+	rows, err := q.Query(ctx, `WITH candidates AS (
+		SELECT e.id, TRIM(e.full_name) AS full_name,
+			COALESCE(e.home_outlet_id, 0) AS home_outlet_id,
+			COALESCE(a.outlet_id, 0) AS assignment_outlet_id,
+			EXISTS (
+				SELECT 1 FROM iam.user_roles ur
+				JOIN iam.roles r ON r.id = ur.role_id
+				WHERE ur.user_id = e.user_id AND r.is_active = TRUE
+				  AND (r.code ILIKE 'HR%' OR r.name ILIKE '%HR%' OR r.name ILIKE '%People%'
+				       OR r.name ILIKE '%SDM%' OR r.name ILIKE '%Sumber Daya Manusia%')
+			) AS has_hr_role,
+			EXISTS (
+				SELECT 1 FROM iam.user_roles ur
+				JOIN iam.role_permissions rp ON rp.role_id = ur.role_id
+				JOIN iam.permissions p ON p.id = rp.permission_id
+				WHERE ur.user_id = e.user_id
+				  AND p.code IN ('hr:employee:update','hr:employee:create','hr:pii:read',
+				                 'hr:pii:update','hr:compensation:update','hr:organization:manage',
+				                 'hr:employee:offboard')
+			) AS has_hr_permission,
+			(
+				COALESCE(jp.name,'') ILIKE '%HR%' OR COALESCE(jp.name,'') ILIKE '%People%'
+				OR COALESCE(jp.name,'') ILIKE '%SDM%' OR COALESCE(d.name,'') ILIKE '%HR%'
+				OR COALESCE(d.name,'') ILIKE '%People%' OR COALESCE(d.name,'') ILIKE '%SDM%'
+			) AS has_hr_position,
+			(
+				EXISTS (
+					SELECT 1 FROM iam.user_roles ur
+					JOIN iam.roles r ON r.id = ur.role_id
+					WHERE ur.user_id = e.user_id AND r.is_active = TRUE
+					  AND r.code IN ('DOCTOR','THERAPIST','PERAWAT','APOTEKER')
+				)
+				OR EXISTS (
+					SELECT 1 FROM hr.medical_practitioner_details mpd
+					WHERE mpd.employee_id = e.id AND (mpd.is_doctor = TRUE OR mpd.is_therapist = TRUE)
+				)
+				OR COALESCE(jp.name,'') ILIKE '%Doctor%' OR COALESCE(jp.name,'') ILIKE '%Dokter%'
+				OR COALESCE(jp.name,'') ILIKE '%Therapist%' OR COALESCE(jp.name,'') ILIKE '%Terapis%'
+				OR COALESCE(jp.name,'') ILIKE '%Perawat%' OR COALESCE(jp.name,'') ILIKE '%Apoteker%'
+			) AS is_clinical
+		FROM hr.employees e
+		LEFT JOIN LATERAL (
+			SELECT ea.position_id, ea.outlet_id
+			FROM hr.employee_assignments ea
+			WHERE ea.employee_id = e.id AND ea.is_active = TRUE
+			ORDER BY ea.is_primary DESC, ea.effective_from DESC NULLS LAST, ea.id
+			LIMIT 1
+		) a ON TRUE
+		LEFT JOIN hr.job_positions jp ON jp.id = a.position_id
+		LEFT JOIN master.departments d ON d.id = jp.department_id
+		LEFT JOIN iam.users u ON u.id = e.user_id AND u.is_active = TRUE AND u.deleted_at IS NULL
+		WHERE e.is_active = TRUE
+		  AND UPPER(COALESCE(e.employment_status,'ACTIVE')) NOT IN ('RESIGNED','TERMINATED','INACTIVE')
+		  AND ($1 <= 0 OR e.company_id = $1)
+	)
+	SELECT full_name,
+		($2 > 0 AND (home_outlet_id = $2 OR assignment_outlet_id = $2)) AS outlet_match
+	FROM candidates
+	WHERE is_clinical = FALSE
+	  AND full_name <> ''
+	  AND (has_hr_role OR has_hr_permission OR has_hr_position)
+	ORDER BY has_hr_role DESC, has_hr_permission DESC, has_hr_position DESC, full_name
+	LIMIT 10`, companyID, outletID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	all := make([]candidate, 0)
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.name, &c.outletMatch); err != nil {
+			return ""
+		}
+		c.name = strings.TrimSpace(c.name)
+		if c.name != "" {
+			all = append(all, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return ""
+	}
+	if outletID > 0 {
+		outletCandidates := make([]candidate, 0, len(all))
+		for _, c := range all {
+			if c.outletMatch {
+				outletCandidates = append(outletCandidates, c)
+			}
+		}
+		if len(outletCandidates) == 1 {
+			return outletCandidates[0].name
+		}
+		if len(outletCandidates) > 1 {
+			return ""
+		}
+	}
+	if len(all) == 1 {
+		return all[0].name
+	}
+	return ""
 }
 
 func fetchEmployeePersonal(ctx context.Context, q dbtx.DBTX, employeeID string) employeePersonalInfo {
@@ -468,7 +563,8 @@ func (employeeAppraisalProvider) FetchDocument(ctx context.Context, q dbtx.DBTX,
 		),
 		Rows: rows,
 		Signatories: map[string]string{
-			"karyawan": employeeName, "penilai": reviewerName, "hrd": fetchHROfficialName(ctx, q),
+			"karyawan": employeeName, "penilai": reviewerName,
+			"hrd": resolveHRDOfficialName(ctx, q, companyID, outletID),
 		},
 		Placeholders: ph,
 	}
@@ -565,7 +661,7 @@ func (disciplinaryLetterProvider) FetchDocument(ctx context.Context, q dbtx.DBTX
 			},
 		},
 		Signatories: map[string]string{
-			"hrd": issuerName, "saksi": "", "karyawan": employeeName,
+			"hrd": resolveHRDOfficialName(ctx, q, companyID, outletID), "saksi": "", "karyawan": employeeName,
 		},
 		Placeholders: ph,
 	}
@@ -659,7 +755,8 @@ func (offboardingClearanceProvider) FetchDocument(ctx context.Context, q dbtx.DB
 		),
 		Rows: rows,
 		Signatories: map[string]string{
-			"karyawan": emp.FullName, "atasan_it_gudang": "", "hrd": fetchHROfficialName(ctx, q),
+			"karyawan": emp.FullName, "atasan_it_gudang": "",
+			"hrd": resolveHRDOfficialName(ctx, q, companyID, outletID),
 		},
 		Placeholders: ph,
 	}
@@ -733,7 +830,8 @@ func (terminationLetterProvider) FetchDocument(ctx context.Context, q dbtx.DBTX,
 			},
 		},
 		Signatories: map[string]string{
-			"manajemen_hrd": fetchHROfficialName(ctx, q), "karyawan": emp.FullName,
+			"manajemen_hrd": resolveHRDOfficialName(ctx, q, companyID, outletID),
+			"karyawan":      emp.FullName,
 		},
 		Placeholders: ph,
 	}
@@ -797,7 +895,7 @@ func (experienceCertificateProvider) FetchDocument(ctx context.Context, q dbtx.D
 			},
 		},
 		Signatories: map[string]string{
-			"manajemen_hrd": fetchHROfficialName(ctx, q),
+			"manajemen_hrd": resolveHRDOfficialName(ctx, q, companyID, outletID),
 		},
 		Placeholders: ph,
 	}

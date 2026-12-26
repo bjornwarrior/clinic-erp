@@ -1,13 +1,20 @@
 import axios from 'axios'
 import { apiClient, type ApiEnvelope } from '../../api/client'
 import type {
+  AssignSignatoryPayload,
   DocumentTemplate,
   DocumentType,
   DuplicateTemplateInput,
+  PaginatedResult,
+  PendingSignatureFilter,
+  PendingSignatureItem,
+  PendingSignatureSummary,
   PublicVerificationDTO,
   RecordSignaturePayload,
   RenderResponse,
   SignatureRecord,
+  SignerOption,
+  SignerSearchParams,
   TemplateFilter,
   TemplateInput,
 } from './types'
@@ -87,6 +94,44 @@ export const documentsApi = {
       payload,
     )
     return res.data.data
+  },
+  searchSigners: async (params: SignerSearchParams = {}): Promise<PaginatedResult<SignerOption>> => {
+    const query: Record<string, string | number | boolean> = {}
+    if (params.q && params.q.trim() !== '') query.q = params.q.trim()
+    if (params.signer_source) query.signer_source = params.signer_source
+    if (typeof params.company_id === 'number' && params.company_id > 0) query.company_id = params.company_id
+    if (typeof params.outlet_id === 'number' && params.outlet_id > 0) query.outlet_id = params.outlet_id
+    if (typeof params.strict_role === 'boolean') query.strict_role = params.strict_role
+    if (typeof params.limit === 'number') query.limit = params.limit
+    if (typeof params.offset === 'number') query.offset = params.offset
+    if (typeof params.page === 'number') query.page = params.page
+    const res = await apiClient.get<ApiEnvelope<SignerOption[]>>('/documents/signers/search', { params: query })
+    return {
+      items: res.data.data ?? [],
+      meta: res.data.meta as PaginatedResult<SignerOption>['meta'],
+    }
+  },
+  assignSignatory: async (snapshotId: string, slotKey: string, payload: AssignSignatoryPayload) => {
+    const res = await apiClient.put<ApiEnvelope<SignatureRecord>>(
+      `/documents/snapshots/${encodeURIComponent(snapshotId)}/signatories/${encodeURIComponent(slotKey)}`,
+      payload,
+    )
+    return res.data.data
+  },
+  pendingSignatures: async (
+    filter: PendingSignatureFilter = {},
+  ): Promise<PaginatedResult<PendingSignatureItem, { summary?: PendingSignatureSummary }>> => {
+    const params: Record<string, string | number> = {}
+    if (filter.q && filter.q.trim() !== '') params.q = filter.q.trim()
+    if (filter.doc_type) params.doc_type = filter.doc_type
+    if (filter.module) params.module = filter.module
+    if (typeof filter.page === 'number') params.page = filter.page
+    if (typeof filter.limit === 'number') params.limit = filter.limit
+    const res = await apiClient.get<ApiEnvelope<PendingSignatureItem[]>>('/documents/pending-signatures', { params })
+    return {
+      items: res.data.data ?? [],
+      meta: res.data.meta as PaginatedResult<PendingSignatureItem, { summary?: PendingSignatureSummary }>['meta'],
+    }
   },
   auditAccess: async (
     docType: string,

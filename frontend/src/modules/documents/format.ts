@@ -112,3 +112,72 @@ export function formatCellValue(value: unknown): string {
   if (typeof value === 'object') return '-'
   return String(value)
 }
+
+export const SIGNING_MODE_LABELS: Record<string, string> = {
+  SELF_DEVICE: 'Perangkat Sendiri',
+  SHARED_DEVICE: 'Perangkat Bersama',
+}
+
+export const SIGNATURE_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Menunggu',
+  SIGNED: 'Ditandatangani',
+  REFUSED_TO_SIGN: 'Menolak Menandatangani',
+}
+
+export const DOCUMENT_MODULE_LABELS: Record<string, string> = {
+  accounting: 'Akuntansi',
+  attendance: 'Kehadiran',
+  delivery: 'Pengiriman',
+  hr: 'Kepegawaian',
+  inventory: 'Inventaris',
+  master: 'Master Data',
+  pos: 'Kasir',
+  purchasing: 'Pengadaan',
+  waste: 'Limbah Medis',
+}
+
+export const DOCUMENT_TYPE_OPTIONS = [
+  { value: 'ATTENDANCE_PERMIT', label: 'Formulir Izin Terlambat & Pulang Cepat', module: 'attendance' },
+  { value: 'LEAVE_REQUEST', label: 'Formulir Pengajuan Cuti & Izin', module: 'attendance' },
+  { value: 'DELIVERY_SHIPMENT', label: 'Surat Jalan Pengiriman', module: 'delivery' },
+  { value: 'OFFBOARDING_CLEARANCE', label: 'Berita Acara Exit Clearance & Serah Terima', module: 'hr' },
+  { value: 'EMPLOYEE_APPRAISAL', label: 'Formulir Evaluasi Kinerja (Appraisal)', module: 'hr' },
+  { value: 'EMPLOYEE_PROFILE', label: 'Profil & Biodata Karyawan', module: 'hr' },
+  { value: 'DISCIPLINARY_LETTER', label: 'Surat Disipliner / Peringatan', module: 'hr' },
+  { value: 'EXPERIENCE_CERTIFICATE', label: 'Surat Keterangan Kerja / Paklaring', module: 'hr' },
+  { value: 'TERMINATION_LETTER', label: 'Surat Pemutusan Hubungan Kerja / Resign', module: 'hr' },
+  { value: 'ITEM_REQUEST', label: 'Permintaan Barang Cabang', module: 'inventory' },
+  { value: 'STOCK_TRANSFER', label: 'Surat Transfer / Item Transit', module: 'inventory' },
+  { value: 'JOURNAL_ENTRY', label: 'Bukti Jurnal Umum (JE)', module: 'accounting' },
+  { value: 'CATALOG_PRICE_LIST', label: 'Daftar Harga & Ringkasan Katalog SKU', module: 'master' },
+  { value: 'CATALOG_SKU_SHEET', label: 'Lembar Detail SKU, Bahan Pakai & Harga', module: 'master' },
+  { value: 'VENDOR_BILL_PAYMENT', label: 'Bukti Pembayaran Faktur (BP)', module: 'purchasing' },
+  { value: 'GOODS_RECEIPT', label: 'Bukti Penerimaan Barang (GRN)', module: 'purchasing' },
+  { value: 'VENDOR_BILL_FREIGHT', label: 'Faktur Jasa Ekspedisi', module: 'purchasing' },
+  { value: 'VENDOR_BILL_GOODS', label: 'Faktur Pemasok (Barang)', module: 'purchasing' },
+  { value: 'DEBIT_NOTE', label: 'Nota Debit / Retur Pembelian', module: 'purchasing' },
+  { value: 'PURCHASE_REQUEST', label: 'Permintaan Pembelian (PR)', module: 'purchasing' },
+  { value: 'PURCHASE_ORDER', label: 'Pesanan Pembelian (PO)', module: 'purchasing' },
+  { value: 'STOCK_WRITE_OFF', label: 'Berita Acara Pemusnahan Stok', module: 'waste' },
+]
+
+export function signingModeLabel(value: string | null | undefined): string {
+  if (!value) return ''
+  return SIGNING_MODE_LABELS[value.toUpperCase()] ?? value.replaceAll('_', ' ')
+}
+
+export function signatureStatusLabel(value: string | null | undefined): string {
+  if (!value) return 'Belum ditandatangani'
+  return SIGNATURE_STATUS_LABELS[value.toUpperCase()] ?? value.replaceAll('_', ' ')
+}
+
+export function documentModuleLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  const key = value.toLowerCase()
+  if (DOCUMENT_MODULE_LABELS[key]) return DOCUMENT_MODULE_LABELS[key]
+  return key
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}

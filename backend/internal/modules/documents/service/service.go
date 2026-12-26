@@ -870,6 +870,200 @@ func (s *Service) hasRole(actor domain.ActorContext, codes ...string) bool {
 	return false
 }
 
+func (s *Service) isHRDScopedRole(actor domain.ActorContext) bool {
+	for _, role := range actor.Roles {
+		code := strings.ToUpper(strings.TrimSpace(role))
+		if code == "HR_MGR" || code == "HRD" || strings.HasPrefix(code, "HR_") || code == "HO_MANAGER" {
+			return true
+		}
+	}
+	return false
+}
+
+// canOperateSharedDevice ensures SHARED_DEVICE signing is only allowed for an
+// operator with the document module permission, HRD, or Admin role.
+func (s *Service) canOperateSharedDevice(ctx context.Context, actor domain.ActorContext, docType *domain.DocumentType) bool {
+	if actor.UserID == "" {
+		return false
+	}
+	if s.hasRole(actor, "SUPER_ADMIN") || s.isHRDScopedRole(actor) {
+		return true
+	}
+	perms := []string{"documents:signature:manage"}
+	if docType != nil && strings.TrimSpace(docType.RequiredPermission) != "" {
+		perms = append(perms, docType.RequiredPermission)
+	}
+	return s.hasAnyPermission(ctx, actor, perms...)
+}
+
+// canAssignSignatory authorizes signer assignment for PENDING slots: the
+// snapshot creator, a holder of the document required permission (or signature
+// manage), or HRD/Admin scoped roles.
+func (s *Service) canAssignSignatory(ctx context.Context, actor domain.ActorContext, snap *domain.Snapshot, docType *domain.DocumentType) bool {
+	if actor.UserID == "" {
+		return false
+	}
+	if snap != nil && snap.IssuedBy != nil && strings.TrimSpace(*snap.IssuedBy) == actor.UserID {
+		return true
+	}
+	if s.hasRole(actor, "SUPER_ADMIN") || s.isHRDScopedRole(actor) {
+		return true
+	}
+	perms := []string{"documents:signature:manage"}
+	if docType != nil && strings.TrimSpace(docType.RequiredPermission) != "" {
+		perms = append(perms, docType.RequiredPermission)
+	}
+	return s.hasAnyPermission(ctx, actor, perms...)
+}
+
+func pendingSeedsFromTemplate(tpl *domain.RenderedTemplate) []domain.PendingSlotSeed {
+	if tpl == nil {
+		return nil
+	}
+	seeds := make([]domain.PendingSlotSeed, 0, len(tpl.Signatories))
+	for _, sg := range tpl.Signatories {
+		seeds = append(seeds, domain.PendingSlotSeed{
+			SlotKey:    sg.SlotKey,
+			SignerName: strings.TrimSpace(sg.SignerName),
+			SignerRole: strings.TrimSpace(sg.RoleHint),
+		})
+	}
+	return seeds
+}
+
+func (s *Service) ensureSnapshotSlotsTx(ctx context.Context, exec dbtx.DBTX, snap *domain.Snapshot, tpl *domain.RenderedTemplate) error {
+	if snap == nil || tpl == nil || !tpl.IsNeedSign || len(tpl.Signatories) == 0 {
+		return nil
+	}
+	return s.repo.EnsurePendingSlots(ctx, exec, snap.ID, pendingSeedsFromTemplate(tpl))
+}
+
+// ensureSnapshotSlotsLazy safely initializes PENDING rows for legacy snapshots
+// that were created before Fase 2A. Existing terminal rows are never touched.
+func (s *Service) ensureSnapshotSlotsLazy(ctx context.Context, snap *domain.Snapshot) error {
+	if snap == nil {
+		return nil
+	}
+	var tpl domain.RenderedTemplate
+	if err := json.Unmarshal(snap.RenderedTemplate, &tpl); err != nil {
+		return nil
+	}
+	if !tpl.IsNeedSign || len(tpl.Signatories) == 0 {
+		return nil
+	}
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.ensureSnapshotSlotsTx(ctx, tx, snap, &tpl); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func completionFromSignatures(tpl *domain.RenderedTemplate, signatures []domain.SignatureRecord) domain.SignatureCompletionSummary {
+	summary := domain.SignatureCompletionSummary{CompletionStatus: "COMPLETE"}
+	if tpl == nil || !tpl.IsNeedSign || len(tpl.Signatories) == 0 {
+		return summary
+	}
+	bySlot := make(map[string]domain.SignatureRecord, len(signatures))
+	for _, sig := range signatures {
+		bySlot[sig.SlotKey] = sig
+	}
+	for _, slot := range tpl.Signatories {
+		status := "PENDING"
+		if sig, ok := bySlot[slot.SlotKey]; ok && strings.TrimSpace(sig.SignatureStatus) != "" {
+			status = strings.ToUpper(strings.TrimSpace(sig.SignatureStatus))
+		}
+		switch status {
+		case "SIGNED":
+			summary.SignedCount++
+		case "REFUSED_TO_SIGN":
+			summary.RefusedCount++
+		default:
+			summary.PendingCount++
+		}
+		if slot.IsRequired && status != "SIGNED" {
+			summary.RequiredRemaining++
+		}
+	}
+	if summary.RequiredRemaining == 0 && summary.PendingCount == 0 {
+		summary.CompletionStatus = "COMPLETE"
+	} else if summary.SignedCount > 0 || summary.RefusedCount > 0 {
+		summary.CompletionStatus = "PARTIAL"
+	} else {
+		summary.CompletionStatus = "PENDING"
+	}
+	return summary
+}
+
+func applyCompletionSummary(resp *domain.RenderResponse) {
+	if resp == nil {
+		return
+	}
+	summary := completionFromSignatures(&resp.ResolvedTemplate, resp.Signatures)
+	resp.PendingCount = summary.PendingCount
+	resp.SignedCount = summary.SignedCount
+	resp.RefusedCount = summary.RefusedCount
+	resp.RequiredRemaining = summary.RequiredRemaining
+	resp.CompletionStatus = summary.CompletionStatus
+	resp.CompletionSummary = &summary
+}
+
+func (s *Service) attachSignatures(ctx context.Context, resp *domain.RenderResponse, snap *domain.Snapshot, lazyInit bool) error {
+	if resp == nil || snap == nil {
+		applyCompletionSummary(resp)
+		return nil
+	}
+	if lazyInit {
+		if err := s.ensureSnapshotSlotsLazy(ctx, snap); err != nil {
+			return err
+		}
+	}
+	sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), snap.ID)
+	if err != nil {
+		return err
+	}
+	s.enrichCapturedByNames(ctx, sigs)
+	resp.Signatures = sigs
+	applyCompletionSummary(resp)
+	return nil
+}
+
+func (s *Service) enrichCapturedByNames(ctx context.Context, sigs []domain.SignatureRecord) {
+	cache := make(map[string]string)
+	for i := range sigs {
+		if sigs[i].CapturedByUserID == nil || strings.TrimSpace(*sigs[i].CapturedByUserID) == "" {
+			continue
+		}
+		uid := strings.TrimSpace(*sigs[i].CapturedByUserID)
+		if name, ok := cache[uid]; ok {
+			sigs[i].CapturedByName = name
+			continue
+		}
+		name := ""
+		if displayName, err := s.repo.GetUserDisplayName(ctx, s.repo.DB(), uid); err == nil {
+			name = strings.TrimSpace(displayName)
+		}
+		cache[uid] = name
+		sigs[i].CapturedByName = name
+	}
+}
+
+func normalizePageLimit(page, limit, defaultLimit, maxLimit int) (int, int) {
+	if page <= 0 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	return page, limit
+}
+
 // enforceOwnership implements the row-level ownership guard for HR/Attendance
 // documents: regular employees may only access documents belonging to
 // themselves; HR/Attendance approvers and global roles follow branch scope.
@@ -1125,12 +1319,33 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 		return nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
 	}
 	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
+	assignedBypass := false
+	if err != nil && errors.Is(err, ErrForbidden) && actor.UserID != "" {
+		if ok, okErr := s.repo.IsAssignedSignerForSource(ctx, s.repo.DB(), actor.UserID, docTypeCode, sourceRef); okErr == nil && ok {
+			dt, dtErr := s.repo.GetTypeByCode(ctx, s.repo.DB(), docTypeCode)
+			if dtErr == nil {
+				if pr, okProv := s.registry.Get(dt.Code); okProv {
+					docType, p, err = dt, pr, nil
+					assignedBypass = true
+				}
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if err := s.enforceOwnership(ctx, actor, docType, sourceRef); err != nil {
-		return nil, err
+	if ownErr := s.enforceOwnership(ctx, actor, docType, sourceRef); ownErr != nil && !assignedBypass {
+		if errors.Is(ownErr, ErrForbidden) && actor.UserID != "" {
+			if ok, okErr := s.repo.IsAssignedSignerForSource(ctx, s.repo.DB(), actor.UserID, docTypeCode, sourceRef); okErr == nil && ok {
+				assignedBypass = true
+			} else {
+				return nil, ownErr
+			}
+		} else {
+			return nil, ownErr
+		}
 	}
+	_ = assignedBypass
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
 		mode = "live"
@@ -1170,8 +1385,8 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 			VerificationURL:  meta.VerificationURL,
 			IsCopy:           true,
 		}
-		if sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), snap.ID); err == nil {
-			resp.Signatures = sigs
+		if err := s.attachSignatures(ctx, resp, snap, true); err != nil {
+			return nil, err
 		}
 		applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
 		return resp, nil
@@ -1203,9 +1418,11 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 		meta := snapshotMeta(snap, s.verificationURL(snap.VerificationToken), false)
 		resp.SnapshotMeta = meta
 		resp.VerificationURL = meta.VerificationURL
-		if sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), snap.ID); err == nil {
-			resp.Signatures = sigs
+		if err := s.attachSignatures(ctx, resp, snap, true); err != nil {
+			return nil, err
 		}
+	} else {
+		applyCompletionSummary(resp)
 	}
 	applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
 	return resp, nil
@@ -1268,8 +1485,8 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 			VerificationURL:  meta.VerificationURL,
 			IsCopy:           false,
 		}
-		if sigs, err := s.repo.ListSignaturesBySnapshot(ctx, s.repo.DB(), existing.ID); err == nil {
-			resp.Signatures = sigs
+		if err := s.attachSignatures(ctx, resp, existing, true); err != nil {
+			return nil, err
 		}
 		applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
 		return resp, nil
@@ -1312,6 +1529,9 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 		}
 		return nil, err
 	}
+	if err := s.ensureSnapshotSlotsTx(ctx, tx, snap, &rendered); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -1324,6 +1544,9 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext,
 		SnapshotMeta:     meta,
 		VerificationURL:  meta.VerificationURL,
 		IsCopy:           false,
+	}
+	if err := s.attachSignatures(ctx, resp, snap, false); err != nil {
+		return nil, err
 	}
 	applyCostGuard(docType.Code, actor, &resp.Data, resp, docType)
 	return resp, nil
@@ -1410,11 +1633,23 @@ func (s *Service) AuditAccess(ctx context.Context, actor domain.ActorContext, ip
 	return tx.Commit(ctx)
 }
 
+func cleanOptionalString(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := strings.TrimSpace(*p)
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
 // RecordSignature persists one signatory status (SIGNED, REFUSED_TO_SIGN or
-// PENDING) for an existing snapshot, validating the slot against the frozen
-// template and writing the audit trail in the same transaction. No signature
-// image upload is performed in Fase 1B.
-func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext, snapshotID string, in domain.RecordSignatureInput) (*domain.SignatureRecord, error) {
+// PENDING) for an ACTIVE snapshot, validating the slot against the frozen
+// template, enforcing SELF_DEVICE vs SHARED_DEVICE authorization, locking
+// terminal slots, and writing the audit trail in the same transaction.
+// Fase 2A records capture_method = 'NONE' (no image capture yet).
+func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext, snapshotID string, in domain.RecordSignatureInput, ipHash ...string) (*domain.SignatureRecord, error) {
 	actor = s.resolveActor(ctx, actor)
 	snapshotID = strings.TrimSpace(snapshotID)
 	if snapshotID == "" {
@@ -1427,8 +1662,8 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if err != nil {
 		return nil, err
 	}
-	if snap.VerificationStatus == "REVOKED" {
-		return nil, fmt.Errorf("%w: snapshot yang telah dibatalkan tidak dapat ditandatangani", ErrInvalidState)
+	if snap.VerificationStatus != "ACTIVE" {
+		return nil, fmt.Errorf("%w: hanya snapshot berstatus ACTIVE yang dapat ditandatangani", ErrInvalidState)
 	}
 	docType, err := s.repo.GetTypeByCode(ctx, s.repo.DB(), snap.DocumentTypeCode)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -1437,8 +1672,17 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if err != nil {
 		return nil, err
 	}
-	if err := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); err != nil {
-		return nil, err
+	mode := strings.ToUpper(strings.TrimSpace(in.SigningMode))
+	if mode == "" {
+		mode = "SHARED_DEVICE"
+	}
+	if mode != "SELF_DEVICE" && mode != "SHARED_DEVICE" {
+		return nil, fmt.Errorf("%w: mode tanda tangan harus SELF_DEVICE atau SHARED_DEVICE", ErrInvalidInput)
+	}
+	if mode == "SHARED_DEVICE" {
+		if err := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); err != nil {
+			return nil, err
+		}
 	}
 	var renderedTpl domain.RenderedTemplate
 	if err := json.Unmarshal(snap.RenderedTemplate, &renderedTpl); err != nil {
@@ -1461,44 +1705,106 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	default:
 		return nil, fmt.Errorf("%w: status tanda tangan harus SIGNED, REFUSED_TO_SIGN, atau PENDING", ErrInvalidInput)
 	}
-	signerName := strings.TrimSpace(in.SignerName)
-	if signerName == "" {
-		signerName = strings.TrimSpace(slot.SignerName)
-	}
-	if signerName == "" {
-		signerName = strings.TrimSpace(actor.Username)
-	}
-	if signerName == "" {
-		return nil, fmt.Errorf("%w: nama penanda tangan wajib diisi", ErrInvalidInput)
-	}
-	consent := true
-	if in.ConsentAccepted != nil {
-		consent = *in.ConsentAccepted
-	}
-	signerRole := strings.TrimSpace(in.SignerRole)
-	if signerRole == "" {
-		signerRole = strings.TrimSpace(slot.RoleHint)
-	}
-	var signerUserID *string
-	if actor.UserID != "" {
-		uid := actor.UserID
-		signerUserID = &uid
-	}
-	record := domain.SignatureRecord{
-		SnapshotID:      snap.ID,
-		SlotKey:         slotKey,
-		SignerUserID:    signerUserID,
-		SignerName:      signerName,
-		SignerRole:      signerRole,
-		SignatureStatus: status,
-		ConsentAccepted: consent,
-		Notes:           strings.TrimSpace(in.Notes),
+	notes := strings.TrimSpace(in.Notes)
+	if status == "REFUSED_TO_SIGN" && notes == "" {
+		return nil, fmt.Errorf("%w: alasan penolakan tanda tangan wajib diisi", ErrInvalidInput)
 	}
 	tx, err := s.repo.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := s.ensureSnapshotSlotsTx(ctx, tx, snap, &renderedTpl); err != nil {
+		return nil, err
+	}
+	existing, err := s.repo.GetSignatureBySlotForUpdate(ctx, tx, snap.ID, slotKey)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s belum terdaftar", ErrNotFound, slotKey)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if existing.SignatureStatus == "SIGNED" || existing.SignatureStatus == "REFUSED_TO_SIGN" {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s sudah terkunci dengan status %s", ErrInvalidState, slotKey, existing.SignatureStatus)
+	}
+
+	assigned := existing.AssignedUserID
+	var signerUserID, capturedByUserID *string
+	if mode == "SELF_DEVICE" {
+		if assigned == nil || strings.TrimSpace(*assigned) == "" || actor.UserID == "" || strings.TrimSpace(*assigned) != actor.UserID {
+			return nil, fmt.Errorf("%w: mode perangkat sendiri hanya untuk penanda tangan yang ditugaskan", ErrForbidden)
+		}
+		uid := actor.UserID
+		signerUserID = &uid
+		capturedByUserID = &uid
+	} else {
+		if !s.canOperateSharedDevice(ctx, actor, docType) {
+			return nil, fmt.Errorf("%w: Anda tidak berwenang merekam tanda tangan di perangkat bersama", ErrForbidden)
+		}
+		if actor.UserID != "" {
+			uid := actor.UserID
+			capturedByUserID = &uid
+		}
+		signerUserID = assigned
+	}
+
+	consent := false
+	if in.ConsentAccepted != nil {
+		consent = *in.ConsentAccepted
+	}
+	if status == "SIGNED" && renderedTpl.IsNeedConsent && !consent {
+		return nil, fmt.Errorf("%w: persetujuan penanda tangan wajib dicentang sebelum menandatangani", ErrInvalidInput)
+	}
+
+	signerName := strings.TrimSpace(existing.SignerName)
+	if signerName == "" {
+		signerName = strings.TrimSpace(slot.SignerName)
+	}
+	if signerName == "" {
+		signerName = strings.TrimSpace(in.SignerName)
+	}
+	if signerName == "" && assigned != nil && strings.TrimSpace(*assigned) != "" {
+		if opt, optErr := s.repo.GetSignerUserByID(ctx, tx, *assigned); optErr == nil && opt != nil {
+			signerName = strings.TrimSpace(opt.FullName)
+		}
+	}
+	if signerName == "" && mode == "SELF_DEVICE" {
+		signerName = strings.TrimSpace(actor.Username)
+	}
+	if signerName == "" {
+		return nil, fmt.Errorf("%w: nama penanda tangan wajib diisi", ErrInvalidInput)
+	}
+	signerRole := strings.TrimSpace(existing.SignerRole)
+	if signerRole == "" {
+		signerRole = strings.TrimSpace(slot.RoleHint)
+	}
+	if signerRole == "" {
+		signerRole = strings.TrimSpace(in.SignerRole)
+	}
+	ip := ""
+	if len(ipHash) > 0 {
+		ip = strings.TrimSpace(ipHash[0])
+	}
+	var ipPtr *string
+	if ip != "" {
+		ipPtr = &ip
+	}
+	captureMethod := "NONE"
+	record := domain.SignatureRecord{
+		SnapshotID:       snap.ID,
+		SlotKey:          slotKey,
+		SignerUserID:     signerUserID,
+		AssignedUserID:   assigned,
+		CapturedByUserID: capturedByUserID,
+		SigningMode:      mode,
+		CaptureMethod:    &captureMethod,
+		SignerName:       signerName,
+		SignerRole:       signerRole,
+		SignatureStatus:  status,
+		ConsentAccepted:  consent,
+		ActorIPHash:      ipPtr,
+		Notes:            notes,
+	}
 	saved, err := s.repo.UpsertSignature(ctx, tx, record)
 	if err != nil {
 		return nil, err
@@ -1508,15 +1814,189 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if actor.UserID != "" {
 		actorPtr = &actor.UserID
 	}
-	note := "Status tanda tangan slot " + slotKey + " dicatat sebagai " + status
-	if strings.TrimSpace(in.Notes) != "" {
-		note += ": " + strings.TrimSpace(in.Notes)
+	note := "Status tanda tangan slot " + slotKey + " dicatat sebagai " + status + " (" + mode + ")"
+	if notes != "" {
+		note += ": " + notes
 	}
 	if err := s.repo.InsertAccessLog(ctx, tx, domain.AccessLogInput{
 		DocumentTypeCode:  docType.Code,
 		SourceDocumentRef: &ref,
 		SnapshotID:        &snap.ID,
 		Action:            "SIGNATURE_RECORD",
+		ActorUserID:       actorPtr,
+		ActorIPHash:       ipPtr,
+		Notes:             &note,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	loaded := []domain.SignatureRecord{*saved}
+	s.enrichCapturedByNames(ctx, loaded)
+	saved = &loaded[0]
+	return saved, nil
+}
+
+// AssignSignatory updates the signer of a PENDING slot on an ACTIVE snapshot.
+// It validates internal employees/users or allows manual external signers,
+// never mutates content_sha256, and writes SIGNER_ASSIGNED in the same tx.
+func (s *Service) AssignSignatory(ctx context.Context, actor domain.ActorContext, snapshotID, slotKey string, in domain.AssignSignatoryInput) (*domain.SignatureRecord, error) {
+	actor = s.resolveActor(ctx, actor)
+	snapshotID = strings.TrimSpace(snapshotID)
+	slotKey = strings.TrimSpace(slotKey)
+	if snapshotID == "" || slotKey == "" {
+		return nil, fmt.Errorf("%w: snapshot dan slot penanda tangan wajib dipilih", ErrInvalidInput)
+	}
+	snap, err := s.repo.GetSnapshotByID(ctx, s.repo.DB(), snapshotID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if snap.VerificationStatus != "ACTIVE" {
+		return nil, fmt.Errorf("%w: penanda tangan hanya dapat ditetapkan pada snapshot ACTIVE", ErrInvalidState)
+	}
+	docType, err := s.repo.GetTypeByCode(ctx, s.repo.DB(), snap.DocumentTypeCode)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !s.canAssignSignatory(ctx, actor, snap, docType) {
+		return nil, fmt.Errorf("%w: Anda tidak berwenang menetapkan penanda tangan dokumen ini", ErrForbidden)
+	}
+	if err := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); err != nil {
+		return nil, err
+	}
+	var renderedTpl domain.RenderedTemplate
+	if err := json.Unmarshal(snap.RenderedTemplate, &renderedTpl); err != nil {
+		return nil, fmt.Errorf("parse rendered template snapshot: %w", err)
+	}
+	var slot *domain.RenderedSignatory
+	for i := range renderedTpl.Signatories {
+		if renderedTpl.Signatories[i].SlotKey == slotKey {
+			slot = &renderedTpl.Signatories[i]
+			break
+		}
+	}
+	if slot == nil {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s tidak tersedia pada template snapshot", ErrInvalidInput, slotKey)
+	}
+	source := strings.ToUpper(strings.TrimSpace(slot.SignerSource))
+	employeeID := cleanOptionalString(in.EmployeeID)
+	assignedUserID := cleanOptionalString(in.AssignedUserID)
+
+	tx, err := s.repo.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.ensureSnapshotSlotsTx(ctx, tx, snap, &renderedTpl); err != nil {
+		return nil, err
+	}
+	existing, err := s.repo.GetSignatureBySlotForUpdate(ctx, tx, snap.ID, slotKey)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s belum terdaftar", ErrNotFound, slotKey)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if existing.SignatureStatus == "SIGNED" || existing.SignatureStatus == "REFUSED_TO_SIGN" {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s sudah terkunci dengan status %s", ErrInvalidState, slotKey, existing.SignatureStatus)
+	}
+
+	var resolved *domain.SignerOption
+	if assignedUserID != nil {
+		opt, lookupErr := s.repo.GetSignerUserByID(ctx, tx, *assignedUserID)
+		if errors.Is(lookupErr, repository.ErrNotFound) {
+			return nil, fmt.Errorf("%w: akun pengguna penanda tangan tidak ditemukan atau nonaktif", ErrInvalidInput)
+		}
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if opt.EmployeeID != "" && !opt.IsActive {
+			return nil, fmt.Errorf("%w: karyawan penanda tangan tidak aktif", ErrInvalidInput)
+		}
+		resolved = opt
+	}
+	if employeeID != nil {
+		opt, lookupErr := s.repo.GetSignerEmployeeByID(ctx, tx, *employeeID)
+		if errors.Is(lookupErr, repository.ErrNotFound) {
+			return nil, fmt.Errorf("%w: karyawan penanda tangan tidak ditemukan", ErrInvalidInput)
+		}
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if !opt.IsActive {
+			return nil, fmt.Errorf("%w: karyawan penanda tangan tidak aktif", ErrInvalidInput)
+		}
+		if resolved != nil && assignedUserID != nil && opt.UserID != nil && strings.TrimSpace(*opt.UserID) != strings.TrimSpace(*assignedUserID) {
+			return nil, fmt.Errorf("%w: akun pengguna tidak sesuai dengan karyawan yang dipilih", ErrInvalidInput)
+		}
+		resolved = opt
+		if assignedUserID == nil && opt.HasERPAccount && opt.UserID != nil {
+			v := strings.TrimSpace(*opt.UserID)
+			if v != "" {
+				assignedUserID = &v
+			}
+		}
+	}
+
+	manualAllowed := source == "VENDOR" || source == "COURIER" || source == "PATIENT" ||
+		source == "MANUAL" || source == "RECEIVER" || source == "WITNESS"
+	if resolved == nil && assignedUserID == nil && !manualAllowed {
+		return nil, fmt.Errorf("%w: penanda tangan internal wajib memilih karyawan atau pengguna ERP aktif", ErrInvalidInput)
+	}
+
+	signerName := strings.TrimSpace(in.SignerName)
+	if signerName == "" && resolved != nil {
+		signerName = strings.TrimSpace(resolved.FullName)
+	}
+	if signerName == "" {
+		signerName = strings.TrimSpace(existing.SignerName)
+	}
+	if signerName == "" {
+		return nil, fmt.Errorf("%w: nama penanda tangan wajib diisi", ErrInvalidInput)
+	}
+	signerRole := strings.TrimSpace(in.SignerRole)
+	if signerRole == "" && resolved != nil {
+		if strings.TrimSpace(resolved.PositionName) != "" {
+			signerRole = strings.TrimSpace(resolved.PositionName)
+		} else {
+			signerRole = strings.TrimSpace(resolved.RoleBadge)
+		}
+	}
+	if signerRole == "" {
+		signerRole = strings.TrimSpace(existing.SignerRole)
+	}
+	if signerRole == "" {
+		signerRole = strings.TrimSpace(slot.RoleHint)
+	}
+
+	saved, err := s.repo.UpdateSignatureAssignment(ctx, tx, snap.ID, slotKey, assignedUserID, signerName, signerRole)
+	if errors.Is(err, repository.ErrInvalidState) {
+		return nil, fmt.Errorf("%w: slot tanda tangan %s sudah terkunci", ErrInvalidState, slotKey)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ref := snap.SourceDocumentRef
+	var actorPtr *string
+	if actor.UserID != "" {
+		actorPtr = &actor.UserID
+	}
+	note := "Penanda tangan slot " + slotKey + " ditetapkan kepada " + signerName
+	if signerRole != "" {
+		note += " (" + signerRole + ")"
+	}
+	if err := s.repo.InsertAccessLog(ctx, tx, domain.AccessLogInput{
+		DocumentTypeCode:  docType.Code,
+		SourceDocumentRef: &ref,
+		SnapshotID:        &snap.ID,
+		Action:            "SIGNER_ASSIGNED",
 		ActorUserID:       actorPtr,
 		Notes:             &note,
 	}); err != nil {
@@ -1526,6 +2006,54 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 		return nil, err
 	}
 	return saved, nil
+}
+
+// SearchSigners returns compact active signer candidates for the AJAX select.
+func (s *Service) SearchSigners(ctx context.Context, actor domain.ActorContext, f domain.SignerSearchFilter) ([]domain.SignerOption, int64, error) {
+	actor = s.resolveActor(ctx, actor)
+	if actor.UserID == "" {
+		return nil, 0, ErrForbidden
+	}
+	if s.permissions != nil {
+		allowed := s.hasAnyPermission(ctx, actor,
+			"documents:template:read", "documents:signature:manage",
+			"hr:employee:read", "hr:self:read", "attendance:self:read")
+		if !allowed {
+			return nil, 0, fmt.Errorf("%w: Anda tidak memiliki akses ke pencarian penanda tangan", ErrForbidden)
+		}
+	}
+	page, limit := normalizePageLimit(f.Page, f.Limit, 15, 50)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset == 0 && page > 1 {
+		offset = (page - 1) * limit
+	}
+	if f.Offset > 0 {
+		page = offset/limit + 1
+	}
+	f.Page = page
+	f.Limit = limit
+	f.Offset = offset
+	return s.repo.SearchSigners(ctx, s.repo.DB(), f)
+}
+
+// ListPendingSignatures returns the current user's PENDING slots in ACTIVE
+// snapshots, with anti-leak metadata only.
+func (s *Service) ListPendingSignatures(ctx context.Context, actor domain.ActorContext, f domain.PendingSignatureFilter) ([]domain.PendingSignatureItem, int64, int64, int, int, error) {
+	actor = s.resolveActor(ctx, actor)
+	if actor.UserID == "" {
+		return nil, 0, 0, 0, 0, ErrForbidden
+	}
+	page, limit := normalizePageLimit(f.Page, f.Limit, 15, 100)
+	f.Page = page
+	f.Limit = limit
+	items, total, required, err := s.repo.ListPendingSignaturesByUser(ctx, s.repo.DB(), actor.UserID, f)
+	if err != nil {
+		return nil, 0, 0, page, limit, err
+	}
+	return items, total, required, page, limit, nil
 }
 
 // -----------------------------------------------------------------------------
@@ -1999,6 +2527,7 @@ func snapshotMeta(s *domain.Snapshot, verificationURL string, isCopy bool) *doma
 		LastPrintedAt:      s.LastPrintedAt,
 		IsCopy:             isCopy,
 		ContentSHA256:      s.ContentSHA256,
+		IssuedBy:           s.IssuedBy,
 	}
 }
 

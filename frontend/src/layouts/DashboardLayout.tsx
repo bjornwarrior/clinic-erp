@@ -284,8 +284,12 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
     {
       id: 'documents',
       label: 'Dokumen Digital',
-      anyOf: ['documents:template:read'],
       items: [
+        {
+          to: '/documents/pending-signatures',
+          label: 'Tanda Tangan Saya',
+          icon: ClipboardList,
+        },
         {
           to: '/settings/document-templates',
           label: 'Master Template Dokumen',
@@ -589,12 +593,12 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-4 backdrop-blur-sm sm:px-6">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 backdrop-blur-sm sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] lg:hidden"
+              className="shrink-0 rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] lg:hidden"
               aria-label="Buka menu navigasi"
             >
               <Menu className="h-5 w-5" />
@@ -602,8 +606,8 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
 
             {/* Outlet Context Switcher */}
             {user && (
-              <div className="flex items-center gap-2">
-                <Building2 className="hidden h-4 w-4 text-[var(--primary)] sm:block" />
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Building2 className="hidden h-4 w-4 shrink-0 text-[var(--primary)] sm:block" />
                 <label htmlFor="outlet-switcher" className="sr-only">
                   Pilih Cabang Aktif
                 </label>
@@ -614,7 +618,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
                     const val = e.target.value
                     void setActiveOutletId(val === 'global' ? null : Number(val))
                   }}
-                  className="max-w-[230px] rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none sm:max-w-xs"
+                  className="min-w-0 max-w-[230px] flex-1 truncate rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none sm:max-w-xs sm:flex-none"
                 >
                   {user.has_global_role && <option value="global">Semua Cabang / Kantor Pusat (Global)</option>}
                   {user.accessible_outlets.map((outlet) => (
@@ -627,7 +631,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={toggleTheme}

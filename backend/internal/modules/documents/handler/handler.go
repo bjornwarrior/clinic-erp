@@ -398,11 +398,158 @@ func (h *Handler) RecordSignature(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return response.JSON(c, http.StatusBadRequest, "payload tanda tangan tidak valid", nil)
 	}
-	rec, err := h.service.RecordSignature(c.Request().Context(), actorFromContext(c), c.Param("snapshotId"), req)
+	rec, err := h.service.RecordSignature(c.Request().Context(), actorFromContext(c),
+		c.Param("snapshotId"), req, hashIP(c.RealIP()))
 	if err != nil {
 		return h.writeServiceError(c, err, "gagal mencatat status tanda tangan dokumen")
 	}
 	return response.JSON(c, http.StatusOK, "status tanda tangan dokumen berhasil dicatat", rec)
+}
+
+func parseNonNegativeIntQuery(c echo.Context, name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(c.QueryParam(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, errors.New("parameter " + name + " harus berupa angka tidak negatif")
+	}
+	return v, nil
+}
+
+func (h *Handler) SearchSigners(c echo.Context) error {
+	companyID, err := parseNonNegativeIntQuery(c, "company_id", 0)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	outletID, err := parseNonNegativeIntQuery(c, "outlet_id", 0)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	page, err := parseNonNegativeIntQuery(c, "page", 1)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	if page <= 0 {
+		page = 1
+	}
+	limit, err := parseNonNegativeIntQuery(c, "limit", 15)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	offset, err := parseNonNegativeIntQuery(c, "offset", 0)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	if offset > 0 {
+		page = offset/limit + 1
+	}
+	rawSource := strings.TrimSpace(c.QueryParam("signer_source"))
+	strictRole := strings.EqualFold(rawSource, "HRD")
+	if raw := strings.TrimSpace(c.QueryParam("strict_role")); raw != "" {
+		parsed, parseErr := strconv.ParseBool(raw)
+		if parseErr != nil {
+			return response.JSON(c, http.StatusBadRequest, "parameter strict_role harus berupa boolean", nil)
+		}
+		strictRole = parsed
+	}
+	items, total, err := h.service.SearchSigners(c.Request().Context(), actorFromContext(c), domain.SignerSearchFilter{
+		Query:        c.QueryParam("q"),
+		SignerSource: rawSource,
+		CompanyID:    companyID,
+		OutletID:     outletID,
+		StrictRole:   strictRole,
+		Limit:        limit,
+		Offset:       offset,
+		Page:         page,
+	})
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal mencari penanda tangan")
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = int((total + int64(limit) - 1) / int64(limit))
+	}
+	meta := map[string]any{
+		"page":        page,
+		"limit":       limit,
+		"total_items": total,
+		"total_pages": totalPages,
+		"total":       total,
+	}
+	return response.JSONWithMeta(c, http.StatusOK, "daftar penanda tangan berhasil dimuat", items, meta)
+}
+
+func (h *Handler) AssignSignatory(c echo.Context) error {
+	var req domain.AssignSignatoryInput
+	if err := c.Bind(&req); err != nil {
+		return response.JSON(c, http.StatusBadRequest, "payload penanda tangan tidak valid", nil)
+	}
+	rec, err := h.service.AssignSignatory(c.Request().Context(), actorFromContext(c),
+		c.Param("snapshotId"), c.Param("slotKey"), req)
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal menetapkan penanda tangan dokumen")
+	}
+	return response.JSON(c, http.StatusOK, "penanda tangan dokumen berhasil ditetapkan", rec)
+}
+
+func (h *Handler) ListPendingSignatures(c echo.Context) error {
+	page, err := parseNonNegativeIntQuery(c, "page", 1)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	if page <= 0 {
+		page = 1
+	}
+	limit, err := parseNonNegativeIntQuery(c, "limit", 15)
+	if err != nil {
+		return response.JSON(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	items, total, required, normalizedPage, normalizedLimit, err := h.service.ListPendingSignatures(
+		c.Request().Context(), actorFromContext(c), domain.PendingSignatureFilter{
+			Query:   c.QueryParam("q"),
+			DocType: c.QueryParam("doc_type"),
+			Module:  c.QueryParam("module"),
+			Page:    page,
+			Limit:   limit,
+		})
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat inbox tanda tangan")
+	}
+	totalPages := 0
+	if total > 0 {
+		totalPages = int((total + int64(normalizedLimit) - 1) / int64(normalizedLimit))
+	}
+	optional := total - required
+	if optional < 0 {
+		optional = 0
+	}
+	meta := map[string]any{
+		"page":        normalizedPage,
+		"limit":       normalizedLimit,
+		"total_items": total,
+		"total_pages": totalPages,
+		"total":       total,
+		"summary": domain.PendingSignatureSummary{
+			PendingCount:  total,
+			RequiredCount: required,
+			OptionalCount: optional,
+		},
+	}
+	return response.JSONWithMeta(c, http.StatusOK, "inbox tanda tangan berhasil dimuat", items, meta)
 }
 
 func decodeOptionalJSON(c echo.Context, dst interface{}) error {

@@ -208,6 +208,11 @@ export interface SignatureRecord {
   snapshot_id: string
   slot_key: string
   signer_user_id?: string | null
+  assigned_user_id?: string | null
+  captured_by_user_id?: string | null
+  captured_by_name?: string
+  signing_mode?: 'SELF_DEVICE' | 'SHARED_DEVICE' | string
+  capture_method?: string | null
   signer_name: string
   signer_role?: string
   signature_status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING' | string
@@ -219,10 +224,84 @@ export interface SignatureRecord {
 export interface RecordSignaturePayload {
   slot_key: string
   signature_status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING'
+  signing_mode?: 'SELF_DEVICE' | 'SHARED_DEVICE'
   signer_name?: string
   signer_role?: string
   consent_accepted?: boolean
   notes?: string
+}
+
+export interface SignerOption {
+  employee_id: string
+  user_id: string | null
+  full_name: string
+  employee_number: string
+  position_name: string
+  department_name: string
+  outlet_name: string
+  has_erp_account: boolean
+  role_badge: string
+  is_active: boolean
+}
+
+export interface SignerSearchParams {
+  q?: string
+  signer_source?: string
+  company_id?: number
+  outlet_id?: number
+  strict_role?: boolean
+  limit?: number
+  offset?: number
+  page?: number
+}
+
+export interface AssignSignatoryPayload {
+  assigned_user_id?: string | null
+  employee_id?: string | null
+  signer_name?: string
+  signer_role?: string
+}
+
+export interface PendingSignatureItem {
+  snapshot_id: string
+  document_type_code: string
+  document_type_name: string
+  module: string
+  document_number: string
+  source_document_ref: string
+  slot_key: string
+  slot_label: string
+  is_required: boolean
+  company_name: string
+  outlet_name: string
+  issued_at: string
+  signer_name: string
+  signer_role: string
+}
+
+export interface PendingSignatureSummary {
+  pending_count: number
+  required_count: number
+  optional_count: number
+}
+
+export interface PendingSignatureFilter {
+  q?: string
+  doc_type?: string
+  module?: string
+  page?: number
+  limit?: number
+}
+
+export interface PaginatedResult<T, M = Record<string, unknown>> {
+  items: T[]
+  meta?: (M & {
+    page?: number
+    limit?: number
+    total_items?: number
+    total_pages?: number
+    total?: number
+  }) | null
 }
 
 export interface RenderedTemplate {
@@ -261,6 +340,15 @@ export interface SnapshotMeta {
   last_printed_at?: string | null
   is_copy: boolean
   content_sha256?: string
+  issued_by?: string | null
+}
+
+export interface SignatureCompletionSummary {
+  pending_count: number
+  signed_count: number
+  refused_count: number
+  required_remaining: number
+  completion_status: string
 }
 
 export interface RenderResponse {
@@ -272,6 +360,12 @@ export interface RenderResponse {
   verification_url?: string
   signatures?: SignatureRecord[]
   is_copy: boolean
+  pending_count?: number
+  signed_count?: number
+  refused_count?: number
+  required_remaining?: number
+  completion_status?: string
+  completion_summary?: SignatureCompletionSummary | null
 }
 
 export interface PublicSignatoryItem {

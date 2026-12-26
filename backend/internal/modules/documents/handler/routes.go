@@ -39,12 +39,18 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) *servi
 	g.DELETE("/templates/:id", h.DeleteTemplate, mw.RequirePermission("documents:template:manage"))
 	g.POST("/templates/:id/preview-sample", h.PreviewSample, mw.RequirePermission("documents:template:read"))
 
+	// Fase 2A: signer AJAX search, signatory assignment and pending inbox.
+	g.GET("/signers/search", h.SearchSigners)
+	g.GET("/pending-signatures", h.ListPendingSignatures)
+	g.PUT("/snapshots/:snapshotId/signatories/:slotKey", h.AssignSignatory)
+
 	// Transactional document rendering, snapshots and access audit. Dynamic
-	// per-type permissions are enforced inside the service.
+	// per-type permissions and SELF_DEVICE/SHARED_DEVICE authorization are
+	// enforced inside the service.
 	g.GET("/:docType/:sourceRef/render", h.Render)
 	g.POST("/:docType/:sourceRef/snapshot", h.Snapshot)
 	g.POST("/:docType/:sourceRef/audit-access", h.AuditAccess)
-	g.POST("/snapshots/:snapshotId/signatures", h.RecordSignature, mw.RequirePermission("documents:signature:manage"))
+	g.POST("/snapshots/:snapshotId/signatures", h.RecordSignature)
 
 	return svc
 }

@@ -135,7 +135,8 @@ func (leaveRequestProvider) FetchDocument(ctx context.Context, q dbtx.DBTX, sour
 		),
 		Rows: tableRows,
 		Signatories: map[string]string{
-			"karyawan": employeeName, "atasan": approverName, "hrd": "",
+			"karyawan": employeeName, "atasan": approverName,
+			"hrd": resolveHRDOfficialName(ctx, q, companyID, outletID),
 		},
 		Placeholders: ph,
 	}

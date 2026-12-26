@@ -654,18 +654,24 @@ func (r *Repository) GetSnapshotByID(ctx context.Context, exec DBTX, id string) 
 }
 
 // -----------------------------------------------------------------------------
-// Digital signatures (Fase 1B)
+// Digital signatures (Fase 1B + Fase 2A)
 // -----------------------------------------------------------------------------
 
-const signatureColumns = `SELECT id::text, snapshot_id::text, slot_key, signer_user_id::text,
+const signatureSelectColumns = `id::text, snapshot_id::text, slot_key, signer_user_id::text,
+	assigned_user_id::text, captured_by_user_id::text, signing_mode, capture_method,
 	signer_name, COALESCE(signer_role,''), signature_status, consent_accepted,
-	COALESCE(notes,''), signed_at
+	signature_image_key, NULLIF(BTRIM(signature_sha256), ''), NULLIF(BTRIM(actor_ip_hash), ''),
+	COALESCE(notes,''), signed_at`
+
+const signatureColumns = `SELECT ` + signatureSelectColumns + `
 	FROM documents.document_signatures`
 
 func scanSignature(row interface{ Scan(dest ...any) error }) (*domain.SignatureRecord, error) {
 	var s domain.SignatureRecord
 	if err := row.Scan(&s.ID, &s.SnapshotID, &s.SlotKey, &s.SignerUserID,
+		&s.AssignedUserID, &s.CapturedByUserID, &s.SigningMode, &s.CaptureMethod,
 		&s.SignerName, &s.SignerRole, &s.SignatureStatus, &s.ConsentAccepted,
+		&s.SignatureImageKey, &s.SignatureSHA256, &s.ActorIPHash,
 		&s.Notes, &s.SignedAt); err != nil {
 		return nil, err
 	}
@@ -689,29 +695,405 @@ func (r *Repository) ListSignaturesBySnapshot(ctx context.Context, exec DBTX, sn
 	return out, rows.Err()
 }
 
+// EnsurePendingSlots inserts PENDING rows for every template slot that does not
+// yet have a signature row. ON CONFLICT DO NOTHING guarantees existing SIGNED
+// or REFUSED_TO_SIGN rows are never overwritten and old snapshots can be
+// lazily initialized safely.
+func (r *Repository) EnsurePendingSlots(ctx context.Context, exec DBTX, snapshotID string, slots []domain.PendingSlotSeed) error {
+	for _, slot := range slots {
+		if strings.TrimSpace(slot.SlotKey) == "" {
+			continue
+		}
+		_, err := exec.Exec(ctx, `INSERT INTO documents.document_signatures
+			(snapshot_id, slot_key, signer_name, signer_role, signature_status,
+			 consent_accepted, signing_mode, capture_method)
+			VALUES ($1::uuid, $2, $3, NULLIF($4, ''), 'PENDING', FALSE, 'SHARED_DEVICE', NULL)
+			ON CONFLICT (snapshot_id, slot_key) DO NOTHING`,
+			strings.TrimSpace(snapshotID), strings.TrimSpace(slot.SlotKey),
+			strings.TrimSpace(slot.SignerName), strings.TrimSpace(slot.SignerRole))
+		if err != nil {
+			return fmt.Errorf("inisialisasi slot tanda tangan: %w", err)
+		}
+	}
+	return nil
+}
+
+// IsAssignedSignerForSource reports whether the user has a PENDING assigned
+// slot on an ACTIVE snapshot for the given document source. Used to let an
+// assigned signer open the document from "Tanda Tangan Saya" without
+// weakening normal ownership rules.
+func (r *Repository) IsAssignedSignerForSource(ctx context.Context, exec DBTX, userID, docTypeCode, sourceRef string) (bool, error) {
+	var ok bool
+	err := exec.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM documents.document_signatures ds
+		JOIN documents.document_snapshots s ON s.id = ds.snapshot_id
+		WHERE ds.assigned_user_id = $1::uuid
+		  AND ds.signature_status = 'PENDING'
+		  AND s.verification_status = 'ACTIVE'
+		  AND s.document_type_code = $2
+		  AND s.source_document_ref = $3)`,
+		strings.TrimSpace(userID), strings.ToUpper(strings.TrimSpace(docTypeCode)), strings.TrimSpace(sourceRef)).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("cek penanda tangan tertugaskan: %w", err)
+	}
+	return ok, nil
+}
+
+func (r *Repository) GetSignatureBySlotForUpdate(ctx context.Context, exec DBTX, snapshotID, slotKey string) (*domain.SignatureRecord, error) {
+	row := exec.QueryRow(ctx, signatureColumns+`
+		WHERE snapshot_id = $1::uuid AND slot_key = $2 FOR UPDATE`,
+		strings.TrimSpace(snapshotID), strings.TrimSpace(slotKey))
+	s, err := scanSignature(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kunci slot tanda tangan dokumen: %w", err)
+	}
+	return s, nil
+}
+
+// UpdateSignatureAssignment updates the signer of a PENDING slot, returning
+// the updated row. Returns ErrInvalidState if the slot is already terminal.
+func (r *Repository) UpdateSignatureAssignment(ctx context.Context, exec DBTX, snapshotID, slotKey string, assignedUserID *string, signerName, signerRole string) (*domain.SignatureRecord, error) {
+	row := exec.QueryRow(ctx, `UPDATE documents.document_signatures
+		SET assigned_user_id = NULLIF($3, '')::uuid,
+		    signer_name = $4,
+		    signer_role = NULLIF($5, '')
+		WHERE snapshot_id = $1::uuid AND slot_key = $2 AND signature_status = 'PENDING'
+		RETURNING `+signatureSelectColumns,
+		strings.TrimSpace(snapshotID), strings.TrimSpace(slotKey),
+		ptrString(assignedUserID), strings.TrimSpace(signerName), strings.TrimSpace(signerRole))
+	s, err := scanSignature(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrInvalidState
+	}
+	if err != nil {
+		return nil, fmt.Errorf("tetapkan penanda tangan slot: %w", err)
+	}
+	return s, nil
+}
+
 // UpsertSignature inserts or updates one signatory slot for a snapshot.
 func (r *Repository) UpsertSignature(ctx context.Context, exec DBTX, in domain.SignatureRecord) (*domain.SignatureRecord, error) {
+	mode := strings.TrimSpace(in.SigningMode)
+	if mode == "" {
+		mode = "SHARED_DEVICE"
+	}
 	row := exec.QueryRow(ctx, `INSERT INTO documents.document_signatures
-		(snapshot_id, slot_key, signer_user_id, signer_name, signer_role, signature_status, consent_accepted, notes, signed_at)
-		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), CURRENT_TIMESTAMP)
+		(snapshot_id, slot_key, signer_user_id, assigned_user_id, captured_by_user_id,
+		 signing_mode, capture_method, signature_sha256, actor_ip_hash,
+		 signer_name, signer_role, signature_status, consent_accepted,
+		 signature_image_key, notes, signed_at)
+		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid,
+		 $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''),
+		 $10, NULLIF($11, ''), $12, $13,
+		 NULLIF($14, ''), NULLIF($15, ''), CURRENT_TIMESTAMP)
 		ON CONFLICT (snapshot_id, slot_key) DO UPDATE SET
 			signer_user_id = EXCLUDED.signer_user_id,
+			assigned_user_id = EXCLUDED.assigned_user_id,
+			captured_by_user_id = EXCLUDED.captured_by_user_id,
+			signing_mode = EXCLUDED.signing_mode,
+			capture_method = EXCLUDED.capture_method,
+			signature_sha256 = EXCLUDED.signature_sha256,
+			actor_ip_hash = EXCLUDED.actor_ip_hash,
 			signer_name = EXCLUDED.signer_name,
 			signer_role = EXCLUDED.signer_role,
 			signature_status = EXCLUDED.signature_status,
 			consent_accepted = EXCLUDED.consent_accepted,
+			signature_image_key = EXCLUDED.signature_image_key,
 			notes = EXCLUDED.notes,
 			signed_at = CURRENT_TIMESTAMP
-		RETURNING id::text, snapshot_id::text, slot_key, signer_user_id::text,
-			signer_name, COALESCE(signer_role,''), signature_status, consent_accepted,
-			COALESCE(notes,''), signed_at`,
-		in.SnapshotID, in.SlotKey, ptrString(in.SignerUserID), in.SignerName, in.SignerRole,
-		in.SignatureStatus, in.ConsentAccepted, in.Notes)
+		RETURNING `+signatureSelectColumns,
+		in.SnapshotID, in.SlotKey, ptrString(in.SignerUserID), ptrString(in.AssignedUserID),
+		ptrString(in.CapturedByUserID), mode, ptrString(in.CaptureMethod),
+		ptrString(in.SignatureSHA256), ptrString(in.ActorIPHash),
+		in.SignerName, in.SignerRole, in.SignatureStatus, in.ConsentAccepted,
+		ptrString(in.SignatureImageKey), in.Notes)
 	s, err := scanSignature(row)
 	if err != nil {
 		return nil, fmt.Errorf("simpan tanda tangan dokumen: %w", err)
 	}
 	return s, nil
+}
+
+// -----------------------------------------------------------------------------
+// Signer search, assignment lookup & pending-signatures inbox (Fase 2A)
+// -----------------------------------------------------------------------------
+
+const signerBaseCTE = `WITH roles AS (
+	SELECT ur.user_id,
+		STRING_AGG(r.code, ',' ORDER BY r.code) AS role_codes,
+		BOOL_OR(r.code ILIKE 'HR%' OR r.name ILIKE '%HR%' OR r.name ILIKE '%People%'
+			OR r.name ILIKE '%SDM%' OR r.name ILIKE '%Sumber Daya Manusia%') AS has_hr_role
+	FROM iam.user_roles ur
+	JOIN iam.roles r ON r.id = ur.role_id
+	WHERE r.is_active = TRUE
+	GROUP BY ur.user_id
+), perms AS (
+	SELECT ur.user_id,
+		BOOL_OR(p.code IN (
+			'hr:employee:create','hr:employee:read','hr:employee:update','hr:employee:delete',
+			'hr:pii:read','hr:pii:update','hr:compensation:update','hr:organization:manage',
+			'hr:organization:read','hr:employee:offboard','hr:payroll:manage','hr:medical:read'
+		)) AS has_hr_perm
+	FROM iam.user_roles ur
+	JOIN iam.role_permissions rp ON rp.role_id = ur.role_id
+	JOIN iam.permissions p ON p.id = rp.permission_id
+	GROUP BY ur.user_id
+), base AS (
+	SELECT e.id AS employee_id,
+		CASE WHEN u.id IS NOT NULL AND u.is_active = TRUE AND u.deleted_at IS NULL THEN u.id END AS user_id,
+		e.full_name,
+		e.employee_number,
+		COALESCE(jp.name, '') AS position_name,
+		COALESCE(d.name, '') AS department_name,
+		COALESCE(o.name, '') AS outlet_name,
+		(u.id IS NOT NULL AND u.is_active = TRUE AND u.deleted_at IS NULL) AS has_erp_account,
+		(e.is_active AND UPPER(COALESCE(e.employment_status, 'ACTIVE'))
+			NOT IN ('RESIGNED', 'TERMINATED', 'INACTIVE')) AS is_active,
+		COALESCE(u.username, '') AS username,
+		COALESCE(u.email, '') AS email,
+		COALESCE(er.role_codes, '') AS role_codes,
+		COALESCE(er.has_hr_role, FALSE) AS has_hr_role,
+		COALESCE(ep.has_hr_perm, FALSE) AS has_hr_perm,
+		(COALESCE(jp.name, '') ILIKE '%HR%' OR COALESCE(jp.name, '') ILIKE '%People%'
+			OR COALESCE(jp.name, '') ILIKE '%SDM%' OR COALESCE(d.name, '') ILIKE '%HR%'
+			OR COALESCE(d.name, '') ILIKE '%People%' OR COALESCE(d.name, '') ILIKE '%SDM%') AS has_hr_position,
+		(
+			COALESCE(er.role_codes, '') ~ '(^|,)(DOCTOR|THERAPIST|PERAWAT|APOTEKER)(,|$)'
+			OR EXISTS (
+				SELECT 1 FROM hr.medical_practitioner_details mpd
+				WHERE mpd.employee_id = e.id AND (mpd.is_doctor = TRUE OR mpd.is_therapist = TRUE)
+			)
+			OR COALESCE(jp.name, '') ILIKE '%Doctor%' OR COALESCE(jp.name, '') ILIKE '%Dokter%'
+			OR COALESCE(jp.name, '') ILIKE '%Therapist%' OR COALESCE(jp.name, '') ILIKE '%Terapis%'
+			OR COALESCE(jp.name, '') ILIKE '%Perawat%' OR COALESCE(jp.name, '') ILIKE '%Apoteker%'
+		) AS is_clinical,
+		(
+			CASE WHEN COALESCE(er.has_hr_role, FALSE)
+				OR COALESCE(jp.name, '') ILIKE '%HR%' OR COALESCE(jp.name, '') ILIKE '%People%'
+				OR COALESCE(jp.name, '') ILIKE '%SDM%' OR COALESCE(d.name, '') ILIKE '%HR%'
+				OR COALESCE(d.name, '') ILIKE '%People%' OR COALESCE(d.name, '') ILIKE '%SDM%'
+				OR COALESCE(ep.has_hr_perm, FALSE)
+			THEN 'HRD'
+			WHEN COALESCE(er.role_codes, '') ILIKE '%BRANCH_MGR%' THEN 'Kepala Cabang'
+			WHEN COALESCE(jp.name, '') ILIKE '%Doctor%' OR COALESCE(jp.name, '') ILIKE '%Dokter%' THEN 'Dokter'
+			WHEN COALESCE(jp.name, '') ILIKE '%Therapist%' OR COALESCE(jp.name, '') ILIKE '%Terapis%' THEN 'Terapis'
+			WHEN COALESCE(jp.name, '') ILIKE '%Perawat%' THEN 'Perawat'
+			WHEN COALESCE(jp.name, '') ILIKE '%Apoteker%' THEN 'Apoteker'
+			WHEN COALESCE(er.role_codes, '') ILIKE '%FINANCE_MGR%' THEN 'Keuangan'
+			WHEN COALESCE(jp.name, '') <> '' THEN jp.name
+			ELSE 'Karyawan'
+			END
+		) AS role_badge
+	FROM hr.employees e
+	LEFT JOIN LATERAL (
+		SELECT ea.position_id, ea.outlet_id
+		FROM hr.employee_assignments ea
+		WHERE ea.employee_id = e.id AND ea.is_active = TRUE
+		ORDER BY ea.is_primary DESC, ea.effective_from DESC NULLS LAST, ea.id
+		LIMIT 1
+	) a ON TRUE
+	LEFT JOIN hr.job_positions jp ON jp.id = a.position_id
+	LEFT JOIN master.departments d ON d.id = jp.department_id
+	LEFT JOIN master.outlets o ON o.id = COALESCE(a.outlet_id, e.home_outlet_id)
+	LEFT JOIN iam.users u ON u.id = e.user_id
+	LEFT JOIN roles er ON er.user_id = e.user_id
+	LEFT JOIN perms ep ON ep.user_id = e.user_id
+)`
+
+func scanSignerOption(row interface{ Scan(dest ...any) error }) (*domain.SignerOption, error) {
+	var s domain.SignerOption
+	if err := row.Scan(&s.EmployeeID, &s.UserID, &s.FullName, &s.EmployeeNumber,
+		&s.PositionName, &s.DepartmentName, &s.OutletName, &s.HasERPAccount,
+		&s.RoleBadge, &s.IsActive); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (r *Repository) SearchSigners(ctx context.Context, exec DBTX, f domain.SignerSearchFilter) ([]domain.SignerOption, int64, error) {
+	q := strings.TrimSpace(f.Query)
+	source := strings.ToUpper(strings.TrimSpace(f.SignerSource))
+	rows, err := exec.Query(ctx, signerBaseCTE+`
+		SELECT employee_id::text, user_id::text, full_name, employee_number,
+			position_name, department_name, outlet_name, has_erp_account, role_badge, is_active,
+			COUNT(*) OVER() AS total_count
+		FROM base
+		WHERE is_active = TRUE
+		  AND ($1 = '' OR full_name ILIKE '%' || $1 || '%'
+		       OR employee_number ILIKE '%' || $1 || '%'
+		       OR position_name ILIKE '%' || $1 || '%'
+		       OR department_name ILIKE '%' || $1 || '%'
+		       OR username ILIKE '%' || $1 || '%'
+		       OR email ILIKE '%' || $1 || '%')
+		  AND ($3 <= 0 OR EXISTS (
+		       SELECT 1 FROM hr.employees e2 WHERE e2.id = base.employee_id AND e2.company_id = $3))
+		  AND ($4 <= 0 OR EXISTS (
+		       SELECT 1 FROM hr.employees e3
+		       LEFT JOIN LATERAL (
+		         SELECT ea.outlet_id FROM hr.employee_assignments ea
+		         WHERE ea.employee_id = e3.id AND ea.is_active = TRUE
+		         ORDER BY ea.is_primary DESC, ea.effective_from DESC NULLS LAST, ea.id LIMIT 1
+		       ) a3 ON TRUE
+		       WHERE e3.id = base.employee_id
+		         AND COALESCE(a3.outlet_id, e3.home_outlet_id, 0) = $4))
+		  AND ($5 = FALSE OR $2 <> 'HRD' OR (is_clinical = FALSE AND (has_hr_role OR has_hr_perm OR has_hr_position)))
+		ORDER BY
+		  CASE WHEN $2 = 'HRD' THEN (is_clinical = FALSE AND (has_hr_role OR has_hr_perm OR has_hr_position)) END DESC NULLS LAST,
+		  full_name, employee_id
+		LIMIT $6 OFFSET $7`,
+		q, source, f.CompanyID, f.OutletID, f.StrictRole, f.Limit, f.Offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("cari penanda tangan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.SignerOption, 0)
+	var total int64
+	for rows.Next() {
+		var s domain.SignerOption
+		var rowTotal int64
+		if err := rows.Scan(&s.EmployeeID, &s.UserID, &s.FullName, &s.EmployeeNumber,
+			&s.PositionName, &s.DepartmentName, &s.OutletName, &s.HasERPAccount,
+			&s.RoleBadge, &s.IsActive, &rowTotal); err != nil {
+			return nil, 0, err
+		}
+		if total == 0 {
+			total = rowTotal
+		}
+		out = append(out, s)
+	}
+	return out, total, rows.Err()
+}
+
+func (r *Repository) GetSignerEmployeeByID(ctx context.Context, exec DBTX, employeeID string) (*domain.SignerOption, error) {
+	row := exec.QueryRow(ctx, signerBaseCTE+`
+		SELECT employee_id::text, user_id::text, full_name, employee_number,
+			position_name, department_name, outlet_name, has_erp_account, role_badge, is_active
+		FROM base WHERE employee_id = $1::uuid`, strings.TrimSpace(employeeID))
+	s, err := scanSignerOption(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("validasi karyawan penanda tangan: %w", err)
+	}
+	return s, nil
+}
+
+func (r *Repository) GetSignerUserByID(ctx context.Context, exec DBTX, userID string) (*domain.SignerOption, error) {
+	row := exec.QueryRow(ctx, signerBaseCTE+`
+		SELECT employee_id::text, user_id::text, full_name, employee_number,
+			position_name, department_name, outlet_name, has_erp_account, role_badge, is_active
+		FROM base WHERE user_id = $1::uuid AND has_erp_account = TRUE LIMIT 1`, strings.TrimSpace(userID))
+	s, err := scanSignerOption(row)
+	if err == nil {
+		return s, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("validasi pengguna penanda tangan: %w", err)
+	}
+	var fullName, username string
+	err = exec.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(full_name),''), username), username
+		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL`,
+		strings.TrimSpace(userID)).Scan(&fullName, &username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("validasi pengguna penanda tangan: %w", err)
+	}
+	uid := strings.TrimSpace(userID)
+	return &domain.SignerOption{
+		UserID: &uid, FullName: fullName, HasERPAccount: true,
+		RoleBadge: "Pengguna ERP", IsActive: true,
+	}, nil
+}
+
+// GetUserDisplayName resolves the active operator account display name
+// (iam.users.full_name), independent from any linked employee profile name.
+func (r *Repository) GetUserDisplayName(ctx context.Context, exec DBTX, userID string) (string, error) {
+	var name string
+	err := exec.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(full_name), ''), username)
+		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL`,
+		strings.TrimSpace(userID)).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("ambil nama operator: %w", err)
+	}
+	return strings.TrimSpace(name), nil
+}
+
+func (r *Repository) ListPendingSignaturesByUser(ctx context.Context, exec DBTX, userID string, f domain.PendingSignatureFilter) ([]domain.PendingSignatureItem, int64, int64, error) {
+	q := strings.TrimSpace(f.Query)
+	docType := strings.ToUpper(strings.TrimSpace(f.DocType))
+	module := strings.TrimSpace(f.Module)
+	offset := (f.Page - 1) * f.Limit
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := exec.Query(ctx, `WITH base AS (
+		SELECT s.id AS snapshot_id, s.document_type_code, dt.name AS document_type_name, dt.module,
+			s.document_number, s.source_document_ref, ds.slot_key,
+			COALESCE(slot.slot_label, ds.slot_key) AS slot_label,
+			COALESCE(slot.is_required, FALSE) AS is_required,
+			COALESCE(s.rendered_data->'company'->>'name', '') AS company_name,
+			COALESCE(s.rendered_data->'outlet'->>'name', '') AS outlet_name,
+			s.issued_at, ds.signer_name, COALESCE(ds.signer_role, '') AS signer_role
+		FROM documents.document_signatures ds
+		JOIN documents.document_snapshots s ON s.id = ds.snapshot_id
+		JOIN documents.document_types dt ON dt.code = s.document_type_code
+		LEFT JOIN LATERAL (
+			SELECT elem->>'label' AS slot_label,
+				COALESCE((elem->>'is_required')::boolean, FALSE) AS is_required
+			FROM jsonb_array_elements(COALESCE(s.rendered_template->'signatories', '[]'::jsonb)) elem
+			WHERE elem->>'slot_key' = ds.slot_key
+			LIMIT 1
+		) slot ON TRUE
+		WHERE ds.assigned_user_id = $1::uuid
+		  AND ds.signature_status = 'PENDING'
+		  AND s.verification_status = 'ACTIVE'
+		  AND ($2 = '' OR s.document_number ILIKE '%' || $2 || '%'
+		       OR s.source_document_ref ILIKE '%' || $2 || '%'
+		       OR dt.name ILIKE '%' || $2 || '%'
+		       OR ds.signer_name ILIKE '%' || $2 || '%'
+		       OR COALESCE(slot.slot_label, ds.slot_key) ILIKE '%' || $2 || '%')
+		  AND ($3 = '' OR s.document_type_code = $3)
+		  AND ($4 = '' OR dt.module = $4)
+	)
+	SELECT snapshot_id::text, document_type_code, document_type_name, module,
+		document_number, source_document_ref, slot_key, slot_label, is_required,
+		company_name, outlet_name, issued_at, signer_name, signer_role,
+		COUNT(*) OVER() AS total_count,
+		COUNT(*) FILTER (WHERE is_required) OVER() AS required_total
+	FROM base
+	ORDER BY issued_at DESC, slot_key
+	LIMIT $5 OFFSET $6`, strings.TrimSpace(userID), q, docType, module, f.Limit, offset)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("ambil inbox tanda tangan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.PendingSignatureItem, 0)
+	var total, requiredTotal int64
+	for rows.Next() {
+		var it domain.PendingSignatureItem
+		var rowTotal, rowRequired int64
+		if err := rows.Scan(&it.SnapshotID, &it.DocumentTypeCode, &it.DocumentTypeName, &it.Module,
+			&it.DocumentNumber, &it.SourceDocumentRef, &it.SlotKey, &it.SlotLabel,
+			&it.IsRequired, &it.CompanyName, &it.OutletName, &it.IssuedAt,
+			&it.SignerName, &it.SignerRole, &rowTotal, &rowRequired); err != nil {
+			return nil, 0, 0, err
+		}
+		if total == 0 {
+			total = rowTotal
+			requiredTotal = rowRequired
+		}
+		out = append(out, it)
+	}
+	return out, total, requiredTotal, rows.Err()
 }
 
 // -----------------------------------------------------------------------------

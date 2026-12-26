@@ -1,4 +1,5 @@
 export { DocumentActionMenu } from './DocumentActionMenu'
+export { DocumentPendingSignaturesPage } from './DocumentPendingSignaturesPage'
 export { DocumentPreviewModal } from './DocumentPreviewModal'
 export { DocumentSheet, DocumentSheetFrame } from './DocumentSheet'
 export { DocumentTemplatesPage } from './DocumentTemplatesPage'

@@ -268,42 +268,143 @@ type SnapshotMeta struct {
 	LastPrintedAt      *time.Time `json:"last_printed_at,omitempty"`
 	IsCopy             bool       `json:"is_copy"`
 	ContentSHA256      string     `json:"content_sha256,omitempty"`
+	IssuedBy           *string    `json:"issued_by,omitempty"`
+}
+
+// SignatureCompletionSummary is the slot completeness summary returned on
+// document render responses.
+type SignatureCompletionSummary struct {
+	PendingCount      int    `json:"pending_count"`
+	SignedCount       int    `json:"signed_count"`
+	RefusedCount      int    `json:"refused_count"`
+	RequiredRemaining int    `json:"required_remaining"`
+	CompletionStatus  string `json:"completion_status"`
 }
 
 // RenderResponse is the unified render/snapshot/preview response.
 type RenderResponse struct {
-	DocumentType     DocumentType           `json:"document_type"`
-	ResolvedTemplate RenderedTemplate       `json:"resolved_template"`
-	Data             NormalizedDocumentData `json:"data"`
-	CopyText         string                 `json:"copy_text"`
-	SnapshotMeta     *SnapshotMeta          `json:"snapshot_meta,omitempty"`
-	VerificationURL  string                 `json:"verification_url,omitempty"`
-	Signatures       []SignatureRecord      `json:"signatures,omitempty"`
-	IsCopy           bool                   `json:"is_copy"`
+	DocumentType      DocumentType                `json:"document_type"`
+	ResolvedTemplate  RenderedTemplate            `json:"resolved_template"`
+	Data              NormalizedDocumentData      `json:"data"`
+	CopyText          string                      `json:"copy_text"`
+	SnapshotMeta      *SnapshotMeta               `json:"snapshot_meta,omitempty"`
+	VerificationURL   string                      `json:"verification_url,omitempty"`
+	Signatures        []SignatureRecord           `json:"signatures,omitempty"`
+	IsCopy            bool                        `json:"is_copy"`
+	PendingCount      int                         `json:"pending_count"`
+	SignedCount       int                         `json:"signed_count"`
+	RefusedCount      int                         `json:"refused_count"`
+	RequiredRemaining int                         `json:"required_remaining"`
+	CompletionStatus  string                      `json:"completion_status"`
+	CompletionSummary *SignatureCompletionSummary `json:"completion_summary,omitempty"`
 }
 
 // SignatureRecord is one row of documents.document_signatures.
 type SignatureRecord struct {
-	ID              string    `json:"id"`
-	SnapshotID      string    `json:"snapshot_id"`
-	SlotKey         string    `json:"slot_key"`
-	SignerUserID    *string   `json:"signer_user_id,omitempty"`
-	SignerName      string    `json:"signer_name"`
-	SignerRole      string    `json:"signer_role,omitempty"`
-	SignatureStatus string    `json:"signature_status"`
-	ConsentAccepted bool      `json:"consent_accepted"`
-	Notes           string    `json:"notes,omitempty"`
-	SignedAt        time.Time `json:"signed_at"`
+	ID                string    `json:"id"`
+	SnapshotID        string    `json:"snapshot_id"`
+	SlotKey           string    `json:"slot_key"`
+	SignerUserID      *string   `json:"signer_user_id,omitempty"`
+	AssignedUserID    *string   `json:"assigned_user_id,omitempty"`
+	CapturedByUserID  *string   `json:"captured_by_user_id,omitempty"`
+	CapturedByName    string    `json:"captured_by_name,omitempty"`
+	SigningMode       string    `json:"signing_mode"`
+	CaptureMethod     *string   `json:"capture_method,omitempty"`
+	SignerName        string    `json:"signer_name"`
+	SignerRole        string    `json:"signer_role,omitempty"`
+	SignatureStatus   string    `json:"signature_status"`
+	ConsentAccepted   bool      `json:"consent_accepted"`
+	SignatureImageKey *string   `json:"-"`
+	SignatureSHA256   *string   `json:"signature_sha256,omitempty"`
+	ActorIPHash       *string   `json:"-"`
+	Notes             string    `json:"notes,omitempty"`
+	SignedAt          time.Time `json:"signed_at"`
 }
 
 // RecordSignatureInput is the payload for recording a signatory status.
 type RecordSignatureInput struct {
 	SlotKey         string `json:"slot_key"`
 	SignatureStatus string `json:"signature_status"`
+	SigningMode     string `json:"signing_mode"`
 	SignerName      string `json:"signer_name"`
 	SignerRole      string `json:"signer_role"`
 	ConsentAccepted *bool  `json:"consent_accepted"`
 	Notes           string `json:"notes"`
+}
+
+// AssignSignatoryInput is the payload for PUT /snapshots/:id/signatories/:slotKey.
+type AssignSignatoryInput struct {
+	AssignedUserID *string `json:"assigned_user_id"`
+	EmployeeID     *string `json:"employee_id"`
+	SignerName     string  `json:"signer_name"`
+	SignerRole     string  `json:"signer_role"`
+}
+
+// SignerOption is one compact AJAX signer-search result (anti excess PII).
+type SignerOption struct {
+	EmployeeID     string  `json:"employee_id"`
+	UserID         *string `json:"user_id"`
+	FullName       string  `json:"full_name"`
+	EmployeeNumber string  `json:"employee_number"`
+	PositionName   string  `json:"position_name"`
+	DepartmentName string  `json:"department_name"`
+	OutletName     string  `json:"outlet_name"`
+	HasERPAccount  bool    `json:"has_erp_account"`
+	RoleBadge      string  `json:"role_badge"`
+	IsActive       bool    `json:"is_active"`
+}
+
+// SignerSearchFilter holds the validated AJAX signer-search query parameters.
+type SignerSearchFilter struct {
+	Query        string
+	SignerSource string
+	CompanyID    int
+	OutletID     int
+	StrictRole   bool
+	Limit        int
+	Offset       int
+	Page         int
+}
+
+// PendingSignatureItem is the anti-leak inbox row for "Tanda Tangan Saya".
+type PendingSignatureItem struct {
+	SnapshotID        string    `json:"snapshot_id"`
+	DocumentTypeCode  string    `json:"document_type_code"`
+	DocumentTypeName  string    `json:"document_type_name"`
+	Module            string    `json:"module"`
+	DocumentNumber    string    `json:"document_number"`
+	SourceDocumentRef string    `json:"source_document_ref"`
+	SlotKey           string    `json:"slot_key"`
+	SlotLabel         string    `json:"slot_label"`
+	IsRequired        bool      `json:"is_required"`
+	CompanyName       string    `json:"company_name"`
+	OutletName        string    `json:"outlet_name"`
+	IssuedAt          time.Time `json:"issued_at"`
+	SignerName        string    `json:"signer_name"`
+	SignerRole        string    `json:"signer_role"`
+}
+
+// PendingSignatureFilter holds the inbox filter/pagination parameters.
+type PendingSignatureFilter struct {
+	Query   string
+	DocType string
+	Module  string
+	Page    int
+	Limit   int
+}
+
+// PendingSignatureSummary is returned in the inbox pagination metadata.
+type PendingSignatureSummary struct {
+	PendingCount  int64 `json:"pending_count"`
+	RequiredCount int64 `json:"required_count"`
+	OptionalCount int64 `json:"optional_count"`
+}
+
+// PendingSlotSeed is one slot initialized to PENDING on snapshot creation.
+type PendingSlotSeed struct {
+	SlotKey    string
+	SignerName string
+	SignerRole string
 }
 
 // AccessLogInput is one audit row in documents.document_access_logs.
