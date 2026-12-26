@@ -85,6 +85,8 @@ func resolveHRDOfficialName(ctx context.Context, q dbtx.DBTX, companyID, outletI
 		LEFT JOIN iam.users u ON u.id = e.user_id AND u.is_active = TRUE AND u.deleted_at IS NULL
 		WHERE e.is_active = TRUE
 		  AND UPPER(COALESCE(e.employment_status,'ACTIVE')) NOT IN ('RESIGNED','TERMINATED','INACTIVE')
+		  AND u.id IS NOT NULL
+		  AND u.user_type = 'INTERNAL'
 		  AND ($1 <= 0 OR e.company_id = $1)
 	)
 	SELECT full_name,

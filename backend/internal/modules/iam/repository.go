@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,9 +45,29 @@ var allowedUserSortColumns = map[string]string{
 	"full_name":     "u.full_name",
 	"username":      "u.username",
 	"email":         "u.email",
+	"user_type":     "u.user_type",
 	"last_login_at": "u.last_login_at",
 	"created_at":    "u.created_at",
 }
+
+const linkedEmployeeJoinSQL = `LEFT JOIN LATERAL (
+	SELECT e.id::text AS id, e.full_name, e.employee_number, e.is_active,
+	       COALESCE(jp.name, '') AS position_name,
+	       COALESCE(o.name, '') AS outlet_name
+	FROM hr.employees e
+	LEFT JOIN LATERAL (
+		SELECT ea.position_id, ea.outlet_id
+		FROM hr.employee_assignments ea
+		WHERE ea.employee_id = e.id AND ea.is_active = TRUE
+		ORDER BY ea.is_primary DESC, ea.effective_from DESC NULLS LAST, ea.id
+		LIMIT 1
+	) a ON TRUE
+	LEFT JOIN hr.job_positions jp ON jp.id = a.position_id
+	LEFT JOIN master.outlets o ON o.id = COALESCE(a.outlet_id, e.home_outlet_id)
+	WHERE e.user_id = u.id
+	ORDER BY e.is_active DESC, e.created_at ASC
+	LIMIT 1
+) le ON TRUE`
 
 // IsSessionActive validates that the session row is unrevoked, unexpired, within idle timeout,
 // and belongs to an active non-deleted user. Also updates last_used_at (throttled at 1 minute).
@@ -301,7 +322,13 @@ func (r *Repository) ListRoles(ctx context.Context, filter RoleListFilter) ([]Ro
 	query := `
 		SELECT
 			r.id, r.code, r.name, r.data_scope, r.max_active_sessions,
-			r.description, r.is_system, r.is_active, r.created_at, r.updated_at,
+			r.description, r.is_system, r.is_active,
+			EXISTS (
+				SELECT 1 FROM iam.role_permissions rpi
+				JOIN iam.permissions pi ON pi.id = rpi.permission_id
+				WHERE rpi.role_id = r.id AND pi.module IN ('iam','hr','purchasing','accounting')
+			) AS is_internal,
+			r.created_at, r.updated_at,
 			COUNT(DISTINCT CASE WHEN u.deleted_at IS NULL THEN ur.user_id END)::int AS user_count,
 			COUNT(DISTINCT rp.permission_id)::int AS permission_count
 		FROM iam.roles r
@@ -323,7 +350,7 @@ func (r *Repository) ListRoles(ctx context.Context, filter RoleListFilter) ([]Ro
 		var item RoleSummary
 		if scanErr := rows.Scan(
 			&item.ID, &item.Code, &item.Name, &item.DataScope, &item.MaxActiveSessions,
-			&item.Description, &item.IsSystem, &item.IsActive, &item.CreatedAt, &item.UpdatedAt,
+			&item.Description, &item.IsSystem, &item.IsActive, &item.IsInternal, &item.CreatedAt, &item.UpdatedAt,
 			&item.UserCount, &item.PermissionCount,
 		); scanErr != nil {
 			return nil, scanErr
@@ -345,7 +372,15 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 		limit = 100
 	}
 	offset := (page - 1) * limit
-	escapedSearch := queryutil.EscapeLikePattern(filter.Search)
+	escapedSearch := queryutil.EscapeLikePattern(strings.TrimSpace(filter.Search))
+	userType := strings.ToUpper(strings.TrimSpace(filter.UserType))
+	linkStatus := strings.ToUpper(strings.TrimSpace(filter.LinkStatus))
+	if userType == "" {
+		userType = ""
+	}
+	if linkStatus == "" {
+		linkStatus = ""
+	}
 
 	defaultDir := "DESC"
 	if filter.SortOrder != "" {
@@ -353,25 +388,41 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 	}
 	sortCol, sortDir := queryutil.SanitizeSort(filter.SortBy, defaultDir, allowedUserSortColumns, "u.created_at")
 
-	var totalItems int64
-	if err := r.db.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM iam.users u
+	whereSQL := `
 		WHERE u.deleted_at IS NULL
 		  AND (
 			$1 = ''
 			OR u.full_name ILIKE '%' || $1 || '%' ESCAPE '\'
 			OR u.username ILIKE '%' || $1 || '%' ESCAPE '\'
 			OR u.email ILIKE '%' || $1 || '%' ESCAPE '\'
+			OR EXISTS (
+				SELECT 1 FROM hr.employees se
+				WHERE se.user_id = u.id
+				  AND (
+					se.full_name ILIKE '%' || $1 || '%' ESCAPE '\'
+					OR se.employee_number ILIKE '%' || $1 || '%' ESCAPE '\'
+				  )
+			)
 		  )
 		  AND ($2::boolean IS NULL OR u.is_active = $2::boolean)
-	`, escapedSearch, filter.IsActive).Scan(&totalItems); err != nil {
+		  AND ($3 = '' OR u.user_type = $3)
+		  AND (
+			$4 = ''
+			OR ($4 = 'LINKED' AND EXISTS (SELECT 1 FROM hr.employees le2 WHERE le2.user_id = u.id))
+			OR ($4 = 'UNLINKED' AND NOT EXISTS (SELECT 1 FROM hr.employees le3 WHERE le3.user_id = u.id))
+		  )`
+
+	var totalItems int64
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM iam.users u `+whereSQL,
+		escapedSearch, filter.IsActive, userType, linkStatus).Scan(&totalItems); err != nil {
 		return nil, response.PaginationMeta{}, fmt.Errorf("count users: %w", err)
 	}
 
 	query := `
 		SELECT
 			u.id::text, u.username, u.email, u.phone, u.full_name,
+			u.user_type, u.external_party_type, u.external_party_ref,
+			le.id, le.full_name, le.employee_number, le.position_name, le.outlet_name, le.is_active,
 			u.is_active, u.must_change_password, u.last_login_at, u.created_at,
 			(
 				SELECT COUNT(*)::int
@@ -379,22 +430,16 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 				WHERE us.user_id = u.id
 				  AND us.revoked_at IS NULL
 				  AND us.expires_at > NOW()
-				  AND us.last_used_at > NOW() - make_interval(hours => $5)
+				  AND us.last_used_at > NOW() - make_interval(hours => $7)
 			) AS active_session_count
 		FROM iam.users u
-		WHERE u.deleted_at IS NULL
-		  AND (
-			$1 = ''
-			OR u.full_name ILIKE '%' || $1 || '%' ESCAPE '\'
-			OR u.username ILIKE '%' || $1 || '%' ESCAPE '\'
-			OR u.email ILIKE '%' || $1 || '%' ESCAPE '\'
-		  )
-		  AND ($2::boolean IS NULL OR u.is_active = $2::boolean)
+		` + linkedEmployeeJoinSQL + `
+		` + whereSQL + `
 		ORDER BY ` + sortCol + ` ` + sortDir + `, u.id ASC
-		LIMIT $3 OFFSET $4
+		LIMIT $5 OFFSET $6
 	`
 
-	rows, err := r.db.Query(ctx, query, escapedSearch, filter.IsActive, limit, offset, idleTimeoutHours)
+	rows, err := r.db.Query(ctx, query, escapedSearch, filter.IsActive, userType, linkStatus, limit, offset, idleTimeoutHours)
 	if err != nil {
 		return nil, response.PaginationMeta{}, fmt.Errorf("query users: %w", err)
 	}
@@ -406,13 +451,18 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 
 	for rows.Next() {
 		var item UserListItem
+		var leID, leFullName, leEmployeeNumber, lePositionName, leOutletName *string
+		var leIsActive *bool
 		if scanErr := rows.Scan(
 			&item.ID, &item.Username, &item.Email, &item.Phone, &item.FullName,
+			&item.UserType, &item.ExternalPartyType, &item.ExternalPartyRef,
+			&leID, &leFullName, &leEmployeeNumber, &lePositionName, &leOutletName, &leIsActive,
 			&item.IsActive, &item.MustChangePassword, &item.LastLoginAt, &item.CreatedAt,
 			&item.ActiveSessionCount,
 		); scanErr != nil {
 			return nil, response.PaginationMeta{}, scanErr
 		}
+		item.LinkedEmployee = buildLinkedEmployee(leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leIsActive)
 		item.Roles = make([]UserRoleBadge, 0)
 		idxByID[item.ID] = len(users)
 		users = append(users, item)
@@ -457,6 +507,141 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 	}
 
 	return users, response.PaginationMeta{
+		Page:       page,
+		Limit:      limit,
+		TotalItems: totalItems,
+		TotalPages: totalPages,
+	}, nil
+}
+
+func buildLinkedEmployee(id, fullName, employeeNumber, positionName, outletName *string, isActive *bool) *LinkedEmployee {
+	if id == nil || strings.TrimSpace(*id) == "" {
+		return nil
+	}
+	deref := func(v *string) string {
+		if v == nil {
+			return ""
+		}
+		return strings.TrimSpace(*v)
+	}
+	active := false
+	if isActive != nil {
+		active = *isActive
+	}
+	return &LinkedEmployee{
+		ID:             strings.TrimSpace(*id),
+		FullName:       deref(fullName),
+		EmployeeNumber: deref(employeeNumber),
+		PositionName:   deref(positionName),
+		OutletName:     deref(outletName),
+		IsActive:       active,
+	}
+}
+
+// SearchEmployees returns compact active employee candidates for linking an
+// INTERNAL user account. Sensitive PII is never selected.
+func (r *Repository) SearchEmployees(ctx context.Context, filter EmployeeSearchFilter) ([]EmployeeSearchItem, response.PaginationMeta, error) {
+	page := filter.Page
+	if page < 1 {
+		page = 1
+	}
+	limit := filter.Limit
+	if limit < 1 {
+		limit = 15
+	} else if limit > 50 {
+		limit = 50
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset == 0 && page > 1 {
+		offset = (page - 1) * limit
+	}
+	if offset > 0 {
+		page = offset/limit + 1
+	}
+
+	search := queryutil.EscapeLikePattern(strings.TrimSpace(filter.Query))
+	var includeUserID *string
+	if trimmed := strings.TrimSpace(filter.IncludeUserID); trimmed != "" {
+		includeUserID = &trimmed
+	}
+
+	activeSQL := `e.is_active = TRUE AND UPPER(COALESCE(e.employment_status, 'ACTIVE')) NOT IN ('RESIGNED', 'TERMINATED', 'RETIRED', 'INACTIVE')`
+	whereSQL := `
+		WHERE (` + activeSQL + ` OR ($3::uuid IS NOT NULL AND e.user_id = $3::uuid))
+		  AND ($2::boolean = FALSE OR e.user_id IS NULL OR ($3::uuid IS NOT NULL AND e.user_id = $3::uuid))
+		  AND (
+			$1 = ''
+			OR e.full_name ILIKE '%' || $1 || '%' ESCAPE '\'
+			OR e.employee_number ILIKE '%' || $1 || '%' ESCAPE '\'
+			OR COALESCE(e.email, '') ILIKE '%' || $1 || '%' ESCAPE '\'
+			OR COALESCE(u.email, '') ILIKE '%' || $1 || '%' ESCAPE '\'
+		  )`
+
+	fromSQL := `
+		FROM hr.employees e
+		LEFT JOIN LATERAL (
+			SELECT ea.position_id, ea.outlet_id
+			FROM hr.employee_assignments ea
+			WHERE ea.employee_id = e.id AND ea.is_active = TRUE
+			ORDER BY ea.is_primary DESC, ea.effective_from DESC NULLS LAST, ea.id
+			LIMIT 1
+		) a ON TRUE
+		LEFT JOIN hr.job_positions jp ON jp.id = a.position_id
+		LEFT JOIN master.departments d ON d.id = jp.department_id
+		LEFT JOIN master.outlets o ON o.id = COALESCE(a.outlet_id, e.home_outlet_id)
+		LEFT JOIN iam.users u ON u.id = e.user_id AND u.deleted_at IS NULL
+		` + whereSQL
+
+	var totalItems int64
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) `+fromSQL, search, filter.UnlinkedOnly, includeUserID).Scan(&totalItems); err != nil {
+		return nil, response.PaginationMeta{}, fmt.Errorf("count employee candidates: %w", err)
+	}
+
+	query := `
+		SELECT e.id::text, e.full_name, e.employee_number,
+		       COALESCE(jp.name, ''), COALESCE(d.name, ''), COALESCE(o.name, ''),
+		       (` + activeSQL + `),
+		       e.user_id::text, u.username, u.email,
+		       COUNT(*) OVER() AS total_count
+		` + fromSQL + `
+		ORDER BY e.full_name ASC, e.employee_number ASC, e.id ASC
+		LIMIT $4 OFFSET $5`
+
+	rows, err := r.db.Query(ctx, query, search, filter.UnlinkedOnly, includeUserID, limit, offset)
+	if err != nil {
+		return nil, response.PaginationMeta{}, fmt.Errorf("search employees: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]EmployeeSearchItem, 0)
+	for rows.Next() {
+		var item EmployeeSearchItem
+		var rowTotal int64
+		if scanErr := rows.Scan(
+			&item.EmployeeID, &item.FullName, &item.EmployeeNumber,
+			&item.PositionName, &item.DepartmentName, &item.OutletName,
+			&item.IsActive, &item.LinkedUserID, &item.LinkedUsername, &item.LinkedEmail,
+			&rowTotal,
+		); scanErr != nil {
+			return nil, response.PaginationMeta{}, scanErr
+		}
+		if totalItems == 0 {
+			totalItems = rowTotal
+		}
+		items = append(items, item)
+	}
+	if rows.Err() != nil {
+		return nil, response.PaginationMeta{}, rows.Err()
+	}
+
+	totalPages := int((totalItems + int64(limit) - 1) / int64(limit))
+	if totalPages == 0 {
+		totalPages = 1
+	}
+	return items, response.PaginationMeta{
 		Page:       page,
 		Limit:      limit,
 		TotalItems: totalItems,

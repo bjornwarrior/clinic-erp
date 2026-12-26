@@ -931,9 +931,9 @@ const signerBaseCTE = `WITH roles AS (
 	LEFT JOIN hr.job_positions jp ON jp.id = a.position_id
 	LEFT JOIN master.departments d ON d.id = jp.department_id
 	LEFT JOIN master.outlets o ON o.id = COALESCE(a.outlet_id, e.home_outlet_id)
-	LEFT JOIN iam.users u ON u.id = e.user_id
-	LEFT JOIN roles er ON er.user_id = e.user_id
-	LEFT JOIN perms ep ON ep.user_id = e.user_id
+	LEFT JOIN iam.users u ON u.id = e.user_id AND u.user_type = 'INTERNAL'
+	LEFT JOIN roles er ON er.user_id = u.id
+	LEFT JOIN perms ep ON ep.user_id = u.id
 )`
 
 func scanSignerOption(row interface{ Scan(dest ...any) error }) (*domain.SignerOption, error) {
@@ -1029,7 +1029,8 @@ func (r *Repository) GetSignerUserByID(ctx context.Context, exec DBTX, userID st
 	}
 	var fullName, username string
 	err = exec.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(full_name),''), username), username
-		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL`,
+		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL
+		  AND user_type = 'INTERNAL'`,
 		strings.TrimSpace(userID)).Scan(&fullName, &username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1049,7 +1050,8 @@ func (r *Repository) GetSignerUserByID(ctx context.Context, exec DBTX, userID st
 func (r *Repository) GetUserDisplayName(ctx context.Context, exec DBTX, userID string) (string, error) {
 	var name string
 	err := exec.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(full_name), ''), username)
-		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL`,
+		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL
+		  AND user_type = 'INTERNAL'`,
 		strings.TrimSpace(userID)).Scan(&name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound

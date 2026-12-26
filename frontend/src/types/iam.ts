@@ -1,4 +1,38 @@
 export type DataScope = 'GLOBAL' | 'OUTLET' | 'SELF'
+export type UserType = 'INTERNAL' | 'EXTERNAL'
+export type LinkStatus = 'LINKED' | 'UNLINKED'
+export type ExternalPartyType = 'VENDOR' | 'COURIER' | 'AUDITOR' | 'PATIENT' | 'OTHER'
+
+export interface LinkedEmployee {
+  id: string
+  full_name: string
+  employee_number: string
+  position_name: string
+  outlet_name: string
+  is_active: boolean
+}
+
+export interface EmployeeSearchItem {
+  employee_id: string
+  full_name: string
+  employee_number: string
+  position_name: string
+  department_name: string
+  outlet_name: string
+  is_active: boolean
+  linked_user_id: string | null
+  linked_username: string | null
+  linked_email: string | null
+}
+
+export interface EmployeeSearchParams {
+  q?: string
+  unlinked_only?: boolean
+  include_user_id?: string
+  limit?: number
+  offset?: number
+  page?: number
+}
 
 export interface ApiEnvelope<T> {
   success: boolean
@@ -19,6 +53,10 @@ export interface PaginationMeta {
 export interface UserProfile {
   id: string
   employee_id: number | null
+  user_type: UserType
+  external_party_type: ExternalPartyType | string | null
+  external_party_ref: string | null
+  linked_employee: LinkedEmployee | null
   username: string
   email: string
   phone: string | null
@@ -131,6 +169,7 @@ export interface RoleSummary {
   description: string | null
   is_system: boolean
   is_active: boolean
+  is_internal: boolean
   user_count: number
   permission_count: number
   created_at: string
@@ -166,6 +205,10 @@ export interface UserListItem {
   email: string
   phone: string | null
   full_name: string
+  user_type: UserType
+  external_party_type: ExternalPartyType | string | null
+  external_party_ref: string | null
+  linked_employee: LinkedEmployee | null
   is_active: boolean
   must_change_password: boolean
   last_login_at: string | null
@@ -176,6 +219,7 @@ export interface UserListItem {
 
 export interface UserDetail {
   profile: UserProfile
+  linked_employee?: LinkedEmployee | null
   roles: UserRoleAssignment[]
   active_sessions: SessionInfo[]
 }
@@ -186,7 +230,10 @@ export interface UserRoleInput {
 }
 
 export interface CreateUserPayload {
-  employee_id?: number | null
+  employee_id?: string | null
+  user_type?: UserType
+  external_party_type?: ExternalPartyType | string | null
+  external_party_ref?: string | null
   username: string
   email: string
   phone?: string | null
@@ -198,7 +245,10 @@ export interface CreateUserPayload {
 }
 
 export interface UpdateUserPayload {
-  employee_id?: number | null
+  employee_id?: string | null
+  user_type?: UserType
+  external_party_type?: ExternalPartyType | string | null
+  external_party_ref?: string | null
   email: string
   phone?: string | null
   password?: string

@@ -254,18 +254,68 @@ func (h *Handler) ListUsers(c echo.Context) error {
 		isActivePtr = &parsed
 	}
 
+	search := strings.TrimSpace(c.QueryParam("q"))
+	if search == "" {
+		search = strings.TrimSpace(c.QueryParam("search"))
+	}
+	userType := strings.ToUpper(strings.TrimSpace(c.QueryParam("user_type")))
+	if userType != "" && userType != UserTypeInternal && userType != UserTypeExternal {
+		return response.Error(c, http.StatusBadRequest, "Parameter user_type harus INTERNAL atau EXTERNAL", "invalid_filter")
+	}
+	linkStatus := strings.ToUpper(strings.TrimSpace(c.QueryParam("link_status")))
+	if linkStatus != "" && linkStatus != LinkStatusLinked && linkStatus != LinkStatusUnlinked {
+		return response.Error(c, http.StatusBadRequest, "Parameter link_status harus LINKED atau UNLINKED", "invalid_filter")
+	}
+
 	users, meta, err := h.svc.ListUsers(c.Request().Context(), UserListFilter{
-		Search:    c.QueryParam("search"),
-		IsActive:  isActivePtr,
-		SortBy:    c.QueryParam("sort_by"),
-		SortOrder: c.QueryParam("sort_order"),
-		Page:      page,
-		Limit:     limit,
+		Search:     search,
+		IsActive:   isActivePtr,
+		UserType:   userType,
+		LinkStatus: linkStatus,
+		SortBy:     c.QueryParam("sort_by"),
+		SortOrder:  c.QueryParam("sort_order"),
+		Page:       page,
+		Limit:      limit,
 	})
 	if err != nil {
 		return handleServiceError(c, err)
 	}
 	return response.JSONWithMeta(c, http.StatusOK, "Daftar pengguna berhasil dimuat", users, meta)
+}
+
+func (h *Handler) SearchEmployees(c echo.Context) error {
+	page, _ := strconv.Atoi(c.QueryParam("page"))
+	limit, _ := strconv.Atoi(c.QueryParam("limit"))
+	if limit <= 0 {
+		limit = 15
+	} else if limit > 50 {
+		limit = 50
+	}
+	offset, _ := strconv.Atoi(c.QueryParam("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	unlinkedOnly := false
+	if raw := strings.TrimSpace(c.QueryParam("unlinked_only")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return response.Error(c, http.StatusBadRequest, "Parameter unlinked_only harus true atau false", "invalid_filter")
+		}
+		unlinkedOnly = parsed
+	}
+
+	items, meta, err := h.svc.SearchEmployees(c.Request().Context(), EmployeeSearchFilter{
+		Query:         strings.TrimSpace(c.QueryParam("q")),
+		UnlinkedOnly:  unlinkedOnly,
+		IncludeUserID: strings.TrimSpace(c.QueryParam("include_user_id")),
+		Page:          page,
+		Limit:         limit,
+		Offset:        offset,
+	})
+	if err != nil {
+		return handleServiceError(c, err)
+	}
+	return response.JSONWithMeta(c, http.StatusOK, "Daftar karyawan berhasil dimuat", items, meta)
 }
 
 func (h *Handler) GetUser(c echo.Context) error {

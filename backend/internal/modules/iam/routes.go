@@ -39,4 +39,7 @@ func RegisterRoutes(v1 *echo.Group, svc *Service) {
 
 	// Outlet lookup for multi-outlet assignment dropdowns
 	iamGroup.GET("/outlets", h.ListOutlets, svc.RequirePermission("iam:user:read"))
+
+	// Compact active employee lookup for linking INTERNAL accounts
+	iamGroup.GET("/employees/search", h.SearchEmployees, svc.RequirePermission("iam:user:read"))
 }

@@ -141,4 +141,25 @@ func TestProviderHRDSignerResolutionAndWitness(t *testing.T) {
 	if got := resolveHRDOfficialName(ctx, tx, companyID, outletID); got != "Uji HR Manager "+suffix {
 		t.Fatalf("kandidat HRD sah = %q, ingin Uji HR Manager %s", got, suffix)
 	}
+
+	// External account with an HR role must never be selected as HRD official,
+	// even if linked directly at DB level.
+	var extUserID, extEmpID string
+	if err := tx.QueryRow(ctx, `INSERT INTO iam.users (username, email, password_hash, full_name, user_type, external_party_type)
+		VALUES ($1, $2, 'x', $3, 'EXTERNAL', 'VENDOR') RETURNING id::text`,
+		"ext.hrd."+suffix, "ext.hrd."+suffix+"@uji.local", "External HR Salah "+suffix).Scan(&extUserID); err != nil {
+		t.Fatalf("buat user eksternal uji: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO iam.user_roles (user_id, role_id)
+		SELECT $1::uuid, r.id FROM iam.roles r WHERE r.code = 'HR_MGR'`, extUserID); err != nil {
+		t.Fatalf("pasang role eksternal uji: %v", err)
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO hr.employees (employee_number, user_id, company_id, home_outlet_id, full_name)
+		VALUES ($1, $2::uuid, $3, $4, $5) RETURNING id::text`,
+		"EMP-EXT-HR-"+suffix, extUserID, companyID, outletID, "External HR Salah "+suffix).Scan(&extEmpID); err != nil {
+		t.Fatalf("buat karyawan eksternal uji: %v", err)
+	}
+	if got := resolveHRDOfficialName(ctx, tx, companyID, outletID); got != "Uji HR Manager "+suffix {
+		t.Fatalf("akun eksternal tidak boleh dipilih sebagai HRD, dapat %q", got)
+	}
 }

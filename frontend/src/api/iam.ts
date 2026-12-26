@@ -2,6 +2,9 @@ import { apiClient, type ApiEnvelope } from './client'
 import type {
   AccessibleOutlet,
   CreateUserPayload,
+  EmployeeSearchItem,
+  EmployeeSearchParams,
+  LinkStatus,
   LoginPayload,
   LoginResponse,
   MeResponse,
@@ -13,6 +16,7 @@ import type {
   UpdateUserPayload,
   UserDetail,
   UserListItem,
+  UserType,
 } from '../types/iam'
 
 export const authApi = {
@@ -72,6 +76,8 @@ export const iamRolesApi = {
 export interface ListUsersParams {
   search?: string
   is_active?: 'true' | 'false' | ''
+  user_type?: UserType | ''
+  link_status?: LinkStatus | ''
   page?: number
   limit?: number
 }
@@ -83,13 +89,34 @@ export const iamUsersApi = {
       limit: params.limit ?? 15,
     }
     if (params.search?.trim()) {
-      cleanParams.search = params.search.trim()
+      cleanParams.q = params.search.trim()
     }
     if (params.is_active === 'true' || params.is_active === 'false') {
       cleanParams.is_active = params.is_active
     }
+    if (params.user_type) {
+      cleanParams.user_type = params.user_type
+    }
+    if (params.link_status) {
+      cleanParams.link_status = params.link_status
+    }
     const res = await apiClient.get<ApiEnvelope<UserListItem[]>>('/iam/users', { params: cleanParams })
     return res.data
+  },
+  searchEmployees: async (params: EmployeeSearchParams = {}) => {
+    const query: Record<string, string | number | boolean> = {
+      limit: params.limit ?? 15,
+    }
+    if (params.q && params.q.trim() !== '') query.q = params.q.trim()
+    if (typeof params.unlinked_only === 'boolean') query.unlinked_only = params.unlinked_only
+    if (params.include_user_id) query.include_user_id = params.include_user_id
+    if (typeof params.offset === 'number') query.offset = params.offset
+    if (typeof params.page === 'number') query.page = params.page
+    const res = await apiClient.get<ApiEnvelope<EmployeeSearchItem[]>>('/iam/employees/search', { params: query })
+    return {
+      items: res.data.data ?? [],
+      meta: res.data.meta,
+    }
   },
   getUser: async (id: string) => {
     const res = await apiClient.get<ApiEnvelope<UserDetail>>(`/iam/users/${id}`)

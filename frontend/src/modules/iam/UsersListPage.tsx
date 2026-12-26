@@ -7,22 +7,70 @@ import {
   LogOut,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { extractErrorMessage } from '../../api/client'
 import { iamRolesApi, iamUsersApi } from '../../api/iam'
 import { PermissionGuard } from '../../components/PermissionGuard'
-import type { CreateUserPayload, UpdateUserPayload, UserListItem, UserRoleInput } from '../../types/iam'
+import { DebouncedEmployeeSelect } from '../../components/ui/DebouncedEmployeeSelect'
+import type {
+  CreateUserPayload,
+  EmployeeSearchItem,
+  ExternalPartyType,
+  LinkStatus,
+  UpdateUserPayload,
+  UserListItem,
+  UserRoleInput,
+  UserType,
+} from '../../types/iam'
+
+const EXTERNAL_PARTY_OPTIONS: Array<{ value: ExternalPartyType; label: string }> = [
+  { value: 'VENDOR', label: 'Vendor' },
+  { value: 'COURIER', label: 'Kurir' },
+  { value: 'AUDITOR', label: 'Auditor' },
+  { value: 'PATIENT', label: 'Pasien' },
+  { value: 'OTHER', label: 'Lainnya' },
+]
+
+function humanizeLabel(raw?: string | null): string {
+  const cleaned = (raw || '').replace(/_/g, ' ').trim()
+  if (!cleaned) return ''
+  return cleaned
+    .toLowerCase()
+    .replace(/\b\w/g, (char) => char.toUpperCase())
+}
+
+function externalPartyLabel(raw?: string | null): string {
+  if (!raw) return ''
+  const matched = EXTERNAL_PARTY_OPTIONS.find((item) => item.value === raw.toUpperCase())
+  return matched ? matched.label : humanizeLabel(raw)
+}
+
+function formatDateTime(raw?: string | null): string {
+  if (!raw) return 'Belum pernah'
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return 'Belum pernah'
+  return date.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
 
 export function UsersListPage() {
   const queryClient = useQueryClient()
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'true' | 'false' | ''>('')
+  const [userTypeFilter, setUserTypeFilter] = useState<UserType | ''>('')
+  const [linkStatusFilter, setLinkStatusFilter] = useState<LinkStatus | ''>('')
   const [page, setPage] = useState(1)
 
   const [formModalOpen, setFormModalOpen] = useState(false)
@@ -31,8 +79,16 @@ export function UsersListPage() {
   const [bannerMsg, setBannerMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const usersQuery = useQuery({
-    queryKey: ['iam-users', search, statusFilter, page],
-    queryFn: () => iamUsersApi.listUsers({ search, is_active: statusFilter, page, limit: 10 }),
+    queryKey: ['iam-users', search, statusFilter, userTypeFilter, linkStatusFilter, page],
+    queryFn: () =>
+      iamUsersApi.listUsers({
+        search,
+        is_active: statusFilter,
+        user_type: userTypeFilter,
+        link_status: linkStatusFilter,
+        page,
+        limit: 10,
+      }),
   })
 
   const rolesQuery = useQuery({
@@ -66,6 +122,15 @@ export function UsersListPage() {
   })
 
   const meta = usersQuery.data?.meta
+  const hasActiveFilter = Boolean(search || statusFilter || userTypeFilter || linkStatusFilter)
+
+  const resetFilters = () => {
+    setSearch('')
+    setStatusFilter('')
+    setUserTypeFilter('')
+    setLinkStatusFilter('')
+    setPage(1)
+  }
 
   return (
     <div className="space-y-6">
@@ -75,7 +140,7 @@ export function UsersListPage() {
             Manajemen Pengguna
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Kelola akun staf, penugasan role multi-cabang, dan pantau sesi login aktif.
+            Kelola akun staf internal dan pihak eksternal, penugasan peran multi-cabang, serta pantau sesi login aktif.
           </p>
         </div>
 
@@ -103,140 +168,267 @@ export function UsersListPage() {
           }`}
         >
           <span>{bannerMsg.text}</span>
-          <button type="button" onClick={() => setBannerMsg(null)} className="ml-4 opacity-70 hover:opacity-100">
+          <button type="button" onClick={() => setBannerMsg(null)} className="ml-4 opacity-70 hover:opacity-100" aria-label="Tutup pemberitahuan">
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Search & Filter Toolbar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1 sm:max-w-sm">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value)
-              setPage(1)
-            }}
-            placeholder="Cari nama, username, atau email..."
-            className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-2 pl-10 pr-4 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-          />
-        </div>
+      {/* Filter Bar */}
+      <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
+          <div className="lg:col-span-4">
+            <label htmlFor="user-search" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Pencarian
+            </label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-secondary)]" />
+              <input
+                id="user-search"
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  setPage(1)
+                }}
+                placeholder="Cari nama, username, email, atau NIP karyawan..."
+                className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] py-2 pl-10 pr-3 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+          </div>
 
-        <div className="flex items-center gap-2">
-          <label htmlFor="user-status-filter" className="text-xs font-semibold text-[var(--text-secondary)]">
-            Status:
-          </label>
-          <select
-            id="user-status-filter"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as 'true' | 'false' | '')
-              setPage(1)
-            }}
-            className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
-          >
-            <option value="">Semua Status</option>
-            <option value="true">Aktif</option>
-            <option value="false">Nonaktif</option>
-          </select>
+          <div className="lg:col-span-3">
+            <label htmlFor="user-type-filter" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Tipe Akun
+            </label>
+            <select
+              id="user-type-filter"
+              value={userTypeFilter}
+              onChange={(e) => {
+                setUserTypeFilter(e.target.value as UserType | '')
+                setPage(1)
+              }}
+              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua Tipe Akun</option>
+              <option value="INTERNAL">Internal</option>
+              <option value="EXTERNAL">Eksternal</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label htmlFor="user-link-filter" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Status Tautan
+            </label>
+            <select
+              id="user-link-filter"
+              value={linkStatusFilter}
+              onChange={(e) => {
+                setLinkStatusFilter(e.target.value as LinkStatus | '')
+                setPage(1)
+              }}
+              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua Status</option>
+              <option value="LINKED">Sudah Tertaut</option>
+              <option value="UNLINKED">Belum Tertaut</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label htmlFor="user-status-filter" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Status Akun
+            </label>
+            <select
+              id="user-status-filter"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as 'true' | 'false' | '')
+                setPage(1)
+              }}
+              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua Status</option>
+              <option value="true">Aktif</option>
+              <option value="false">Nonaktif</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-1">
+            <button
+              type="button"
+              onClick={resetFilters}
+              disabled={!hasActiveFilter}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-card)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-muted)] disabled:cursor-not-allowed disabled:opacity-45"
+              title="Atur ulang filter"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Atur Ulang</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Users Table */}
       <div className="overflow-hidden rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] shadow-xs">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-                <th className="px-5 py-3.5">Pengguna</th>
-                <th className="px-5 py-3.5">Penugasan Role &amp; Cabang</th>
-                <th className="px-5 py-3.5">Status</th>
-                <th className="px-5 py-3.5">Login Terakhir</th>
-                <th className="px-5 py-3.5">Sesi Aktif</th>
-                <th className="px-5 py-3.5 text-right">Aksi</th>
+        <table className="w-full table-fixed border-collapse text-left text-sm">
+          <thead>
+            <tr className="border-b border-[var(--border-card)] bg-[var(--bg-muted)]/60 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              <th className="w-[25%] px-4 py-3.5">Pengguna</th>
+              <th className="w-[10%] px-3 py-3.5">Tipe Akun</th>
+              <th className="w-[21%] px-3 py-3.5">Karyawan Tertaut</th>
+              <th className="w-[18%] px-3 py-3.5">Peran &amp; Cabang</th>
+              <th className="w-[15%] px-3 py-3.5">Status &amp; Login</th>
+              <th className="w-[11%] px-3 py-3.5 text-right">Aksi</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[var(--border-card)]">
+            {usersQuery.isLoading && (
+              <tr>
+                <td colSpan={6} className="px-5 py-8 text-center text-[var(--text-secondary)]">
+                  Memuat daftar pengguna...
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-card)]">
-              {usersQuery.isLoading && (
-                <tr>
-                  <td colSpan={6} className="px-5 py-8 text-center text-[var(--text-secondary)]">
-                    Memuat daftar pengguna...
-                  </td>
-                </tr>
-              )}
-              {!usersQuery.isLoading && usersQuery.data?.data?.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-5 py-8 text-center text-[var(--text-secondary)]">
-                    Tidak ada data pengguna yang sesuai filter.
-                  </td>
-                </tr>
-              )}
-              {usersQuery.data?.data?.map((u) => (
-                <tr key={u.id} className="transition hover:bg-[var(--bg-muted)]/40">
-                  <td className="px-5 py-4">
-                    <div className="flex items-center gap-3">
+            )}
+            {!usersQuery.isLoading && usersQuery.isError && (
+              <tr>
+                <td colSpan={6} className="px-5 py-8 text-center text-rose-600 dark:text-rose-400">
+                  Gagal memuat daftar pengguna. Silakan periksa filter atau coba lagi.
+                </td>
+              </tr>
+            )}
+            {!usersQuery.isLoading && !usersQuery.isError && usersQuery.data?.data?.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-5 py-8 text-center text-[var(--text-secondary)]">
+                  Tidak ada data pengguna yang sesuai filter.
+                </td>
+              </tr>
+            )}
+            {usersQuery.data?.data?.map((u) => {
+              const isExternal = u.user_type === 'EXTERNAL'
+              return (
+                <tr key={u.id} className="align-top transition hover:bg-[var(--bg-muted)]/40">
+                  <td className="px-4 py-4">
+                    <div className="flex min-w-0 items-start gap-3">
                       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--primary-soft-bg)] text-xs font-bold text-[var(--primary-soft-text)]">
                         {u.full_name.slice(0, 2).toUpperCase()}
                       </div>
-                      <div>
-                        <div className="font-semibold text-[var(--text-primary)]">{u.full_name}</div>
-                        <div className="text-xs text-[var(--text-secondary)]">
-                          @{u.username} &bull; {u.email}
+                      <div className="min-w-0">
+                        <div className="break-words font-semibold text-[var(--text-primary)]">{u.full_name}</div>
+                        <div className="mt-0.5 break-words text-xs text-[var(--text-secondary)]">
+                          @{u.username}
                         </div>
+                        <div className="break-words text-xs text-[var(--text-secondary)]">{u.email}</div>
                       </div>
                     </div>
                   </td>
 
-                  <td className="px-5 py-4">
+                  <td className="px-3 py-4">
+                    <span
+                      className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        isExternal
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                      }`}
+                    >
+                      {isExternal ? 'Eksternal' : 'Internal'}
+                    </span>
+                    {isExternal && u.external_party_type && (
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                        {externalPartyLabel(u.external_party_type)}
+                      </div>
+                    )}
+                  </td>
+
+                  <td className="px-3 py-4">
+                    {isExternal ? (
+                      <div className="space-y-1">
+                        {u.external_party_type ? (
+                          <div className="break-words text-xs font-semibold text-[var(--text-primary)]">
+                            {externalPartyLabel(u.external_party_type)}
+                          </div>
+                        ) : (
+                          <div className="text-xs italic text-[var(--text-secondary)]">Pihak eksternal</div>
+                        )}
+                        {u.external_party_ref && (
+                          <div className="break-all text-[11px] text-[var(--text-secondary)]">
+                            Referensi: {u.external_party_ref}
+                          </div>
+                        )}
+                      </div>
+                    ) : u.linked_employee ? (
+                      <div className="space-y-1">
+                        <div className="break-words text-xs font-semibold text-[var(--text-primary)]">
+                          {u.linked_employee.full_name}
+                        </div>
+                        <div className="break-words text-[11px] text-[var(--text-secondary)]">
+                          {u.linked_employee.employee_number}
+                          {u.linked_employee.position_name ? ` · ${u.linked_employee.position_name}` : ''}
+                        </div>
+                        {!u.linked_employee.is_active && (
+                          <span className="inline-flex rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                            Karyawan Nonaktif
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="inline-flex rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Belum tertaut
+                      </span>
+                    )}
+                  </td>
+
+                  <td className="px-3 py-4">
                     <div className="flex flex-wrap gap-1.5">
                       {u.roles.length === 0 && (
-                        <span className="text-xs italic text-[var(--text-secondary)]">Belum ada role</span>
+                        <span className="text-xs italic text-[var(--text-secondary)]">
+                          {isExternal ? 'Tanpa peran internal' : 'Belum ada peran'}
+                        </span>
                       )}
                       {u.roles.map((r, idx) => (
                         <span
-                          key={`${r.role_id}-${r.outlet_id ?? 'hq'}-${idx}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]"
+                          key={`${r.role_id}-${r.outlet_id ?? 'pusat'}-${idx}`}
+                          className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]"
                         >
-                          <span className="text-[var(--primary-soft-text)]">{r.role_name}</span>
-                          <span className="text-[var(--text-secondary)]">@</span>
-                          <span>{r.outlet_code ? r.outlet_code : 'Pusat / Global'}</span>
+                          <span className="break-words text-[var(--primary-soft-text)]">
+                            {humanizeLabel(r.role_name)}
+                          </span>
+                          <span className="text-[var(--text-secondary)]">•</span>
+                          <span className="break-words">
+                            {r.outlet_name || r.outlet_code || 'Pusat / Semua Cabang'}
+                          </span>
                         </span>
                       ))}
                     </div>
                   </td>
 
-                  <td className="px-5 py-4">
-                    {u.is_active ? (
-                      <span className="inline-flex rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                        Aktif
-                      </span>
-                    ) : (
-                      <span className="inline-flex rounded-full bg-rose-500/15 px-2.5 py-0.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
-                        Nonaktif
-                      </span>
-                    )}
+                  <td className="px-3 py-4">
+                    <div className="space-y-1.5">
+                      {u.is_active ? (
+                        <span className="inline-flex rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          Aktif
+                        </span>
+                      ) : (
+                        <span className="inline-flex rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                          Nonaktif
+                        </span>
+                      )}
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        Masuk terakhir: {formatDateTime(u.last_login_at)}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSessionsUser(u)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-muted)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition hover:bg-[var(--primary-soft-bg)] hover:text-[var(--primary-soft-text)]"
+                      >
+                        <Laptop className="h-3.5 w-3.5" />
+                        <span>{u.active_session_count} sesi aktif</span>
+                      </button>
+                    </div>
                   </td>
 
-                  <td className="px-5 py-4 text-xs text-[var(--text-secondary)]">
-                    {u.last_login_at ? new Date(u.last_login_at).toLocaleString('id-ID') : 'Belum pernah'}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <button
-                      type="button"
-                      onClick={() => setSessionsUser(u)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--bg-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--text-primary)] transition hover:bg-[var(--primary-soft-bg)] hover:text-[var(--primary-soft-text)]"
-                    >
-                      <Laptop className="h-3.5 w-3.5" />
-                      <span>{u.active_session_count} sesi</span>
-                    </button>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <div className="flex items-center justify-end gap-2">
+                  <td className="px-3 py-4">
+                    <div className="flex flex-col items-end gap-1.5">
                       <PermissionGuard permission="iam:user:update">
                         <button
                           type="button"
@@ -247,7 +439,7 @@ export function UsersListPage() {
                           className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--primary)] hover:text-[var(--primary)]"
                         >
                           <Pencil className="h-3.5 w-3.5" />
-                          <span>Edit</span>
+                          <span>Sunting</span>
                         </button>
                       </PermissionGuard>
 
@@ -260,20 +452,20 @@ export function UsersListPage() {
                           className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-40 dark:text-rose-400"
                         >
                           <LogOut className="h-3.5 w-3.5" />
-                          <span>Force Logout</span>
+                          <span>Putus Paksa</span>
                         </button>
                       </PermissionGuard>
                     </div>
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              )
+            })}
+          </tbody>
+        </table>
 
         {/* Pagination */}
         {meta && (
-          <div className="flex items-center justify-between border-t border-[var(--border-card)] px-5 py-3 text-xs text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-card)] px-5 py-3 text-xs text-[var(--text-secondary)]">
             <span>
               Halaman <strong>{meta.page}</strong> dari <strong>{meta.total_pages}</strong> ({meta.total_items} pengguna)
             </span>
@@ -284,7 +476,7 @@ export function UsersListPage() {
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 font-semibold hover:bg-[var(--bg-muted)] disabled:opacity-40"
               >
-                <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                <ChevronLeft className="h-3.5 w-3.5" /> Sebelumnya
               </button>
               <button
                 type="button"
@@ -292,7 +484,7 @@ export function UsersListPage() {
                 onClick={() => setPage((p) => p + 1)}
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-card)] px-2.5 py-1.5 font-semibold hover:bg-[var(--bg-muted)] disabled:opacity-40"
               >
-                Next <ChevronRight className="h-3.5 w-3.5" />
+                Berikutnya <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -314,7 +506,7 @@ export function UsersListPage() {
         />
       )}
 
-      {/* User Active Sessions Drawer/Modal */}
+      {/* User Active Sessions Modal */}
       {sessionsUser && (
         <UserSessionsModal
           user={sessionsUser}
@@ -329,10 +521,36 @@ export function UsersListPage() {
 
 interface UserFormModalProps {
   userId: string | null
-  roles: Array<{ id: number; name: string; code: string; is_active: boolean }>
+  roles: Array<{ id: number; name: string; code: string; is_active: boolean; is_internal: boolean }>
   outlets: Array<{ id: number; code: string; name: string }>
   onClose: () => void
   onSaved: (message: string) => void
+}
+
+function mapLinkedEmployeeToSearchItem(
+  linked: {
+    id: string
+    full_name: string
+    employee_number: string
+    position_name: string
+    outlet_name: string
+    is_active: boolean
+  } | null,
+  currentUserId: string | null,
+): EmployeeSearchItem | null {
+  if (!linked) return null
+  return {
+    employee_id: linked.id,
+    full_name: linked.full_name,
+    employee_number: linked.employee_number,
+    position_name: linked.position_name || '',
+    department_name: '',
+    outlet_name: linked.outlet_name || '',
+    is_active: linked.is_active,
+    linked_user_id: currentUserId,
+    linked_username: null,
+    linked_email: null,
+  }
 }
 
 function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormModalProps) {
@@ -352,10 +570,18 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
   const [password, setPassword] = useState('')
   const [isActive, setIsActive] = useState(true)
   const [mustChangePassword, setMustChangePassword] = useState(true)
-  const [roleRows, setRoleRows] = useState<UserRoleInput[]>(() =>
-    roles.length > 0 ? [{ role_id: roles[0].id, outlet_id: null }] : [],
-  )
+  const [userType, setUserType] = useState<UserType>('INTERNAL')
+  const [externalPartyType, setExternalPartyType] = useState<string>('')
+  const [externalPartyRef, setExternalPartyRef] = useState('')
+  const [selectedEmployee, setSelectedEmployee] = useState<EmployeeSearchItem | null>(null)
+  const [roleRows, setRoleRows] = useState<UserRoleInput[]>([])
   const [error, setError] = useState<string | null>(null)
+  const defaultRoleSeededRef = useRef(false)
+
+  const availableRoles = useMemo(
+    () => (userType === 'EXTERNAL' ? roles.filter((role) => !role.is_internal) : roles),
+    [roles, userType],
+  )
 
   if (isEdit && detailQuery.data && initializedFor !== userId) {
     const d = detailQuery.data
@@ -366,6 +592,12 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
     setPhone(d.profile.phone ?? '')
     setIsActive(d.profile.is_active)
     setMustChangePassword(d.profile.must_change_password)
+    setUserType(d.profile.user_type === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL')
+    setExternalPartyType(d.profile.external_party_type ?? '')
+    setExternalPartyRef(d.profile.external_party_ref ?? '')
+    setSelectedEmployee(
+      mapLinkedEmployeeToSearchItem(d.linked_employee ?? d.profile.linked_employee ?? null, d.profile.id),
+    )
     setRoleRows(
       d.roles.length > 0
         ? d.roles.map((r) => ({ role_id: r.role_id, outlet_id: r.outlet_id }))
@@ -373,36 +605,53 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
     )
   }
 
+  useEffect(() => {
+    if (isEdit || defaultRoleSeededRef.current) return
+    const firstRole = availableRoles[0]
+    if (!firstRole) return
+    defaultRoleSeededRef.current = true
+    setRoleRows((prev) => (prev.length === 0 ? [{ role_id: firstRole.id, outlet_id: null }] : prev))
+  }, [availableRoles, isEdit])
+
+  const existingLinkedEmployee = detailQuery.data?.linked_employee ?? detailQuery.data?.profile.linked_employee ?? null
+
   const saveMutation = useMutation({
     mutationFn: async () => {
+      const sharedPayload = {
+        email: email.trim(),
+        phone: phone.trim() || null,
+        full_name: fullName.trim(),
+        is_active: isActive,
+        must_change_password: mustChangePassword,
+        user_type: userType,
+        external_party_type:
+          userType === 'EXTERNAL' && externalPartyType ? (externalPartyType as ExternalPartyType) : null,
+        external_party_ref:
+          userType === 'EXTERNAL' && externalPartyRef.trim() ? externalPartyRef.trim() : null,
+        employee_id:
+          userType === 'INTERNAL' && selectedEmployee ? selectedEmployee.employee_id : null,
+        roles: roleRows,
+      }
       if (isEdit && userId) {
-        const payload: UpdateUserPayload = {
-          email: email.trim(),
-          phone: phone.trim() || null,
-          full_name: fullName.trim(),
-          is_active: isActive,
-          must_change_password: mustChangePassword,
-          roles: roleRows,
-        }
+        const payload: UpdateUserPayload = { ...sharedPayload }
         if (password) {
           payload.password = password
         }
         return iamUsersApi.updateUser(userId, payload)
       }
       const payload: CreateUserPayload = {
+        ...sharedPayload,
         username: username.trim(),
-        email: email.trim(),
-        phone: phone.trim() || null,
         password,
-        full_name: fullName.trim(),
-        is_active: isActive,
-        must_change_password: mustChangePassword,
-        roles: roleRows,
       }
       return iamUsersApi.createUser(payload)
     },
     onSuccess: () => {
-      onSaved(isEdit ? 'Data pengguna dan penugasan role berhasil diperbarui.' : 'Akun pengguna baru berhasil dibuat.')
+      onSaved(
+        isEdit
+          ? 'Data pengguna dan penugasan peran berhasil diperbarui.'
+          : 'Akun pengguna baru berhasil dibuat.',
+      )
     },
     onError: (err) => {
       setError(extractErrorMessage(err, 'Gagal menyimpan data pengguna'))
@@ -410,9 +659,22 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
   })
 
   const addRoleRow = () => {
-    const defaultRoleId = roles[0]?.id ?? 0
+    const defaultRoleId = availableRoles[0]?.id ?? 0
     if (defaultRoleId === 0) return
     setRoleRows((prev) => [...prev, { role_id: defaultRoleId, outlet_id: null }])
+  }
+
+  const handleUserTypeChange = (nextType: UserType) => {
+    setUserType(nextType)
+    setError(null)
+    if (nextType === 'EXTERNAL') {
+      setRoleRows((prev) =>
+        prev.filter((row) => {
+          const role = roles.find((item) => item.id === row.role_id)
+          return role ? !role.is_internal : false
+        }),
+      )
+    }
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -423,12 +685,17 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-6 shadow-2xl">
         <div className="mb-5 flex items-center justify-between border-b border-[var(--border-card)] pb-4">
           <h2 className="text-lg font-bold text-[var(--text-primary)]">
-            {isEdit ? 'Edit Pengguna & Penugasan Cabang' : 'Tambah Pengguna Baru'}
+            {isEdit ? 'Sunting Pengguna & Penugasan Cabang' : 'Tambah Pengguna Baru'}
           </h2>
-          <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup formulir pengguna"
+            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -441,14 +708,103 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
 
         {isEdit && detailQuery.isLoading ? (
           <div className="py-10 text-center text-sm text-[var(--text-secondary)]">Memuat data pengguna...</div>
+        ) : isEdit && detailQuery.isError ? (
+          <div className="py-10 text-center text-sm text-rose-600 dark:text-rose-400">
+            Gagal memuat data pengguna. Silakan tutup lalu coba lagi.
+          </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                <label htmlFor="user-type-field" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Tipe Akun
+                </label>
+                <select
+                  id="user-type-field"
+                  required
+                  value={userType}
+                  onChange={(e) => handleUserTypeChange(e.target.value as UserType)}
+                  className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+                >
+                  <option value="INTERNAL">Internal</option>
+                  <option value="EXTERNAL">Eksternal</option>
+                </select>
+                <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                  {userType === 'INTERNAL'
+                    ? 'Akun untuk staf atau pengguna internal perusahaan.'
+                    : 'Akun untuk pihak luar tanpa akses role internal.'}
+                </p>
+              </div>
+
+              {userType === 'INTERNAL' ? (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Tautkan Karyawan
+                  </label>
+                  <DebouncedEmployeeSelect
+                    value={selectedEmployee}
+                    onChange={setSelectedEmployee}
+                    currentUserId={userId}
+                    ariaLabel="Tautkan Karyawan"
+                    testId="employee-select"
+                  />
+                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                    Opsional. Kosongkan bila akun belum ditautkan ke karyawan (akan ditandai Belum tertaut).
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-800 dark:text-amber-200">
+                  {existingLinkedEmployee
+                    ? `Akun ini masih tertaut ke karyawan ${existingLinkedEmployee.full_name} (${existingLinkedEmployee.employee_number}). Lepas tautan karyawan terlebih dahulu sebelum mengubah tipe akun menjadi Eksternal.`
+                    : 'Akun Eksternal tidak dapat ditautkan ke karyawan dan tidak boleh diberi role internal.'}
+                </div>
+              )}
+            </div>
+
+            {userType === 'EXTERNAL' && (
+              <div className="grid gap-4 rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="external-party-type" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Jenis Pihak Eksternal
+                  </label>
+                  <select
+                    id="external-party-type"
+                    value={externalPartyType}
+                    onChange={(e) => setExternalPartyType(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+                  >
+                    <option value="">Tidak ditentukan</option>
+                    {EXTERNAL_PARTY_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="external-party-ref" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Referensi Pihak Eksternal
+                  </label>
+                  <input
+                    id="external-party-ref"
+                    type="text"
+                    maxLength={64}
+                    value={externalPartyRef}
+                    onChange={(e) => setExternalPartyRef(e.target.value)}
+                    placeholder="Contoh: nomor kontrak atau ID vendor (opsional)"
+                    className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="user-full-name" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   Nama Lengkap
                 </label>
                 <input
+                  id="user-full-name"
                   type="text"
                   required
                   value={fullName}
@@ -458,10 +814,11 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                <label htmlFor="user-username" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   Username
                 </label>
                 <input
+                  id="user-username"
                   type="text"
                   required
                   disabled={isEdit}
@@ -472,10 +829,11 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                <label htmlFor="user-email" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   Email
                 </label>
                 <input
+                  id="user-email"
                   type="email"
                   required
                   value={email}
@@ -485,10 +843,11 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                <label htmlFor="user-phone" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                   No. Telepon / WhatsApp
                 </label>
                 <input
+                  id="user-phone"
                   type="text"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -499,10 +858,11 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              <label htmlFor="user-password" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 {isEdit ? 'Reset Password (Opsional, kosongkan jika tidak diubah)' : 'Password (Min. 8 karakter)'}
               </label>
               <input
+                id="user-password"
                 type="password"
                 required={!isEdit}
                 minLength={password ? 8 : undefined}
@@ -537,26 +897,42 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
 
             {/* Multi-Outlet Role Repeater */}
             <div className="space-y-3 rounded-2xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--text-primary)]">Penugasan Role &amp; Cabang</h3>
+                  <h3 className="text-sm font-bold text-[var(--text-primary)]">Penugasan Peran &amp; Cabang</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    User dapat memiliki peran berbeda di cabang berbeda, atau peran Pusat (Global).
+                    Pengguna dapat memiliki peran berbeda di cabang berbeda, atau peran Pusat (Global).
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={addRoleRow}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--primary)] bg-[var(--primary-soft-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:opacity-90"
+                  disabled={availableRoles.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--primary)] bg-[var(--primary-soft-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-soft-text)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Tambah Baris</span>
                 </button>
               </div>
 
+              {userType === 'EXTERNAL' && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                  Akun Eksternal tidak boleh diberi role internal (HR, Purchasing, Accounting, atau Admin).
+                  {availableRoles.length === 0
+                    ? ' Saat ini tidak ada role non-internal yang tersedia, sehingga akun disimpan tanpa peran.'
+                    : ' Hanya role non-internal yang ditampilkan di bawah ini.'}
+                </div>
+              )}
+
+              {availableRoles.length === 0 && userType === 'INTERNAL' && (
+                <p className="py-2 text-xs italic text-[var(--text-secondary)]">Belum ada peran yang dapat dipilih.</p>
+              )}
+
               {roleRows.length === 0 && (
                 <p className="py-2 text-xs italic text-[var(--text-secondary)]">
-                  Belum ada penugasan role. Klik &ldquo;Tambah Baris&rdquo; untuk menetapkan role.
+                  {userType === 'EXTERNAL'
+                    ? 'Tidak ada penugasan peran untuk akun Eksternal.'
+                    : 'Belum ada penugasan peran. Klik “Tambah Baris” untuk menetapkan peran.'}
                 </p>
               )}
 
@@ -565,6 +941,7 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                   <div key={idx} className="flex flex-col gap-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-3 sm:flex-row sm:items-center">
                     <div className="flex-1">
                       <select
+                        aria-label={`Peran baris ${idx + 1}`}
                         value={row.role_id}
                         onChange={(e) => {
                           const nextRoleId = Number(e.target.value)
@@ -572,9 +949,9 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                         }}
                         className="w-full rounded-lg border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
                       >
-                        {roles.map((r) => (
+                        {availableRoles.map((r) => (
                           <option key={r.id} value={r.id}>
-                            {r.name} ({r.code})
+                            {humanizeLabel(r.name)}
                           </option>
                         ))}
                       </select>
@@ -583,6 +960,7 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                     <div className="flex flex-1 items-center gap-2">
                       <Building2 className="hidden h-4 w-4 shrink-0 text-[var(--text-secondary)] sm:block" />
                       <select
+                        aria-label={`Cabang peran baris ${idx + 1}`}
                         value={row.outlet_id === null ? 'global' : String(row.outlet_id)}
                         onChange={(e) => {
                           const val = e.target.value
@@ -594,7 +972,7 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                         <option value="global">Kantor Pusat / Semua Cabang (Global)</option>
                         {outlets.map((o) => (
                           <option key={o.id} value={o.id}>
-                            [{o.code}] {o.name}
+                            {o.name}
                           </option>
                         ))}
                       </select>
@@ -604,7 +982,8 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                       type="button"
                       onClick={() => setRoleRows((prev) => prev.filter((_, i) => i !== idx))}
                       className="inline-flex items-center justify-center rounded-lg p-2 text-rose-500 hover:bg-rose-500/10"
-                      title="Hapus baris role"
+                      title="Hapus baris peran"
+                      aria-label={`Hapus baris peran ${idx + 1}`}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -657,7 +1036,12 @@ function UserSessionsModal({ user, onClose, onForceLogout, isRevoking }: UserSes
             <h2 className="text-lg font-bold text-[var(--text-primary)]">Sesi Aktif: {user.full_name}</h2>
             <p className="text-xs text-[var(--text-secondary)]">@{user.username}</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup daftar sesi"
+            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -666,7 +1050,12 @@ function UserSessionsModal({ user, onClose, onForceLogout, isRevoking }: UserSes
           {sessionsQuery.isLoading && (
             <p className="py-6 text-center text-sm text-[var(--text-secondary)]">Memuat sesi perangkat...</p>
           )}
-          {!sessionsQuery.isLoading && sessionsQuery.data?.length === 0 && (
+          {!sessionsQuery.isLoading && sessionsQuery.isError && (
+            <p className="py-6 text-center text-sm text-rose-600 dark:text-rose-400">
+              Gagal memuat sesi perangkat. Silakan coba lagi.
+            </p>
+          )}
+          {!sessionsQuery.isLoading && !sessionsQuery.isError && sessionsQuery.data?.length === 0 && (
             <p className="py-6 text-center text-sm text-[var(--text-secondary)]">Tidak ada sesi login aktif.</p>
           )}
           {sessionsQuery.data?.map((s) => (
@@ -675,22 +1064,18 @@ function UserSessionsModal({ user, onClose, onForceLogout, isRevoking }: UserSes
                 <Laptop className="h-4 w-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-[var(--text-primary)]">{s.device_info || 'Unknown Device'}</div>
-                <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  IP: {s.ip_address || '-'} &bull; Terakhir digunakan:{' '}
-                  {new Date(s.last_used_at).toLocaleString('id-ID')}
+                <div className="break-words text-sm font-semibold text-[var(--text-primary)]">
+                  {s.device_info || 'Perangkat Tidak Dikenal'}
                 </div>
-                {s.user_agent && (
-                  <div className="mt-1 truncate text-[11px] text-[var(--text-secondary)]/80" title={s.user_agent}>
-                    {s.user_agent}
-                  </div>
-                )}
+                <div className="mt-0.5 break-words text-xs text-[var(--text-secondary)]">
+                  Alamat IP: {s.ip_address || '-'} • Terakhir digunakan: {formatDateTime(s.last_used_at)}
+                </div>
               </div>
             </div>
           ))}
         </div>
 
-        <div className="mt-6 flex items-center justify-between border-t border-[var(--border-card)] pt-4">
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-card)] pt-4">
           <button
             type="button"
             onClick={onClose}
@@ -707,7 +1092,7 @@ function UserSessionsModal({ user, onClose, onForceLogout, isRevoking }: UserSes
               className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-700 disabled:opacity-40"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span>{isRevoking ? 'Memutus Sesi...' : 'Force Logout All Sessions'}</span>
+              <span>{isRevoking ? 'Memutus Sesi...' : 'Putus Semua Sesi'}</span>
             </button>
           </PermissionGuard>
         </div>

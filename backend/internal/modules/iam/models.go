@@ -14,6 +14,12 @@ const (
 
 	RoleSuperAdmin = "SUPER_ADMIN"
 
+	UserTypeInternal = "INTERNAL"
+	UserTypeExternal = "EXTERNAL"
+
+	LinkStatusLinked   = "LINKED"
+	LinkStatusUnlinked = "UNLINKED"
+
 	RefreshCookieName = "erp_refresh_token"
 	HeaderOutletID    = "X-Outlet-ID"
 )
@@ -62,18 +68,31 @@ type LoginResponse struct {
 	User        MeResponse `json:"user"`
 }
 
+type LinkedEmployee struct {
+	ID             string `json:"id"`
+	FullName       string `json:"full_name"`
+	EmployeeNumber string `json:"employee_number"`
+	PositionName   string `json:"position_name"`
+	OutletName     string `json:"outlet_name"`
+	IsActive       bool   `json:"is_active"`
+}
+
 type UserProfile struct {
-	ID                 string     `json:"id"`
-	EmployeeID         *int       `json:"employee_id"`
-	Username           string     `json:"username"`
-	Email              string     `json:"email"`
-	Phone              *string    `json:"phone"`
-	FullName           string     `json:"full_name"`
-	IsActive           bool       `json:"is_active"`
-	MustChangePassword bool       `json:"must_change_password"`
-	LastLoginAt        *time.Time `json:"last_login_at"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ID                 string          `json:"id"`
+	EmployeeID         *int            `json:"employee_id"`
+	UserType           string          `json:"user_type"`
+	ExternalPartyType  *string         `json:"external_party_type"`
+	ExternalPartyRef   *string         `json:"external_party_ref"`
+	LinkedEmployee     *LinkedEmployee `json:"linked_employee"`
+	Username           string          `json:"username"`
+	Email              string          `json:"email"`
+	Phone              *string         `json:"phone"`
+	FullName           string          `json:"full_name"`
+	IsActive           bool            `json:"is_active"`
+	MustChangePassword bool            `json:"must_change_password"`
+	LastLoginAt        *time.Time      `json:"last_login_at"`
+	CreatedAt          time.Time       `json:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at"`
 }
 
 type UserRoleAssignment struct {
@@ -148,6 +167,7 @@ type RoleSummary struct {
 	Description       *string   `json:"description"`
 	IsSystem          bool      `json:"is_system"`
 	IsActive          bool      `json:"is_active"`
+	IsInternal        bool      `json:"is_internal"`
 	UserCount         int       `json:"user_count"`
 	PermissionCount   int       `json:"permission_count"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -200,6 +220,10 @@ type UserListItem struct {
 	Email              string          `json:"email"`
 	Phone              *string         `json:"phone"`
 	FullName           string          `json:"full_name"`
+	UserType           string          `json:"user_type"`
+	ExternalPartyType  *string         `json:"external_party_type"`
+	ExternalPartyRef   *string         `json:"external_party_ref"`
+	LinkedEmployee     *LinkedEmployee `json:"linked_employee"`
 	IsActive           bool            `json:"is_active"`
 	MustChangePassword bool            `json:"must_change_password"`
 	LastLoginAt        *time.Time      `json:"last_login_at"`
@@ -210,6 +234,7 @@ type UserListItem struct {
 
 type UserDetail struct {
 	Profile        UserProfile          `json:"profile"`
+	LinkedEmployee *LinkedEmployee      `json:"linked_employee"`
 	Roles          []UserRoleAssignment `json:"roles"`
 	ActiveSessions []SessionInfo        `json:"active_sessions"`
 }
@@ -220,7 +245,10 @@ type UserRoleInput struct {
 }
 
 type CreateUserRequest struct {
-	EmployeeID         *int            `json:"employee_id"`
+	EmployeeID         *string         `json:"employee_id"`
+	UserType           string          `json:"user_type"`
+	ExternalPartyType  *string         `json:"external_party_type"`
+	ExternalPartyRef   *string         `json:"external_party_ref"`
 	Username           string          `json:"username"`
 	Email              string          `json:"email"`
 	Phone              *string         `json:"phone"`
@@ -232,7 +260,10 @@ type CreateUserRequest struct {
 }
 
 type UpdateUserRequest struct {
-	EmployeeID         *int            `json:"employee_id"`
+	EmployeeID         *string         `json:"employee_id"`
+	UserType           string          `json:"user_type"`
+	ExternalPartyType  *string         `json:"external_party_type"`
+	ExternalPartyRef   *string         `json:"external_party_ref"`
 	Email              string          `json:"email"`
 	Phone              *string         `json:"phone"`
 	Password           string          `json:"password"`
@@ -243,10 +274,34 @@ type UpdateUserRequest struct {
 }
 
 type UserListFilter struct {
-	Search    string
-	IsActive  *bool
-	SortBy    string
-	SortOrder string
-	Page      int
-	Limit     int
+	Search     string
+	IsActive   *bool
+	UserType   string
+	LinkStatus string
+	SortBy     string
+	SortOrder  string
+	Page       int
+	Limit      int
+}
+
+type EmployeeSearchFilter struct {
+	Query         string
+	UnlinkedOnly  bool
+	IncludeUserID string
+	Page          int
+	Limit         int
+	Offset        int
+}
+
+type EmployeeSearchItem struct {
+	EmployeeID     string  `json:"employee_id"`
+	FullName       string  `json:"full_name"`
+	EmployeeNumber string  `json:"employee_number"`
+	PositionName   string  `json:"position_name"`
+	DepartmentName string  `json:"department_name"`
+	OutletName     string  `json:"outlet_name"`
+	IsActive       bool    `json:"is_active"`
+	LinkedUserID   *string `json:"linked_user_id"`
+	LinkedUsername *string `json:"linked_username"`
+	LinkedEmail    *string `json:"linked_email"`
 }

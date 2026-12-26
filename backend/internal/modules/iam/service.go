@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,17 @@ var (
 
 	roleCodePattern = regexp.MustCompile(`^[A-Z0-9_]{2,30}$`)
 	usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,50}$`)
+)
+
+var (
+	validExternalPartyTypes = map[string]struct{}{
+		"VENDOR":  {},
+		"COURIER": {},
+		"AUDITOR": {},
+		"PATIENT": {},
+		"OTHER":   {},
+	}
+	internalRoleModules = []string{"iam", "hr", "purchasing", "accounting"}
 )
 
 // AppError carries a user-friendly message and sentinel cause for HTTP mapping.
@@ -434,14 +446,20 @@ func (s *Service) GetRole(ctx context.Context, roleID int) (*RoleDetail, error) 
 	err := s.db.QueryRow(ctx, `
 		SELECT
 			r.id, r.code, r.name, r.data_scope, r.max_active_sessions,
-			r.description, r.is_system, r.is_active, r.created_at, r.updated_at,
+			r.description, r.is_system, r.is_active,
+			EXISTS (
+				SELECT 1 FROM iam.role_permissions rpi
+				JOIN iam.permissions pi ON pi.id = rpi.permission_id
+				WHERE rpi.role_id = r.id AND pi.module IN ('iam','hr','purchasing','accounting')
+			) AS is_internal,
+			r.created_at, r.updated_at,
 			(SELECT COUNT(DISTINCT ur.user_id)::int FROM iam.user_roles ur JOIN iam.users u ON u.id = ur.user_id WHERE ur.role_id = r.id AND u.deleted_at IS NULL),
 			(SELECT COUNT(*)::int FROM iam.role_permissions rp WHERE rp.role_id = r.id)
 		FROM iam.roles r
 		WHERE r.id = $1
 	`, roleID).Scan(
 		&r.ID, &r.Code, &r.Name, &r.DataScope, &r.MaxActiveSessions,
-		&r.Description, &r.IsSystem, &r.IsActive, &r.CreatedAt, &r.UpdatedAt,
+		&r.Description, &r.IsSystem, &r.IsActive, &r.IsInternal, &r.CreatedAt, &r.UpdatedAt,
 		&r.UserCount, &r.PermissionCount,
 	)
 	if err != nil {
@@ -691,6 +709,18 @@ func (s *Service) ListUsers(ctx context.Context, filter UserListFilter) ([]UserL
 	return s.repo.ListUsers(ctx, filter, s.cfg.SessionIdleTimeoutHours)
 }
 
+func (s *Service) SearchEmployees(ctx context.Context, filter EmployeeSearchFilter) ([]EmployeeSearchItem, response.PaginationMeta, error) {
+	filter.Query = strings.TrimSpace(filter.Query)
+	if raw := strings.TrimSpace(filter.IncludeUserID); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, response.PaginationMeta{}, newAppErr(ErrValidation, "Parameter include_user_id harus UUID yang valid")
+		}
+		filter.IncludeUserID = parsed.String()
+	}
+	return s.repo.SearchEmployees(ctx, filter)
+}
+
 func (s *Service) GetUser(ctx context.Context, userID string) (*UserDetail, error) {
 	profile, err := s.fetchUserProfile(ctx, userID)
 	if err != nil {
@@ -707,9 +737,74 @@ func (s *Service) GetUser(ctx context.Context, userID string) (*UserDetail, erro
 
 	return &UserDetail{
 		Profile:        *profile,
+		LinkedEmployee: profile.LinkedEmployee,
 		Roles:          roles,
 		ActiveSessions: sessions,
 	}, nil
+}
+
+func normalizeUserType(raw string) (string, error) {
+	userType := strings.ToUpper(strings.TrimSpace(raw))
+	if userType == "" {
+		userType = UserTypeInternal
+	}
+	if userType != UserTypeInternal && userType != UserTypeExternal {
+		return "", newAppErr(ErrValidation, "Tipe akun harus Internal atau Eksternal")
+	}
+	return userType, nil
+}
+
+func normalizeExternalPartyFields(userType string, partyType, partyRef *string) (*string, *string, error) {
+	var normalizedType *string
+	if partyType != nil {
+		trimmed := strings.ToUpper(strings.TrimSpace(*partyType))
+		if trimmed != "" {
+			normalizedType = &trimmed
+		}
+	}
+	normalizedRef := nullablePtrTrimmed(partyRef)
+
+	if userType == UserTypeInternal {
+		if normalizedType != nil || normalizedRef != nil {
+			return nil, nil, newAppErr(ErrValidation, "Akun Internal tidak boleh memiliki data pihak eksternal")
+		}
+		return nil, nil, nil
+	}
+
+	if normalizedType != nil {
+		if _, ok := validExternalPartyTypes[*normalizedType]; !ok {
+			return nil, nil, newAppErr(ErrValidation, "Jenis pihak eksternal tidak valid (Vendor, Kurir, Auditor, Pasien, atau Lainnya)")
+		}
+	}
+	if normalizedRef != nil && len([]rune(*normalizedRef)) > 64 {
+		return nil, nil, newAppErr(ErrValidation, "Referensi pihak eksternal maksimal 64 karakter")
+	}
+	return normalizedType, normalizedRef, nil
+}
+
+func normalizeEmployeeLinkID(raw *string) (*string, error) {
+	trimmed := ""
+	if raw != nil {
+		trimmed = strings.TrimSpace(*raw)
+	}
+	if trimmed == "" {
+		return nil, nil
+	}
+	parsed, err := uuid.Parse(trimmed)
+	if err != nil {
+		return nil, newAppErr(ErrValidation, "ID karyawan yang dipilih tidak valid")
+	}
+	canonical := parsed.String()
+	return &canonical, nil
+}
+
+func isEmployeeActive(isActive bool, employmentStatus string) bool {
+	status := strings.ToUpper(strings.TrimSpace(employmentStatus))
+	switch status {
+	case "RESIGNED", "TERMINATED", "RETIRED", "INACTIVE":
+		return false
+	}
+	return isActive
 }
 
 func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest, assignedByUserID string) (*UserDetail, error) {
@@ -728,6 +823,22 @@ func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest, assigne
 	}
 	if len(req.Password) < 8 {
 		return nil, newAppErr(ErrValidation, "Password minimal 8 karakter")
+	}
+
+	userType, err := normalizeUserType(req.UserType)
+	if err != nil {
+		return nil, err
+	}
+	externalPartyType, externalPartyRef, err := normalizeExternalPartyFields(userType, req.ExternalPartyType, req.ExternalPartyRef)
+	if err != nil {
+		return nil, err
+	}
+	employeeID, err := normalizeEmployeeLinkID(req.EmployeeID)
+	if err != nil {
+		return nil, err
+	}
+	if userType == UserTypeExternal && employeeID != nil {
+		return nil, newAppErr(ErrValidation, "Akun Eksternal tidak dapat ditautkan ke karyawan")
 	}
 
 	hashBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -750,12 +861,43 @@ func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest, assigne
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if employeeID != nil {
+		var (
+			empFullName string
+			empNumber   string
+			empActive   bool
+			empStatus   string
+			empUserID   *string
+		)
+		err := tx.QueryRow(ctx, `
+			SELECT full_name, employee_number, is_active, COALESCE(employment_status, 'ACTIVE'), user_id::text
+			FROM hr.employees
+			WHERE id = $1::uuid
+			FOR UPDATE
+		`, *employeeID).Scan(&empFullName, &empNumber, &empActive, &empStatus, &empUserID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, newAppErr(ErrValidation, "Karyawan yang dipilih tidak ditemukan")
+			}
+			return nil, fmt.Errorf("lock employee for link: %w", err)
+		}
+		if !isEmployeeActive(empActive, empStatus) {
+			return nil, newAppErr(ErrValidation, fmt.Sprintf("Karyawan %s (%s) sudah tidak aktif sehingga tidak dapat ditautkan", empFullName, empNumber))
+		}
+		if empUserID != nil && strings.TrimSpace(*empUserID) != "" {
+			return nil, newAppErr(ErrConflict, fmt.Sprintf("Karyawan %s (%s) sudah tertaut ke akun pengguna lain. Lepaskan tautan dari akun tersebut terlebih dahulu", empFullName, empNumber))
+		}
+	}
+
 	var newUserID string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO iam.users (employee_id, username, email, phone, password_hash, full_name, is_active, must_change_password)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO iam.users (
+			username, email, phone, password_hash, full_name, is_active, must_change_password,
+			user_type, external_party_type, external_party_ref
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING id::text
-	`, req.EmployeeID, username, email, nullablePtrTrimmed(req.Phone), string(hashBytes), fullName, isActive, mustChange).Scan(&newUserID)
+	`, username, email, nullablePtrTrimmed(req.Phone), string(hashBytes), fullName, isActive, mustChange, userType, externalPartyType, externalPartyRef).Scan(&newUserID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, newAppErr(ErrConflict, "Username atau email sudah terdaftar")
@@ -763,7 +905,24 @@ func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest, assigne
 		return nil, fmt.Errorf("insert user: %w", err)
 	}
 
-	if err := replaceUserRoles(ctx, tx, newUserID, req.Roles, assignedByUserID); err != nil {
+	if employeeID != nil {
+		tag, linkErr := tx.Exec(ctx, `
+			UPDATE hr.employees
+			SET user_id = $2::uuid, updated_at = NOW()
+			WHERE id = $1::uuid AND (user_id IS NULL OR user_id = $2::uuid)
+		`, *employeeID, newUserID)
+		if linkErr != nil {
+			if isUniqueViolation(linkErr) {
+				return nil, newAppErr(ErrConflict, "Karyawan yang dipilih sudah tertaut ke akun pengguna lain")
+			}
+			return nil, fmt.Errorf("link employee to new user: %w", linkErr)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, newAppErr(ErrConflict, "Karyawan yang dipilih sudah tertaut ke akun pengguna lain")
+		}
+	}
+
+	if err := replaceUserRoles(ctx, tx, newUserID, req.Roles, assignedByUserID, userType); err != nil {
 		return nil, err
 	}
 
@@ -786,6 +945,22 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 		return nil, newAppErr(ErrValidation, "Password baru minimal 8 karakter")
 	}
 
+	userType, err := normalizeUserType(req.UserType)
+	if err != nil {
+		return nil, err
+	}
+	externalPartyType, externalPartyRef, err := normalizeExternalPartyFields(userType, req.ExternalPartyType, req.ExternalPartyRef)
+	if err != nil {
+		return nil, err
+	}
+	employeeID, err := normalizeEmployeeLinkID(req.EmployeeID)
+	if err != nil {
+		return nil, err
+	}
+	if userType == UserTypeExternal && employeeID != nil {
+		return nil, newAppErr(ErrValidation, "Akun Eksternal tidak dapat ditautkan ke karyawan")
+	}
+
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin update user tx: %w", err)
@@ -793,17 +968,109 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var currentActive, currentMustChange bool
+	var currentType string
 	err = tx.QueryRow(ctx, `
-		SELECT is_active, must_change_password
+		SELECT is_active, must_change_password, user_type
 		FROM iam.users
 		WHERE id = $1::uuid AND deleted_at IS NULL
 		FOR UPDATE
-	`, userID).Scan(&currentActive, &currentMustChange)
+	`, userID).Scan(&currentActive, &currentMustChange, &currentType)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, newAppErr(ErrNotFound, "Pengguna tidak ditemukan")
 		}
 		return nil, fmt.Errorf("lock user for update: %w", err)
+	}
+
+	// Lock any currently linked employee row so a type change to EXTERNAL and a
+	// concurrent relink cannot race each other.
+	var existingLinkedID, existingLinkedName, existingLinkedNumber *string
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, full_name, employee_number
+		FROM hr.employees
+		WHERE user_id = $1::uuid
+		ORDER BY is_active DESC, created_at ASC
+		LIMIT 1
+		FOR UPDATE
+	`, userID).Scan(&existingLinkedID, &existingLinkedName, &existingLinkedNumber)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("lock linked employee for update: %w", err)
+	}
+
+	if userType == UserTypeExternal && existingLinkedID != nil {
+		name := ""
+		number := ""
+		if existingLinkedName != nil {
+			name = *existingLinkedName
+		}
+		if existingLinkedNumber != nil {
+			number = *existingLinkedNumber
+		}
+		return nil, newAppErr(ErrConflict, fmt.Sprintf("Akun masih tertaut ke karyawan %s (%s). Lepaskan tautan karyawan terlebih dahulu sebelum mengubah tipe akun menjadi Eksternal", name, number))
+	}
+
+	if userType == UserTypeInternal {
+		if employeeID == nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE hr.employees SET user_id = NULL, updated_at = NOW()
+				WHERE user_id = $1::uuid
+			`, userID); err != nil {
+				return nil, fmt.Errorf("detach employee link: %w", err)
+			}
+		} else {
+			var (
+				empFullName string
+				empNumber   string
+				empActive   bool
+				empStatus   string
+				empUserID   *string
+			)
+			err := tx.QueryRow(ctx, `
+				SELECT full_name, employee_number, is_active, COALESCE(employment_status, 'ACTIVE'), user_id::text
+				FROM hr.employees
+				WHERE id = $1::uuid
+				FOR UPDATE
+			`, *employeeID).Scan(&empFullName, &empNumber, &empActive, &empStatus, &empUserID)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil, newAppErr(ErrValidation, "Karyawan yang dipilih tidak ditemukan")
+				}
+				return nil, fmt.Errorf("lock target employee for link: %w", err)
+			}
+			alreadyLinkedToThisUser := empUserID != nil && strings.TrimSpace(*empUserID) == userID
+			if empUserID != nil && strings.TrimSpace(*empUserID) != "" && !alreadyLinkedToThisUser {
+				return nil, newAppErr(ErrConflict, fmt.Sprintf("Karyawan %s (%s) sudah tertaut ke akun pengguna lain. Lepaskan tautan dari akun tersebut terlebih dahulu", empFullName, empNumber))
+			}
+			if !alreadyLinkedToThisUser && !isEmployeeActive(empActive, empStatus) {
+				return nil, newAppErr(ErrValidation, fmt.Sprintf("Karyawan %s (%s) sudah tidak aktif sehingga tidak dapat ditautkan", empFullName, empNumber))
+			}
+
+			// Move/detach atomically: clear this user's previous link (if any)
+			// before assigning the new employee to satisfy the unique 1:1 index.
+			if _, err := tx.Exec(ctx, `
+				UPDATE hr.employees
+				SET user_id = NULL, updated_at = NOW()
+				WHERE user_id = $1::uuid AND id <> $2::uuid
+			`, userID, *employeeID); err != nil {
+				return nil, fmt.Errorf("clear previous employee link: %w", err)
+			}
+			if !alreadyLinkedToThisUser {
+				tag, linkErr := tx.Exec(ctx, `
+					UPDATE hr.employees
+					SET user_id = $1::uuid, updated_at = NOW()
+					WHERE id = $2::uuid
+				`, userID, *employeeID)
+				if linkErr != nil {
+					if isUniqueViolation(linkErr) {
+						return nil, newAppErr(ErrConflict, "Karyawan yang dipilih sudah tertaut ke akun pengguna lain")
+					}
+					return nil, fmt.Errorf("link employee to user: %w", linkErr)
+				}
+				if tag.RowsAffected() == 0 {
+					return nil, newAppErr(ErrNotFound, "Karyawan yang dipilih tidak ditemukan")
+				}
+			}
+		}
 	}
 
 	newActive := currentActive
@@ -817,15 +1084,17 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE iam.users
-		SET employee_id = $2,
-			email = $3,
-			phone = $4,
-			full_name = $5,
-			is_active = $6,
-			must_change_password = $7,
+		SET email = $2,
+			phone = $3,
+			full_name = $4,
+			is_active = $5,
+			must_change_password = $6,
+			user_type = $7,
+			external_party_type = $8,
+			external_party_ref = $9,
 			updated_at = NOW()
 		WHERE id = $1::uuid
-	`, userID, req.EmployeeID, email, nullablePtrTrimmed(req.Phone), fullName, newActive, newMustChange); err != nil {
+	`, userID, email, nullablePtrTrimmed(req.Phone), fullName, newActive, newMustChange, userType, externalPartyType, externalPartyRef); err != nil {
 		if isUniqueViolation(err) {
 			return nil, newAppErr(ErrConflict, "Email sudah digunakan oleh pengguna lain")
 		}
@@ -853,7 +1122,7 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 		}
 	}
 
-	if err := replaceUserRoles(ctx, tx, userID, req.Roles, assignedByUserID); err != nil {
+	if err := replaceUserRoles(ctx, tx, userID, req.Roles, assignedByUserID, userType); err != nil {
 		return nil, err
 	}
 
@@ -891,13 +1160,20 @@ func (s *Service) RevokeAllUserSessions(ctx context.Context, userID string) (int
 
 func (s *Service) fetchUserProfile(ctx context.Context, userID string) (*UserProfile, error) {
 	var p UserProfile
+	var leID, leFullName, leEmployeeNumber, lePositionName, leOutletName *string
+	var leIsActive *bool
 	err := s.db.QueryRow(ctx, `
-		SELECT id::text, employee_id, username, email, phone, full_name,
-		       is_active, must_change_password, last_login_at, created_at, updated_at
-		FROM iam.users
-		WHERE id = $1::uuid AND deleted_at IS NULL
+		SELECT u.id::text, u.employee_id, u.user_type, u.external_party_type, u.external_party_ref,
+		       le.id, le.full_name, le.employee_number, le.position_name, le.outlet_name, le.is_active,
+		       u.username, u.email, u.phone, u.full_name,
+		       u.is_active, u.must_change_password, u.last_login_at, u.created_at, u.updated_at
+		FROM iam.users u
+		`+linkedEmployeeJoinSQL+`
+		WHERE u.id = $1::uuid AND u.deleted_at IS NULL
 	`, userID).Scan(
-		&p.ID, &p.EmployeeID, &p.Username, &p.Email, &p.Phone, &p.FullName,
+		&p.ID, &p.EmployeeID, &p.UserType, &p.ExternalPartyType, &p.ExternalPartyRef,
+		&leID, &leFullName, &leEmployeeNumber, &lePositionName, &leOutletName, &leIsActive,
+		&p.Username, &p.Email, &p.Phone, &p.FullName,
 		&p.IsActive, &p.MustChangePassword, &p.LastLoginAt, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -906,6 +1182,7 @@ func (s *Service) fetchUserProfile(ctx context.Context, userID string) (*UserPro
 		}
 		return nil, fmt.Errorf("fetch user profile: %w", err)
 	}
+	p.LinkedEmployee = buildLinkedEmployee(leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leIsActive)
 	return &p, nil
 }
 
@@ -970,7 +1247,7 @@ func replaceRolePermissions(ctx context.Context, tx pgx.Tx, roleID int, permIDs 
 	return nil
 }
 
-func replaceUserRoles(ctx context.Context, tx pgx.Tx, userID string, assignments []UserRoleInput, assignedByUserID string) error {
+func replaceUserRoles(ctx context.Context, tx pgx.Tx, userID string, assignments []UserRoleInput, assignedByUserID string, userType string) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM iam.user_roles WHERE user_id = $1::uuid`, userID); err != nil {
 		return fmt.Errorf("clear user roles: %w", err)
 	}
@@ -1008,11 +1285,26 @@ func replaceUserRoles(ctx context.Context, tx pgx.Tx, userID string, assignments
 
 	for _, a := range deduped {
 		var roleExists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iam.roles WHERE id = $1)`, a.RoleID).Scan(&roleExists); err != nil {
+		var roleName string
+		var hasInternalPermission bool
+		if err := tx.QueryRow(ctx, `
+			SELECT
+				EXISTS(SELECT 1 FROM iam.roles WHERE id = $1),
+				COALESCE((SELECT name FROM iam.roles WHERE id = $1), ''),
+				EXISTS(
+					SELECT 1
+					FROM iam.role_permissions rp
+					JOIN iam.permissions p ON p.id = rp.permission_id
+					WHERE rp.role_id = $1 AND p.module = ANY($2::text[])
+				)
+		`, a.RoleID, internalRoleModules).Scan(&roleExists, &roleName, &hasInternalPermission); err != nil {
 			return fmt.Errorf("validate role_id %d: %w", a.RoleID, err)
 		}
 		if !roleExists {
 			return newAppErr(ErrValidation, fmt.Sprintf("Role ID %d tidak ditemukan", a.RoleID))
+		}
+		if userType == UserTypeExternal && hasInternalPermission {
+			return newAppErr(ErrValidation, fmt.Sprintf("Akun Eksternal tidak boleh diberi role internal (HR, Purchasing, Accounting, atau Admin): %s", roleName))
 		}
 
 		if a.OutletID != nil {
