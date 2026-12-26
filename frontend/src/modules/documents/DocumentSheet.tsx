@@ -21,6 +21,7 @@ interface DocumentSheetProps {
   snapshotMeta?: SnapshotMeta | null
   verificationUrl?: string
   signatures?: SignatureRecord[]
+  signatureImages?: Record<string, string>
   isCopy?: boolean
   fitWidth?: boolean
   className?: string
@@ -230,6 +231,7 @@ export function DocumentSheet({
   snapshotMeta,
   verificationUrl,
   signatures = [],
+  signatureImages = {},
   isCopy = false,
   fitWidth = false,
   className = '',
@@ -521,8 +523,25 @@ export function DocumentSheet({
                           {signatory.role_hint ? (
                             <p className="text-[8.5px] text-slate-400">{safeText(signatory.role_hint)}</p>
                           ) : null}
-                          <div className="mx-auto mt-1 flex h-14 w-full max-w-[150px] items-center justify-center border-b border-slate-400 text-[9px] text-slate-400">
-                            {signature?.signature_status === 'REFUSED_TO_SIGN' ? 'Ditolak' : name ? '' : 'Menunggu'}
+                          <div className="mx-auto mt-1 flex h-14 w-full max-w-[150px] items-center justify-center overflow-hidden border-b border-slate-400 text-[9px] text-slate-400">
+                            {signature?.signature_status === 'REFUSED_TO_SIGN' ? (
+                              'Ditolak'
+                            ) : signature?.has_image && signatureImages[signature.id] ? (
+                              <img
+                                src={signatureImages[signature.id]}
+                                alt={`Tanda tangan ${name || signatory.label}`}
+                                className="max-h-14 max-w-full object-contain"
+                                data-testid={`signature-image-${signatory.slot_key}`}
+                              />
+                            ) : signature?.signature_status === 'SIGNED' && !signature?.has_image ? (
+                              <span className="text-center text-[8px] leading-tight text-slate-400">
+                                Ditandatangani (tanpa gambar)
+                              </span>
+                            ) : name ? (
+                              ''
+                            ) : (
+                              'Menunggu'
+                            )}
                           </div>
                           <p className="mt-1 text-[10px] font-semibold text-slate-800">
                             {name || 'Belum ditandatangani'}

@@ -45,10 +45,13 @@ services:
       RATE_LIMIT_AUTH_RPM: ${RATE_LIMIT_AUTH_RPM}
       MAX_REQUEST_BODY_SIZE: ${MAX_REQUEST_BODY_SIZE}
       REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      STORAGE_LOCAL_ROOT: /var/lib/erp/storage
     ports:
       - "${APP_PORT}:${APP_PORT}"
     volumes:
       - ./storage/uploads:/app/uploads
+      - ${ERP_STORAGE_HOST_PATH:-./storage}:/var/lib/erp/storage
 
   frontend:
     build:

@@ -30,6 +30,7 @@ import (
 	"github.com/username/project-erp/backend/internal/platform/database"
 	"github.com/username/project-erp/backend/internal/shared/evidence"
 	"github.com/username/project-erp/backend/internal/shared/response"
+	"github.com/username/project-erp/backend/internal/shared/storage"
 	"golang.org/x/time/rate"
 )
 
@@ -46,6 +47,12 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := config.MustLoad()
+
+	objectStorage, err := storage.NewLocalStorage(cfg.StorageLocalRoot)
+	if err != nil {
+		slog.Error("gagal menyiapkan penyimpanan privat", "driver", cfg.StorageDriver, "root", cfg.StorageLocalRoot, "error", err)
+		os.Exit(1)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -128,7 +135,7 @@ func main() {
 	master.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	logs.RegisterGeneratedRoutes(v1, dbPool, iamService)
 	accountinghandler.RegisterRoutes(v1, dbPool, iamService)
-	documentsService := documentshandler.RegisterRoutes(v1, dbPool, iamService)
+	documentsService := documentshandler.RegisterRoutes(v1, dbPool, iamService, objectStorage)
 	hrhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
 	attendhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)
 	inventoryhandler.RegisterRoutes(v1, dbPool, iamService, documentsService)

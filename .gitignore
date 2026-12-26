@@ -37,6 +37,9 @@ Thumbs.db
 .idea/
 *.swp
 
-# Runtime Uploads (persist di ./storage/uploads via docker bind mount, tidak di-commit)
-storage/uploads/*
-!storage/uploads/.gitkeep
+# Runtime Uploads & Private Signature Storage di root proyek (persist via docker bind mount, tidak di-commit).
+# Pattern di-anchor ke root agar package Go `backend/internal/shared/storage` tetap ter-track.
+/storage/*
+!/storage/uploads/
+/storage/uploads/*
+!/storage/uploads/.gitkeep

@@ -224,6 +224,23 @@ async function closePreview(page: Page) {
   await expect(page.getByTestId('document-preview-modal')).toBeHidden()
 }
 
+async function drawSignatureOnCanvas(page: Page) {
+  const canvas = page.getByTestId('signature-canvas')
+  await expect(canvas).toBeVisible()
+  const box = await canvas.boundingBox()
+  expect(box, 'kanvas tanda tangan tidak memiliki ukuran').not.toBeNull()
+  const { x, y, width, height } = box!
+  await page.mouse.move(x + width * 0.15, y + height * 0.55)
+  await page.mouse.down()
+  for (let i = 1; i <= 24; i += 1) {
+    const px = x + width * (0.15 + (0.65 * i) / 24)
+    const py = y + height * (0.55 + 0.2 * Math.sin(i / 2))
+    await page.mouse.move(px, py)
+    await page.waitForTimeout(12)
+  }
+  await page.mouse.up()
+}
+
 async function refreshSnapshotMeta(request: APIRequestContext, token: string) {
   const render = await apiRequest(
     request,
@@ -522,9 +539,15 @@ test.describe.serial('PRD-019 Fase 2A — penanda tangan & dual-mode', () => {
     const selfButton = page.getByTestId('record-signed-signature-hrd')
     await expect(selfButton).toHaveAttribute('data-signing-mode', 'SELF_DEVICE')
     await selfButton.click()
-    await expect(page.getByTestId('signature-action-panel-hrd')).toContainText('Konfirmasi Tanda Tangan')
-    await page.getByTestId('signature-notes-hrd').fill('Disetujui secara elektronik oleh HRD')
-    await page.getByTestId('confirm-signature-hrd').click()
+    const padModal = page.getByTestId('signature-pad-modal')
+    await expect(padModal).toBeVisible()
+    await expect(padModal).toContainText('Tanda Tangan Dokumen')
+    await expect(padModal).toContainText('Perangkat Sendiri')
+    await expect(padModal).toContainText('hanya berlaku untuk 1 dokumen')
+    await drawSignatureOnCanvas(page)
+    await page.getByTestId('signature-notes').fill('Disetujui secara elektronik oleh HRD')
+    await page.getByTestId('signature-submit').click()
+    await expect(padModal).toBeHidden()
 
     await expect(hrdSlot).toContainText('Ditandatangani')
     await expect(hrdSlot).toContainText('Perangkat Sendiri')
@@ -537,9 +560,16 @@ test.describe.serial('PRD-019 Fase 2A — penanda tangan & dual-mode', () => {
        FROM documents.document_signatures
        WHERE snapshot_id='${snapshotId}' AND slot_key='hrd'`,
     )
-    expect(signedDb).toBe(
-      `SIGNED|SELF_DEVICE|${mayaUserId}|${mayaUserId}|NONE|NULL|64`,
-    )
+    const signedParts = signedDb.split('|')
+    expect(signedParts.slice(0, 5)).toEqual([
+      'SIGNED',
+      'SELF_DEVICE',
+      mayaUserId,
+      mayaUserId,
+      'DRAW',
+    ])
+    expect(signedParts[5]).toMatch(/^signatures\/\d{4}\/\d{2}\/[0-9a-f-]+\.png$/)
+    expect(signedParts[6]).toBe('64')
 
     await closePreview(page)
     await expect(page.getByTestId(`pending-signature-row-${snapshotId}-hrd`)).toHaveCount(0)
@@ -576,19 +606,22 @@ test.describe.serial('PRD-019 Fase 2A — penanda tangan & dual-mode', () => {
     await expect(page.getByTestId('signature-slot-karyawan')).toContainText('Atas nama: Ns. Citra Halimah')
     await refuseButton.click()
 
-    const actionPanel = page.getByTestId('signature-action-panel-karyawan')
-    await expect(actionPanel).toBeVisible()
-    await expect(actionPanel).toContainText('Perangkat Bersama')
-    await expect(actionPanel).toContainText('Merekam atas nama: Ns. Citra Halimah')
+    const padModal = page.getByTestId('signature-pad-modal')
+    await expect(padModal).toBeVisible()
+    await expect(padModal).toContainText('Perangkat Bersama')
+    await expect(padModal).toContainText('Merekam atas nama')
+    await expect(padModal).toContainText('Citra Halimah')
+    await expect(page.getByTestId('signature-refuse-panel')).toBeVisible()
 
     // Alasan penolakan wajib diisi.
-    await page.getByTestId('confirm-signature-karyawan').click()
-    await expect(actionPanel).toContainText('Alasan penolakan wajib diisi.')
+    await page.getByTestId('signature-submit').click()
+    await expect(padModal).toContainText('Alasan penolakan wajib diisi.')
 
     await page
-      .getByTestId('signature-notes-karyawan')
+      .getByTestId('signature-notes')
       .fill('Penanda tangan menolak menandatangani karena sedang cuti panjang')
-    await page.getByTestId('confirm-signature-karyawan').click()
+    await page.getByTestId('signature-submit').click()
+    await expect(padModal).toBeHidden()
 
     const karyawanSlot = page.getByTestId('signature-slot-karyawan')
     await expect(karyawanSlot).toContainText('Menolak Menandatangani')

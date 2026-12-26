@@ -89,11 +89,33 @@ export const documentsApi = {
     return res.data.data
   },
   recordSignature: async (snapshotId: string, payload: RecordSignaturePayload) => {
+    const form = new FormData()
+    form.append('slot_key', payload.slot_key)
+    form.append('signature_status', payload.signature_status)
+    if (payload.signing_mode) form.append('signing_mode', payload.signing_mode)
+    if (payload.capture_method) form.append('capture_method', payload.capture_method)
+    if (payload.signer_name) form.append('signer_name', payload.signer_name)
+    if (payload.signer_role) form.append('signer_role', payload.signer_role)
+    if (payload.consent_accepted !== undefined) {
+      form.append('consent_accepted', payload.consent_accepted ? 'true' : 'false')
+    }
+    if (payload.notes) form.append('notes', payload.notes)
+    if (payload.image) {
+      const fileName = payload.image instanceof File ? payload.image.name : 'tanda-tangan.png'
+      form.append('file', payload.image, fileName)
+    }
     const res = await apiClient.post<ApiEnvelope<SignatureRecord>>(
       `/documents/snapshots/${encodeURIComponent(snapshotId)}/signatures`,
-      payload,
+      form,
     )
     return res.data.data
+  },
+  fetchSignatureImageBlob: async (signatureId: string) => {
+    const res = await apiClient.get<Blob>(
+      `/documents/signatures/${encodeURIComponent(signatureId)}/image`,
+      { responseType: 'blob' },
+    )
+    return res.data
   },
   searchSigners: async (params: SignerSearchParams = {}): Promise<PaginatedResult<SignerOption>> => {
     const query: Record<string, string | number | boolean> = {}

@@ -395,8 +395,57 @@ func (h *Handler) AuditAccess(c echo.Context) error {
 
 func (h *Handler) RecordSignature(c echo.Context) error {
 	var req domain.RecordSignatureInput
-	if err := c.Bind(&req); err != nil {
-		return response.JSON(c, http.StatusBadRequest, "payload tanda tangan tidak valid", nil)
+	contentType := strings.ToLower(strings.TrimSpace(c.Request().Header.Get(echo.HeaderContentType)))
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body,
+			int64(service.MaxSignatureImageBytes)+512*1024)
+		form, err := c.MultipartForm()
+		if err != nil {
+			return response.JSON(c, http.StatusBadRequest, "payload multipart tanda tangan tidak valid atau melebihi batas ukuran", nil)
+		}
+		defer func() { _ = form.RemoveAll() }()
+		getField := func(keys ...string) string {
+			for _, key := range keys {
+				if vals := form.Value[key]; len(vals) > 0 {
+					return strings.TrimSpace(vals[0])
+				}
+			}
+			return ""
+		}
+		req.SlotKey = getField("slot_key")
+		req.SigningMode = getField("signing_mode")
+		req.SignatureStatus = getField("status", "signature_status")
+		req.CaptureMethod = getField("capture_method")
+		req.SignerName = getField("signer_name")
+		req.SignerRole = getField("signer_role")
+		req.Notes = getField("notes")
+		if raw := getField("consent_accepted"); raw != "" {
+			parsed, parseErr := strconv.ParseBool(raw)
+			if parseErr != nil {
+				return response.JSON(c, http.StatusBadRequest, "nilai consent_accepted harus berupa boolean", nil)
+			}
+			req.ConsentAccepted = &parsed
+		}
+		if files := form.File["file"]; len(files) > 0 && files[0] != nil {
+			req.HasImageFile = true
+			file, openErr := files[0].Open()
+			if openErr != nil {
+				return response.JSON(c, http.StatusBadRequest, "berkas gambar tanda tangan tidak dapat dibaca", nil)
+			}
+			data, readErr := io.ReadAll(io.LimitReader(file, int64(service.MaxSignatureImageBytes)+1))
+			_ = file.Close()
+			if readErr != nil {
+				return response.JSON(c, http.StatusBadRequest, "berkas gambar tanda tangan tidak dapat dibaca", nil)
+			}
+			if len(data) > service.MaxSignatureImageBytes {
+				return response.JSON(c, http.StatusBadRequest, "ukuran gambar tanda tangan melebihi batas 512 KB", nil)
+			}
+			req.ImageData = data
+		}
+	} else {
+		if err := c.Bind(&req); err != nil {
+			return response.JSON(c, http.StatusBadRequest, "payload tanda tangan tidak valid", nil)
+		}
 	}
 	rec, err := h.service.RecordSignature(c.Request().Context(), actorFromContext(c),
 		c.Param("snapshotId"), req, hashIP(c.RealIP()))
@@ -404,6 +453,22 @@ func (h *Handler) RecordSignature(c echo.Context) error {
 		return h.writeServiceError(c, err, "gagal mencatat status tanda tangan dokumen")
 	}
 	return response.JSON(c, http.StatusOK, "status tanda tangan dokumen berhasil dicatat", rec)
+}
+
+// GetSignatureImage serves a private signature PNG through an authenticated,
+// RBAC-checked proxy with strict browser security headers.
+func (h *Handler) GetSignatureImage(c echo.Context) error {
+	headers := c.Response().Header()
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Cache-Control", "private, no-store")
+	headers.Set("Referrer-Policy", "no-referrer")
+	img, err := h.service.GetSignatureImage(c.Request().Context(), actorFromContext(c),
+		c.Param("signatureId"), hashIP(c.RealIP()), c.Request().UserAgent())
+	if err != nil {
+		return h.writeServiceError(c, err, "gagal memuat gambar tanda tangan dokumen")
+	}
+	headers.Set("Content-Type", "image/png")
+	return c.Blob(http.StatusOK, "image/png", img.PNG)
 }
 
 func parseNonNegativeIntQuery(c echo.Context, name string, fallback int) (int, error) {

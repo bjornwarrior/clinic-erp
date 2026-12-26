@@ -14,10 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/username/project-erp/backend/internal/modules/documents/domain"
 	"github.com/username/project-erp/backend/internal/modules/documents/provider"
 	"github.com/username/project-erp/backend/internal/modules/documents/repository"
 	"github.com/username/project-erp/backend/internal/shared/dbtx"
+	"github.com/username/project-erp/backend/internal/shared/storage"
 )
 
 var (
@@ -47,17 +49,23 @@ type Service struct {
 	registry    *provider.Registry
 	permissions PermissionChecker
 	publicBase  string
+	store       storage.ObjectStorage
 }
 
-func New(repo *repository.Repository, reg *provider.Registry, permissions PermissionChecker) *Service {
+func New(repo *repository.Repository, reg *provider.Registry, permissions PermissionChecker, stores ...storage.ObjectStorage) *Service {
 	if reg == nil {
 		reg = provider.NewRegistry()
+	}
+	var store storage.ObjectStorage
+	if len(stores) > 0 {
+		store = stores[0]
 	}
 	return &Service{
 		repo:        repo,
 		registry:    reg,
 		permissions: permissions,
 		publicBase:  strings.TrimRight(strings.TrimSpace(os.Getenv("APP_PUBLIC_URL")), "/"),
+		store:       store,
 	}
 }
 
@@ -1676,6 +1684,9 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if mode == "" {
 		mode = "SHARED_DEVICE"
 	}
+	if mode == "SIGNING_LINK" {
+		return nil, fmt.Errorf("%w: mode SIGNING_LINK tidak diizinkan pada endpoint internal; gunakan SELF_DEVICE atau SHARED_DEVICE", ErrInvalidInput)
+	}
 	if mode != "SELF_DEVICE" && mode != "SHARED_DEVICE" {
 		return nil, fmt.Errorf("%w: mode tanda tangan harus SELF_DEVICE atau SHARED_DEVICE", ErrInvalidInput)
 	}
@@ -1756,6 +1767,11 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 		return nil, fmt.Errorf("%w: persetujuan penanda tangan wajib dicentang sebelum menandatangani", ErrInvalidInput)
 	}
 
+	captureMethod, normalizedImage, err := validateSignatureCaptureInput(status, in)
+	if err != nil {
+		return nil, err
+	}
+
 	signerName := strings.TrimSpace(existing.SignerName)
 	if signerName == "" {
 		signerName = strings.TrimSpace(slot.SignerName)
@@ -1789,21 +1805,50 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if ip != "" {
 		ipPtr = &ip
 	}
-	captureMethod := "NONE"
+
+	// Store the sanitized PNG before the DB mutation and delete it again on
+	// every error path until the transaction has committed successfully.
+	var imageKeyPtr *string
+	var imageSHAPtr *string
+	imageWritten := false
+	if normalizedImage != nil {
+		if s.store == nil {
+			return nil, fmt.Errorf("%w: penyimpanan gambar tanda tangan belum dikonfigurasi", ErrInvalidState)
+		}
+		now := time.Now().UTC()
+		key := fmt.Sprintf("signatures/%s/%s/%s.png", now.Format("2006"), now.Format("01"), uuid.NewString())
+		if err := s.store.Put(ctx, key, normalizedImage.PNG, "image/png"); err != nil {
+			return nil, fmt.Errorf("simpan gambar tanda tangan: %w", err)
+		}
+		imageWritten = true
+		defer func() {
+			if imageWritten {
+				cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = s.store.Delete(cleanCtx, key)
+			}
+		}()
+		imageKeyPtr = &key
+		sha := normalizedImage.SHA256
+		imageSHAPtr = &sha
+	}
+
 	record := domain.SignatureRecord{
-		SnapshotID:       snap.ID,
-		SlotKey:          slotKey,
-		SignerUserID:     signerUserID,
-		AssignedUserID:   assigned,
-		CapturedByUserID: capturedByUserID,
-		SigningMode:      mode,
-		CaptureMethod:    &captureMethod,
-		SignerName:       signerName,
-		SignerRole:       signerRole,
-		SignatureStatus:  status,
-		ConsentAccepted:  consent,
-		ActorIPHash:      ipPtr,
-		Notes:            notes,
+		SnapshotID:        snap.ID,
+		SlotKey:           slotKey,
+		SignerUserID:      signerUserID,
+		AssignedUserID:    assigned,
+		CapturedByUserID:  capturedByUserID,
+		SigningMode:       mode,
+		CaptureMethod:     &captureMethod,
+		SignerName:        signerName,
+		SignerRole:        signerRole,
+		SignatureStatus:   status,
+		ConsentAccepted:   consent,
+		ActorIPHash:       ipPtr,
+		Notes:             notes,
+		SignatureImageKey: imageKeyPtr,
+		SignatureSHA256:   imageSHAPtr,
 	}
 	saved, err := s.repo.UpsertSignature(ctx, tx, record)
 	if err != nil {
@@ -1814,7 +1859,7 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if actor.UserID != "" {
 		actorPtr = &actor.UserID
 	}
-	note := "Status tanda tangan slot " + slotKey + " dicatat sebagai " + status + " (" + mode + ")"
+	note := "Status tanda tangan slot " + slotKey + " dicatat sebagai " + status + " (" + mode + ", " + captureMethod + ")"
 	if notes != "" {
 		note += ": " + notes
 	}
@@ -1832,10 +1877,139 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	imageWritten = false
 	loaded := []domain.SignatureRecord{*saved}
 	s.enrichCapturedByNames(ctx, loaded)
 	saved = &loaded[0]
 	return saved, nil
+}
+
+func validateSignatureCaptureInput(status string, in domain.RecordSignatureInput) (string, *NormalizedSignatureImage, error) {
+	rawCapture := strings.ToUpper(strings.TrimSpace(in.CaptureMethod))
+	hasFile := in.HasImageFile || len(in.ImageData) > 0
+	switch status {
+	case "SIGNED":
+		if rawCapture == "NONE" || rawCapture == "" {
+			return "", nil, fmt.Errorf("%w: capture_method wajib DRAW atau UPLOAD untuk tanda tangan baru; NONE tidak diizinkan", ErrInvalidInput)
+		}
+		if rawCapture != "DRAW" && rawCapture != "UPLOAD" {
+			return "", nil, fmt.Errorf("%w: capture_method harus DRAW atau UPLOAD", ErrInvalidInput)
+		}
+		if !hasFile || len(in.ImageData) == 0 {
+			return "", nil, fmt.Errorf("%w: berkas gambar tanda tangan wajib diunggah untuk status SIGNED", ErrInvalidInput)
+		}
+		img, err := ValidateAndNormalizeSignatureImage(in.ImageData)
+		if err != nil {
+			return "", nil, err
+		}
+		return rawCapture, img, nil
+	case "REFUSED_TO_SIGN":
+		if rawCapture != "" && rawCapture != "NONE" {
+			return "", nil, fmt.Errorf("%w: capture_method harus NONE untuk penolakan tanda tangan", ErrInvalidInput)
+		}
+		if hasFile {
+			return "", nil, fmt.Errorf("%w: penolakan tanda tangan tidak boleh melampirkan berkas gambar", ErrInvalidInput)
+		}
+		return "NONE", nil, nil
+	default: // PENDING
+		if rawCapture != "" && rawCapture != "NONE" {
+			return "", nil, fmt.Errorf("%w: capture_method harus NONE untuk status PENDING", ErrInvalidInput)
+		}
+		if hasFile {
+			return "", nil, fmt.Errorf("%w: status PENDING tidak boleh melampirkan berkas gambar", ErrInvalidInput)
+		}
+		return "NONE", nil, nil
+	}
+}
+
+// GetSignatureImage authorizes and returns the private signature PNG for the
+// RBAC-protected proxy endpoint, writing SIGNATURE_IMAGE_VIEW to the audit log.
+func (s *Service) GetSignatureImage(ctx context.Context, actor domain.ActorContext, signatureID, ipHash, userAgent string) (*domain.SignatureImage, error) {
+	actor = s.resolveActor(ctx, actor)
+	signatureID = strings.TrimSpace(signatureID)
+	if _, err := uuid.Parse(signatureID); err != nil {
+		return nil, ErrNotFound
+	}
+	sig, err := s.repo.GetSignatureByID(ctx, s.repo.DB(), signatureID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if sig.SignatureImageKey == nil || strings.TrimSpace(*sig.SignatureImageKey) == "" || sig.SignatureStatus != "SIGNED" {
+		return nil, ErrNotFound
+	}
+	snap, err := s.repo.GetSnapshotByID(ctx, s.repo.DB(), sig.SnapshotID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	docType, err := s.repo.GetTypeByCode(ctx, s.repo.DB(), snap.DocumentTypeCode)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	allowed := false
+	if actor.UserID != "" {
+		if s.permissions != nil {
+			if ok, permErr := s.permissions.HasPermission(ctx, actor.UserID, actor.OutletID, docType.RequiredPermission); permErr == nil && ok {
+				if ownErr := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); ownErr == nil {
+					allowed = true
+				}
+			}
+		}
+		if !allowed {
+			if assigned, aErr := s.repo.IsAssignedSignerForSnapshot(ctx, s.repo.DB(), actor.UserID, snap.ID); aErr == nil && assigned {
+				allowed = true
+			}
+		}
+	}
+	if !allowed {
+		return nil, ErrForbidden
+	}
+	if s.store == nil {
+		return nil, fmt.Errorf("%w: penyimpanan gambar tanda tangan belum dikonfigurasi", ErrInvalidState)
+	}
+	data, err := s.store.Get(ctx, *sig.SignatureImageKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("baca gambar tanda tangan: %w", err)
+	}
+	var ipPtr *string
+	if strings.TrimSpace(ipHash) != "" {
+		h := strings.TrimSpace(ipHash)
+		ipPtr = &h
+	}
+	var actorPtr *string
+	if actor.UserID != "" {
+		actorPtr = &actor.UserID
+	}
+	ref := snap.SourceDocumentRef
+	note := "Melihat gambar tanda tangan slot " + sig.SlotKey
+	var uaPtr *string
+	if ua := strings.TrimSpace(userAgent); ua != "" {
+		uaPtr = &ua
+	}
+	if err := s.repo.InsertAccessLog(ctx, s.repo.DB(), domain.AccessLogInput{
+		DocumentTypeCode:  docType.Code,
+		SourceDocumentRef: &ref,
+		SnapshotID:        &snap.ID,
+		Action:            "SIGNATURE_IMAGE_VIEW",
+		ActorUserID:       actorPtr,
+		ActorIPHash:       ipPtr,
+		UserAgent:         uaPtr,
+		Notes:             &note,
+	}); err != nil {
+		return nil, err
+	}
+	return &domain.SignatureImage{SignatureID: sig.ID, PNG: data}, nil
 }
 
 // AssignSignatory updates the signer of a PENDING slot on an ACTIVE snapshot.

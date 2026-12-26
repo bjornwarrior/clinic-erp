@@ -31,6 +31,8 @@ type Config struct {
 	RateLimitAuthRPM        int
 	MaxRequestBodySize      string
 	RequestTimeoutSeconds   int
+	StorageDriver           string
+	StorageLocalRoot        string
 }
 
 // Load reads environment variables (optionally from .env via godotenv) and
@@ -99,6 +101,18 @@ func Load() (*Config, error) {
 		maxBodySize = "2M"
 	}
 
+	storageDriver := strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_DRIVER")))
+	if storageDriver == "" {
+		storageDriver = "local"
+	}
+	if storageDriver != "local" {
+		return nil, fmt.Errorf("STORAGE_DRIVER %q tidak didukung: hanya driver 'local' yang tersedia", storageDriver)
+	}
+	storageRoot := strings.TrimSpace(os.Getenv("STORAGE_LOCAL_ROOT"))
+	if storageRoot == "" {
+		storageRoot = "/var/lib/erp/storage"
+	}
+
 	cookieSecure := false
 	if raw := strings.TrimSpace(os.Getenv("COOKIE_SECURE")); raw != "" {
 		parsed, parseErr := strconv.ParseBool(raw)
@@ -140,6 +154,8 @@ func Load() (*Config, error) {
 		RateLimitAuthRPM:        authRPM,
 		MaxRequestBodySize:      maxBodySize,
 		RequestTimeoutSeconds:   requestTimeoutSec,
+		StorageDriver:           storageDriver,
+		StorageLocalRoot:        storageRoot,
 	}, nil
 }
 

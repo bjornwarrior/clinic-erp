@@ -7,6 +7,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/documents/repository"
 	"github.com/username/project-erp/backend/internal/modules/documents/service"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	"github.com/username/project-erp/backend/internal/shared/storage"
 )
 
 func init() {
@@ -17,9 +18,18 @@ func init() {
 // the isolated public verification endpoint under /api/v1/public/verify.
 // It returns the document service so other modules can use it as the
 // same-transaction snapshot revocation hook.
-func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) *service.Service {
+func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware, stores ...storage.ObjectStorage) *service.Service {
+	var store storage.ObjectStorage
+	if len(stores) > 0 {
+		store = stores[0]
+	}
+	if store == nil {
+		if envStore, err := storage.NewFromEnv(); err == nil {
+			store = envStore
+		}
+	}
 	repo := repository.New(db)
-	svc := service.New(repo, provider.NewRegistry(), mw)
+	svc := service.New(repo, provider.NewRegistry(), mw, store)
 	h := NewHandler(svc)
 
 	// Public endpoint: strictly outside authentication/IAM middleware.
@@ -51,6 +61,7 @@ func RegisterRoutes(v1 *echo.Group, db *pgxpool.Pool, mw *iam.Middleware) *servi
 	g.POST("/:docType/:sourceRef/snapshot", h.Snapshot)
 	g.POST("/:docType/:sourceRef/audit-access", h.AuditAccess)
 	g.POST("/snapshots/:snapshotId/signatures", h.RecordSignature)
+	g.GET("/signatures/:signatureId/image", h.GetSignatureImage)
 
 	return svc
 }

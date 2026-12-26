@@ -24,6 +24,7 @@ import (
 	"github.com/username/project-erp/backend/internal/modules/documents/repository"
 	"github.com/username/project-erp/backend/internal/modules/documents/service"
 	"github.com/username/project-erp/backend/internal/modules/iam"
+	sharedstorage "github.com/username/project-erp/backend/internal/shared/storage"
 )
 
 type docsTestEnv struct {
@@ -31,6 +32,7 @@ type docsTestEnv struct {
 	pool  *pgxpool.Pool
 	svc   *service.Service
 	repo  *repository.Repository
+	store *sharedstorage.LocalStorage
 	admin string // SUPER_ADMIN user UUID
 }
 
@@ -46,7 +48,11 @@ func newDocsTestEnv(t *testing.T) *docsTestEnv {
 	mw := iam.NewService(pool, cfg)
 	e := echo.New()
 	v1 := e.Group("/api/v1")
-	svc := documentshandler.RegisterRoutes(v1, pool, mw)
+	store, err := sharedstorage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("siapkan penyimpanan uji: %v", err)
+	}
+	svc := documentshandler.RegisterRoutes(v1, pool, mw, store)
 	var adminID string
 	if err := pool.QueryRow(context.Background(), `
 		SELECT u.id::text FROM iam.users u
@@ -61,6 +67,7 @@ func newDocsTestEnv(t *testing.T) *docsTestEnv {
 		pool:  pool,
 		svc:   svc,
 		repo:  repository.New(pool),
+		store: store,
 		admin: adminID,
 	}
 }

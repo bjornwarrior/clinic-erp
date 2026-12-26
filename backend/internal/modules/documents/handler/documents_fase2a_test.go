@@ -284,9 +284,11 @@ func TestDocumentsFase2ASignerSearchAssignmentDualModeAndLock(t *testing.T) {
 	if recSelfOther.Code != http.StatusForbidden {
 		t.Fatalf("SELF_DEVICE oleh akun selain assigned_user_id seharusnya 403, dapat %d body=%s", recSelfOther.Code, recSelfOther.Body.String())
 	}
-	recSelf, outSelf := doJSON(t, env.e, http.MethodPost,
-		"/api/v1/documents/snapshots/"+snapshotID+"/signatures", citraTok,
-		map[string]any{"slot_key": "karyawan", "signature_status": "SIGNED", "signing_mode": "SELF_DEVICE", "consent_accepted": true, "notes": "Saya memahami isi surat."})
+	recSelf, outSelf := doMultipartSignature(t, env.e, snapshotID, citraTok,
+		map[string]string{
+			"slot_key": "karyawan", "status": "SIGNED", "signing_mode": "SELF_DEVICE",
+			"capture_method": "DRAW", "consent_accepted": "true", "notes": "Saya memahami isi surat.",
+		}, "tanda-tangan.png", testSignaturePNG(t))
 	if recSelf.Code != http.StatusOK {
 		t.Fatalf("SELF_DEVICE karyawan = %d body=%s", recSelf.Code, recSelf.Body.String())
 	}
@@ -294,7 +296,8 @@ func TestDocumentsFase2ASignerSearchAssignmentDualModeAndLock(t *testing.T) {
 	decodeData(t, outSelf, &selfRec)
 	if selfRec.SigningMode != "SELF_DEVICE" || selfRec.SignerUserID == nil || *selfRec.SignerUserID != citraUserID ||
 		selfRec.CapturedByUserID == nil || *selfRec.CapturedByUserID != citraUserID ||
-		selfRec.CaptureMethod == nil || *selfRec.CaptureMethod != "NONE" ||
+		selfRec.CaptureMethod == nil || *selfRec.CaptureMethod != "DRAW" ||
+		!selfRec.HasImage || selfRec.SignatureSHA256 == nil || len(*selfRec.SignatureSHA256) != 64 ||
 		selfRec.ConsentAccepted != true {
 		t.Fatalf("record SELF_DEVICE tidak sesuai: %+v", selfRec)
 	}
@@ -306,8 +309,8 @@ func TestDocumentsFase2ASignerSearchAssignmentDualModeAndLock(t *testing.T) {
 		Scan(&dbImageKey, &dbCaptureMethod, &dbMode, &dbActorIP); err != nil {
 		t.Fatalf("baca signature DB: %v", err)
 	}
-	if dbImageKey != nil || dbCaptureMethod != "NONE" || dbMode != "SELF_DEVICE" || dbActorIP == nil || len(*dbActorIP) != 64 {
-		t.Fatalf("kolom signature DB Fase 2A tidak sesuai: image=%v method=%s mode=%s ip=%v", dbImageKey, dbCaptureMethod, dbMode, dbActorIP)
+	if dbImageKey == nil || !strings.HasPrefix(*dbImageKey, "signatures/") || dbCaptureMethod != "DRAW" || dbMode != "SELF_DEVICE" || dbActorIP == nil || len(*dbActorIP) != 64 {
+		t.Fatalf("kolom signature DB tidak sesuai: image=%v method=%s mode=%s ip=%v", dbImageKey, dbCaptureMethod, dbMode, dbActorIP)
 	}
 	var sigAuditCount int
 	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM documents.document_access_logs
@@ -383,9 +386,9 @@ func TestDocumentsFase2ASignerSearchAssignmentDualModeAndLock(t *testing.T) {
 
 	// Optional witness slot can be signed by operator without changing the
 	// external signer name; completion summary reflects final slot state.
-	recWitness, outWitness := doJSON(t, env.e, http.MethodPost,
-		"/api/v1/documents/snapshots/"+snapshotID+"/signatures", mayaTok,
-		map[string]any{"slot_key": "saksi", "signature_status": "SIGNED", "signing_mode": "SHARED_DEVICE"})
+	recWitness, outWitness := doMultipartSignature(t, env.e, snapshotID, mayaTok,
+		map[string]string{"slot_key": "saksi", "status": "SIGNED", "signing_mode": "SHARED_DEVICE", "capture_method": "UPLOAD"},
+		"saksi.png", testSignaturePNG(t))
 	if recWitness.Code != http.StatusOK {
 		t.Fatalf("SHARED_DEVICE saksi = %d body=%s", recWitness.Code, recWitness.Body.String())
 	}
@@ -505,9 +508,9 @@ func TestDocumentsFase2AConsentRequiredWhenTemplateNeedsConsent(t *testing.T) {
 	if recNoConsent.Code != http.StatusBadRequest {
 		t.Fatalf("SIGNED tanpa consent saat is_need_consent=true seharusnya 400, dapat %d body=%s", recNoConsent.Code, recNoConsent.Body.String())
 	}
-	recConsent, outConsent := doJSON(t, env.e, http.MethodPost,
-		"/api/v1/documents/snapshots/"+snapshotID+"/signatures", citraTok,
-		map[string]any{"slot_key": "karyawan", "signature_status": "SIGNED", "signing_mode": "SELF_DEVICE", "consent_accepted": true})
+	recConsent, outConsent := doMultipartSignature(t, env.e, snapshotID, citraTok,
+		map[string]string{"slot_key": "karyawan", "status": "SIGNED", "signing_mode": "SELF_DEVICE", "capture_method": "DRAW", "consent_accepted": "true"},
+		"persetujuan.png", testSignaturePNG(t))
 	if recConsent.Code != http.StatusOK {
 		t.Fatalf("SIGNED dengan consent = %d body=%s", recConsent.Code, recConsent.Body.String())
 	}

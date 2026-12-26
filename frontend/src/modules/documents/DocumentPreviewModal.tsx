@@ -7,10 +7,11 @@ import { DebouncedSignerSelect } from '../../components/ui/DebouncedSignerSelect
 import { useToast } from '../../components/ui/ToastProvider'
 import { useAuth } from '../../contexts/auth-context'
 import { formatDateTime } from '../catalog/format'
-import { Alert, Badge, Button, Field, LoadingBlock, TextArea, TextInput } from '../catalog/ui'
+import { Alert, Badge, Button, Field, LoadingBlock, TextInput } from '../catalog/ui'
 import { documentsApi } from './api'
 import { DocumentSheet, DocumentSheetFrame } from './DocumentSheet'
 import { signatureStatusLabel, signingModeLabel, verificationStatusLabel } from './format'
+import { SignaturePadModal } from './SignaturePadModal'
 import type { AssignSignatoryPayload, RenderResponse, RenderedSignatory, SignerOption } from './types'
 
 interface DocumentPreviewModalProps {
@@ -84,21 +85,19 @@ export function DocumentPreviewModal({
   const [busyAction, setBusyAction] = useState<'print' | 'copy' | 'snapshot' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [signatureError, setSignatureError] = useState<string | null>(null)
-  const [signatureBusy, setSignatureBusy] = useState<string | null>(null)
+  const [signatureBusy] = useState<string | null>(null)
   const [assignSlotKey, setAssignSlotKey] = useState<string | null>(null)
   const [assignMode, setAssignMode] = useState<'search' | 'manual'>('search')
   const [assignSelected, setAssignSelected] = useState<SignerOption | null>(null)
   const [assignManual, setAssignManual] = useState({ name: '', role: '' })
   const [assignBusy, setAssignBusy] = useState(false)
   const [assignError, setAssignError] = useState<string | null>(null)
-  const [actionPanel, setActionPanel] = useState<{
+  const [signatureImages, setSignatureImages] = useState<Record<string, string>>({})
+  const [signatureModal, setSignatureModal] = useState<{
     slotKey: string
     mode: 'SELF_DEVICE' | 'SHARED_DEVICE'
-    status: 'SIGNED' | 'REFUSED_TO_SIGN'
+    initialTab: 'draw' | 'upload' | 'refuse'
   } | null>(null)
-  const [actionNotes, setActionNotes] = useState('')
-  const [actionConsent, setActionConsent] = useState(false)
-  const [actionValidation, setActionValidation] = useState<string | null>(null)
 
   const renderQuery = useQuery({
     queryKey: ['document-render', docType, sourceRef, viewMode],
@@ -144,6 +143,50 @@ export function DocumentPreviewModal({
   const refreshRender = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['document-render', docType, sourceRef] })
   }, [queryClient, docType, sourceRef])
+
+  const signatureImageKey = useMemo(
+    () =>
+      (display?.signatures ?? [])
+        .filter((item) => item.has_image && item.signature_status === 'SIGNED')
+        .map((item) => item.id)
+        .join(','),
+    [display?.signatures],
+  )
+
+  useEffect(() => {
+    const ids = signatureImageKey ? signatureImageKey.split(',') : []
+    if (ids.length === 0) {
+      setSignatureImages({})
+      return
+    }
+    let cancelled = false
+    const created: string[] = []
+    setSignatureImages({})
+    void Promise.all(
+      ids.map(async (id) => {
+        try {
+          const blob = await documentsApi.fetchSignatureImageBlob(id)
+          if (cancelled) return null
+          const url = URL.createObjectURL(blob)
+          created.push(url)
+          return [id, url] as const
+        } catch {
+          return null
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return
+      const next: Record<string, string> = {}
+      results.forEach((item) => {
+        if (item) next[item[0]] = item[1]
+      })
+      setSignatureImages(next)
+    })
+    return () => {
+      cancelled = true
+      created.forEach((url) => URL.revokeObjectURL(url))
+    }
+  }, [signatureImageKey])
 
   const performPrint = useCallback(async () => {
     if (!display || busyAction === 'print') return
@@ -261,7 +304,7 @@ export function DocumentPreviewModal({
   const openAssignPanel = (slot: RenderedSignatory) => {
     setSignatureError(null)
     setAssignError(null)
-    setActionPanel(null)
+    setSignatureModal(null)
     setAssignSlotKey(slot.slot_key)
     setAssignSelected(null)
     setAssignManual({ name: '', role: slot.role_hint || '' })
@@ -322,69 +365,32 @@ export function DocumentPreviewModal({
     }
   }
 
-  const openActionPanel = (
+  const openSignatureModal = (
     slotKey: string,
     mode: 'SELF_DEVICE' | 'SHARED_DEVICE',
-    status: 'SIGNED' | 'REFUSED_TO_SIGN',
+    initialTab: 'draw' | 'upload' | 'refuse',
   ) => {
     setSignatureError(null)
-    setActionValidation(null)
     setAssignSlotKey(null)
-    setActionPanel({ slotKey, mode, status })
-    setActionNotes('')
-    setActionConsent(false)
+    setSignatureModal({ slotKey, mode, initialTab })
   }
 
-  const submitSignature = async () => {
-    if (!display?.snapshot_meta || !actionPanel) return
-    const { slotKey, mode, status } = actionPanel
-    const slot = signatureSlots.find((item) => item.slot_key === slotKey)
-    if (!slot) return
-    const needsConsent = Boolean(display.resolved_template?.is_need_consent)
-    if (status === 'SIGNED' && needsConsent && !actionConsent) {
-      setActionValidation('Persetujuan penanda tangan wajib dicentang sebelum menandatangani.')
-      return
-    }
-    if (status === 'REFUSED_TO_SIGN' && !actionNotes.trim()) {
-      setActionValidation('Alasan penolakan wajib diisi.')
-      return
-    }
-    setSignatureBusy(slotKey)
-    setSignatureError(null)
-    setActionValidation(null)
-    try {
-      const signature = display.signatures?.find((item) => item.slot_key === slotKey)
-      await documentsApi.recordSignature(display.snapshot_meta.id, {
-        slot_key: slotKey,
-        signature_status: status,
-        signing_mode: mode,
-        signer_name:
-          signature?.signer_name ||
-          slot.signer_name ||
-          display.data.signatories?.[slotKey] ||
-          undefined,
-        signer_role: signature?.signer_role || slot.role_hint || undefined,
-        consent_accepted: status === 'SIGNED' ? (needsConsent ? actionConsent : true) : false,
-        notes: actionNotes.trim() || undefined,
+  const handleSignatureRecorded = (status: 'SIGNED' | 'REFUSED_TO_SIGN') => {
+    setSignatureModal(null)
+    toast.success(
+      status === 'REFUSED_TO_SIGN'
+        ? 'Penolakan tanda tangan berhasil dicatat.'
+        : 'Tanda tangan berhasil dicatat.',
+    )
+    if (!display?.snapshot_meta) return
+    void documentsApi
+      .render(docType, sourceRef, viewMode)
+      .then((refreshed) => {
+        queryClient.setQueryData(['document-render', docType, sourceRef, viewMode], refreshed)
+        setOverrideData(refreshed)
       })
-      const refreshed = await documentsApi.render(docType, sourceRef, viewMode)
-      queryClient.setQueryData(['document-render', docType, sourceRef, viewMode], refreshed)
-      setOverrideData(refreshed)
-      setActionPanel(null)
-      setActionNotes('')
-      setActionConsent(false)
-      setActionValidation(null)
-      void queryClient.invalidateQueries({ queryKey: ['document-pending-signatures'] })
-      toast.success(
-        status === 'REFUSED_TO_SIGN'
-          ? 'Penolakan tanda tangan berhasil dicatat.'
-          : 'Tanda tangan berhasil dicatat.',
-      )
-    } catch (err) {
-      setSignatureError(extractErrorMessage(err, 'Gagal mencatat status tanda tangan'))
-    } finally {
-      setSignatureBusy(null)
-    }
+      .catch(() => refreshRender())
+    void queryClient.invalidateQueries({ queryKey: ['document-pending-signatures'] })
   }
 
   const issueSnapshot = useCallback(async () => {
@@ -439,6 +445,18 @@ export function DocumentPreviewModal({
     Boolean(currentUserId && snapshotMeta?.issued_by && snapshotMeta.issued_by === currentUserId)
   const completion = display?.completion_summary ?? null
   const needsConsent = Boolean(display?.resolved_template?.is_need_consent)
+  const signatureModalSlot = signatureModal
+    ? signatureSlots.find((item) => item.slot_key === signatureModal.slotKey)
+    : undefined
+  const signatureModalSignature = signatureModal
+    ? display?.signatures?.find((item) => item.slot_key === signatureModal.slotKey)
+    : undefined
+  const signatureModalSignerName =
+    signatureModalSignature?.signer_name ||
+    signatureModalSlot?.signer_name ||
+    (signatureModal ? display?.data.signatories?.[signatureModal.slotKey] : '') ||
+    ''
+  const signatureModalSignerRole = signatureModalSignature?.signer_role || signatureModalSlot?.role_hint || ''
 
   return (
     <div
@@ -815,7 +833,7 @@ export function DocumentPreviewModal({
                                     disabled={signatureBusy !== null || assignBusy}
                                     data-testid={`record-signed-signature-${slot.slot_key}`}
                                     data-signing-mode="SELF_DEVICE"
-                                    onClick={() => openActionPanel(slot.slot_key, 'SELF_DEVICE', 'SIGNED')}
+                                    onClick={() => openSignatureModal(slot.slot_key, 'SELF_DEVICE', 'draw')}
                                   >
                                     <PenLine className="h-3.5 w-3.5" />
                                     Tandai Ditandatangani · Perangkat Sendiri
@@ -825,7 +843,7 @@ export function DocumentPreviewModal({
                                     disabled={signatureBusy !== null || assignBusy}
                                     data-testid={`record-refuse-signature-${slot.slot_key}`}
                                     data-signing-mode="SELF_DEVICE"
-                                    onClick={() => openActionPanel(slot.slot_key, 'SELF_DEVICE', 'REFUSED_TO_SIGN')}
+                                    onClick={() => openSignatureModal(slot.slot_key, 'SELF_DEVICE', 'refuse')}
                                   >
                                     Menolak Menandatangani · Perangkat Sendiri
                                   </Button>
@@ -837,7 +855,7 @@ export function DocumentPreviewModal({
                                     disabled={signatureBusy !== null || assignBusy}
                                     data-testid={`record-signed-signature-${slot.slot_key}`}
                                     data-signing-mode="SHARED_DEVICE"
-                                    onClick={() => openActionPanel(slot.slot_key, 'SHARED_DEVICE', 'SIGNED')}
+                                    onClick={() => openSignatureModal(slot.slot_key, 'SHARED_DEVICE', 'draw')}
                                   >
                                     <PenLine className="h-3.5 w-3.5" />
                                     Rekam di Perangkat Ini: Tandai Ditandatangani
@@ -847,7 +865,7 @@ export function DocumentPreviewModal({
                                     disabled={signatureBusy !== null || assignBusy}
                                     data-testid={`record-refuse-signature-${slot.slot_key}`}
                                     data-signing-mode="SHARED_DEVICE"
-                                    onClick={() => openActionPanel(slot.slot_key, 'SHARED_DEVICE', 'REFUSED_TO_SIGN')}
+                                    onClick={() => openSignatureModal(slot.slot_key, 'SHARED_DEVICE', 'refuse')}
                                   >
                                     Rekam di Perangkat Ini: Menolak Menandatangani
                                   </Button>
@@ -859,102 +877,6 @@ export function DocumentPreviewModal({
                             </div>
                           ) : null}
 
-                          {actionPanel && actionPanel.slotKey === slot.slot_key && isSnapshotActive && !isTerminal ? (
-                            <div
-                              className="space-y-2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-muted)]/30 p-3"
-                              data-testid={`signature-action-panel-${slot.slot_key}`}
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                                  {actionPanel.status === 'SIGNED'
-                                    ? 'Konfirmasi Tanda Tangan'
-                                    : 'Konfirmasi Penolakan Tanda Tangan'}
-                                  {' · '}
-                                  {signingModeLabel(actionPanel.mode)}
-                                </p>
-                                <Badge tone={actionPanel.mode === 'SELF_DEVICE' ? 'primary' : 'warning'}>
-                                  {actionPanel.mode === 'SELF_DEVICE'
-                                    ? 'Anda menandatangani sendiri'
-                                    : `Merekam atas nama: ${signerName || 'penanda tangan'}`}
-                                </Badge>
-                              </div>
-                              {actionPanel.mode === 'SHARED_DEVICE' ? (
-                                <p className="text-[11px] text-[var(--text-secondary)]">
-                                  Tindakan ini dicatat atas nama{' '}
-                                  <span className="font-semibold text-[var(--text-primary)]">
-                                    {signerName || 'penanda tangan terpilih'}
-                                  </span>
-                                  , bukan nama operator yang login.
-                                </p>
-                              ) : null}
-                              {actionPanel.status === 'SIGNED' && needsConsent ? (
-                                <label className="flex items-start gap-2 rounded-lg border border-[var(--border-card)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
-                                  <input
-                                    type="checkbox"
-                                    className="mt-0.5 h-3.5 w-3.5 accent-[var(--primary)]"
-                                    checked={actionConsent}
-                                    onChange={(event) => setActionConsent(event.target.checked)}
-                                    data-testid={`consent-checkbox-${slot.slot_key}`}
-                                  />
-                                  <span>
-                                    {display.resolved_template?.consent_text ||
-                                      'Penanda tangan menyetujui pernyataan persetujuan dokumen ini.'}
-                                  </span>
-                                </label>
-                              ) : null}
-                              <Field
-                                label={
-                                  actionPanel.status === 'REFUSED_TO_SIGN'
-                                    ? 'Alasan Penolakan'
-                                    : 'Catatan (opsional)'
-                                }
-                                required={actionPanel.status === 'REFUSED_TO_SIGN'}
-                              >
-                                <TextArea
-                                  rows={2}
-                                  value={actionNotes}
-                                  onChange={(event) => setActionNotes(event.target.value)}
-                                  placeholder={
-                                    actionPanel.status === 'REFUSED_TO_SIGN'
-                                      ? 'Tuliskan alasan penolakan penanda tangan...'
-                                      : 'Tambahkan catatan bila diperlukan...'
-                                  }
-                                  data-testid={`signature-notes-${slot.slot_key}`}
-                                />
-                              </Field>
-                              {actionValidation ? (
-                                <p className="text-[11px] font-semibold text-rose-500">{actionValidation}</p>
-                              ) : null}
-                              <div className="flex flex-wrap justify-end gap-2">
-                                <Button
-                                  variant="ghost"
-                                  onClick={() => {
-                                    setActionPanel(null)
-                                    setActionValidation(null)
-                                  }}
-                                >
-                                  Batal
-                                </Button>
-                                <Button
-                                  variant={actionPanel.status === 'REFUSED_TO_SIGN' ? 'danger' : 'primary'}
-                                  disabled={signatureBusy !== null}
-                                  data-testid={`confirm-signature-${slot.slot_key}`}
-                                  onClick={() => void submitSignature()}
-                                >
-                                  {signatureBusy === slot.slot_key ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : actionPanel.status === 'REFUSED_TO_SIGN' ? (
-                                    <X className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <PenLine className="h-3.5 w-3.5" />
-                                  )}
-                                  {actionPanel.status === 'REFUSED_TO_SIGN'
-                                    ? 'Catat Penolakan'
-                                    : 'Konfirmasi Tanda Tangan'}
-                                </Button>
-                              </div>
-                            </div>
-                          ) : null}
                         </div>
                       )
                     })}
@@ -971,6 +893,7 @@ export function DocumentPreviewModal({
                     snapshotMeta={display.snapshot_meta}
                     verificationUrl={verificationUrl}
                     signatures={display.signatures}
+                    signatureImages={signatureImages}
                     isCopy={isCopy}
                   />
                 </div>
@@ -1007,6 +930,21 @@ export function DocumentPreviewModal({
           </div>
         </footer>
       </div>
+
+      {signatureModal && signatureModalSlot && display?.snapshot_meta ? (
+        <SignaturePadModal
+          snapshotId={display.snapshot_meta.id}
+          slot={signatureModalSlot}
+          signerName={signatureModalSignerName}
+          signerRole={signatureModalSignerRole}
+          mode={signatureModal.mode}
+          initialTab={signatureModal.initialTab}
+          needsConsent={needsConsent}
+          consentText={display.resolved_template?.consent_text}
+          onClose={() => setSignatureModal(null)}
+          onRecorded={handleSignatureRecorded}
+        />
+      ) : null}
     </div>
   )
 }

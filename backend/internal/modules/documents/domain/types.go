@@ -315,6 +315,7 @@ type SignatureRecord struct {
 	SignatureStatus   string    `json:"signature_status"`
 	ConsentAccepted   bool      `json:"consent_accepted"`
 	SignatureImageKey *string   `json:"-"`
+	HasImage          bool      `json:"has_image"`
 	SignatureSHA256   *string   `json:"signature_sha256,omitempty"`
 	ActorIPHash       *string   `json:"-"`
 	Notes             string    `json:"notes,omitempty"`
@@ -322,14 +323,25 @@ type SignatureRecord struct {
 }
 
 // RecordSignatureInput is the payload for recording a signatory status.
+// For SIGNED captures the raw image bytes are provided out-of-band via
+// ImageData (multipart file field) and validated/normalized by the service.
 type RecordSignatureInput struct {
 	SlotKey         string `json:"slot_key"`
 	SignatureStatus string `json:"signature_status"`
 	SigningMode     string `json:"signing_mode"`
+	CaptureMethod   string `json:"capture_method"`
 	SignerName      string `json:"signer_name"`
 	SignerRole      string `json:"signer_role"`
 	ConsentAccepted *bool  `json:"consent_accepted"`
 	Notes           string `json:"notes"`
+	ImageData       []byte `json:"-"`
+	HasImageFile    bool   `json:"-"`
+}
+
+// SignatureImage is the private PNG binary served by the RBAC proxy endpoint.
+type SignatureImage struct {
+	SignatureID string
+	PNG         []byte
 }
 
 // AssignSignatoryInput is the payload for PUT /snapshots/:id/signatories/:slotKey.

@@ -675,7 +675,21 @@ func scanSignature(row interface{ Scan(dest ...any) error }) (*domain.SignatureR
 		&s.Notes, &s.SignedAt); err != nil {
 		return nil, err
 	}
+	s.HasImage = s.SignatureImageKey != nil && strings.TrimSpace(*s.SignatureImageKey) != ""
 	return &s, nil
+}
+
+// GetSignatureByID loads one signature row for the RBAC-protected image proxy.
+func (r *Repository) GetSignatureByID(ctx context.Context, exec DBTX, id string) (*domain.SignatureRecord, error) {
+	row := exec.QueryRow(ctx, signatureColumns+` WHERE id = $1::uuid`, strings.TrimSpace(id))
+	s, err := scanSignature(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ambil tanda tangan dokumen: %w", err)
+	}
+	return s, nil
 }
 
 func (r *Repository) ListSignaturesBySnapshot(ctx context.Context, exec DBTX, snapshotID string) ([]domain.SignatureRecord, error) {
@@ -724,17 +738,36 @@ func (r *Repository) EnsurePendingSlots(ctx context.Context, exec DBTX, snapshot
 // weakening normal ownership rules.
 func (r *Repository) IsAssignedSignerForSource(ctx context.Context, exec DBTX, userID, docTypeCode, sourceRef string) (bool, error) {
 	var ok bool
-	err := exec.QueryRow(ctx, `SELECT EXISTS(
+	err := exec.QueryRow(ctx, `WITH latest AS (
+		SELECT id FROM documents.document_snapshots
+		WHERE verification_status = 'ACTIVE'
+		  AND document_type_code = $2
+		  AND source_document_ref = $3
+		ORDER BY issued_at DESC, id DESC
+		LIMIT 1
+	)
+	SELECT EXISTS(
 		SELECT 1 FROM documents.document_signatures ds
-		JOIN documents.document_snapshots s ON s.id = ds.snapshot_id
+		JOIN latest l ON l.id = ds.snapshot_id
 		WHERE ds.assigned_user_id = $1::uuid
-		  AND ds.signature_status = 'PENDING'
-		  AND s.verification_status = 'ACTIVE'
-		  AND s.document_type_code = $2
-		  AND s.source_document_ref = $3)`,
+		  AND ds.signature_status = 'PENDING')`,
 		strings.TrimSpace(userID), strings.ToUpper(strings.TrimSpace(docTypeCode)), strings.TrimSpace(sourceRef)).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("cek penanda tangan tertugaskan: %w", err)
+	}
+	return ok, nil
+}
+
+// IsAssignedSignerForSnapshot reports whether the user is the assigned signer
+// of any signature slot on the given snapshot.
+func (r *Repository) IsAssignedSignerForSnapshot(ctx context.Context, exec DBTX, userID, snapshotID string) (bool, error) {
+	var ok bool
+	err := exec.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM documents.document_signatures
+		WHERE snapshot_id = $2::uuid AND assigned_user_id = $1::uuid)`,
+		strings.TrimSpace(userID), strings.TrimSpace(snapshotID)).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("cek penanda tangan snapshot: %w", err)
 	}
 	return ok, nil
 }

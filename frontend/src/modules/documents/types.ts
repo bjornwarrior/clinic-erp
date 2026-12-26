@@ -212,7 +212,9 @@ export interface SignatureRecord {
   captured_by_user_id?: string | null
   captured_by_name?: string
   signing_mode?: 'SELF_DEVICE' | 'SHARED_DEVICE' | string
-  capture_method?: string | null
+  capture_method?: 'DRAW' | 'UPLOAD' | 'NONE' | string | null
+  has_image?: boolean
+  signature_sha256?: string | null
   signer_name: string
   signer_role?: string
   signature_status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING' | string
@@ -221,14 +223,18 @@ export interface SignatureRecord {
   signed_at: string
 }
 
+export type SignatureCaptureMethod = 'DRAW' | 'UPLOAD' | 'NONE'
+
 export interface RecordSignaturePayload {
   slot_key: string
   signature_status: 'SIGNED' | 'REFUSED_TO_SIGN' | 'PENDING'
   signing_mode?: 'SELF_DEVICE' | 'SHARED_DEVICE'
+  capture_method?: SignatureCaptureMethod
   signer_name?: string
   signer_role?: string
   consent_accepted?: boolean
   notes?: string
+  image?: File | Blob | null
 }
 
 export interface SignerOption {
