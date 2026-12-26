@@ -37,6 +37,7 @@ function roleTone(roleBadge?: string | null): Tone {
     return 'info'
   }
   if (value.includes('SUPER') || value.includes('ADMIN')) return 'warning'
+  if (value.includes('EKSTERNAL') || value.includes('EXTERNAL')) return 'warning'
   return 'neutral'
 }
 
@@ -329,11 +330,13 @@ export function DebouncedSignerSelect({
             </div>
           ) : (
             results.map((option, index) => {
-              const selected = value?.employee_id === option.employee_id
+              const optionKey = option.employee_id || option.user_id || option.employee_number || option.full_name
+              const selectedKey = value ? value.employee_id || value.user_id || value.employee_number || value.full_name : ''
+              const selected = selectedKey === optionKey
               const highlighted = index === activeIndex
               return (
                 <button
-                  key={option.employee_id}
+                  key={optionKey}
                   type="button"
                   role="option"
                   aria-selected={selected}

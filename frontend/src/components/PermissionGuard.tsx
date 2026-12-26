@@ -44,7 +44,12 @@ export function ProtectedRoute({ permission, children }: ProtectedRouteProps) {
   }
 
   if (!isAuthenticated) {
-    const loginPath = logoutReason === 'session_revoked' ? '/login?reason=session_revoked' : '/login'
+    const loginPath =
+      logoutReason === 'session_revoked'
+        ? '/login?reason=session_revoked'
+        : logoutReason === 'account_expired'
+          ? '/login?reason=account_expired'
+          : '/login'
     return <Navigate to={loginPath} state={{ from: location }} replace />
   }
 

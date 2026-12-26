@@ -137,6 +137,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const location = useLocation()
 
+  const isExternalUser = user?.profile.user_type === 'EXTERNAL'
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set(['overview']))
@@ -309,14 +310,26 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
     },
   ]
 
+  const canSeeSidebarItem = (item: SidebarItem): boolean => {
+    if (isExternalUser) {
+      // External accounts only see their permitted read menus plus the
+      // self-service "Tanda Tangan Saya" inbox (works even with zero roles).
+      return (
+        item.to === '/documents/pending-signatures' ||
+        (Boolean(item.permission) && hasPermission(item.permission as string))
+      )
+    }
+    return !item.permission || hasPermission(item.permission)
+  }
+
   const visibleGroups = groups
     .map((group) => ({
       ...group,
-      items: group.items?.filter((item) => !item.permission || hasPermission(item.permission)),
+      items: group.items?.filter(canSeeSidebarItem),
       subGroups: group.subGroups
         ?.map((sub) => ({
           ...sub,
-          items: sub.items.filter((item) => !item.permission || hasPermission(item.permission)),
+          items: sub.items.filter(canSeeSidebarItem),
         }))
         .filter((sub) => sub.items.length > 0),
     }))

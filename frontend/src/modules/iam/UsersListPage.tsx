@@ -23,6 +23,7 @@ import type {
   EmployeeSearchItem,
   ExternalPartyType,
   LinkStatus,
+  RoleScope,
   UpdateUserPayload,
   UserListItem,
   UserRoleInput,
@@ -64,6 +65,39 @@ function formatDateTime(raw?: string | null): string {
   })
 }
 
+function toDatetimeLocalValue(raw?: string | null): string {
+  if (!raw) return ''
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function fromDatetimeLocalValue(value: string): string | null {
+  if (!value) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return null
+  return date.toISOString()
+}
+
+function deriveUsername(fullName: string, email: string): string {
+  const local = (email || '').split('@')[0].trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
+  if (local.length >= 3) return local.slice(0, 50)
+  return (fullName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .replace(/\.{2,}/g, '.')
+    .slice(0, 50)
+}
+
+function isAccessExpired(raw?: string | null): boolean {
+  if (!raw) return false
+  const date = new Date(raw)
+  return !Number.isNaN(date.getTime()) && date.getTime() <= Date.now()
+}
+
 export function UsersListPage() {
   const queryClient = useQueryClient()
 
@@ -71,6 +105,7 @@ export function UsersListPage() {
   const [statusFilter, setStatusFilter] = useState<'true' | 'false' | ''>('')
   const [userTypeFilter, setUserTypeFilter] = useState<UserType | ''>('')
   const [linkStatusFilter, setLinkStatusFilter] = useState<LinkStatus | ''>('')
+  const [expiredFilter, setExpiredFilter] = useState<'true' | 'false' | ''>('')
   const [page, setPage] = useState(1)
 
   const [formModalOpen, setFormModalOpen] = useState(false)
@@ -79,13 +114,14 @@ export function UsersListPage() {
   const [bannerMsg, setBannerMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const usersQuery = useQuery({
-    queryKey: ['iam-users', search, statusFilter, userTypeFilter, linkStatusFilter, page],
+    queryKey: ['iam-users', search, statusFilter, userTypeFilter, linkStatusFilter, expiredFilter, page],
     queryFn: () =>
       iamUsersApi.listUsers({
         search,
         is_active: statusFilter,
         user_type: userTypeFilter,
         link_status: linkStatusFilter,
+        expired: expiredFilter,
         page,
         limit: 10,
       }),
@@ -93,7 +129,7 @@ export function UsersListPage() {
 
   const rolesQuery = useQuery({
     queryKey: ['iam-roles'],
-    queryFn: iamRolesApi.listRoles,
+    queryFn: () => iamRolesApi.listRoles(),
   })
 
   const outletsQuery = useQuery({
@@ -122,13 +158,14 @@ export function UsersListPage() {
   })
 
   const meta = usersQuery.data?.meta
-  const hasActiveFilter = Boolean(search || statusFilter || userTypeFilter || linkStatusFilter)
+  const hasActiveFilter = Boolean(search || statusFilter || userTypeFilter || linkStatusFilter || expiredFilter)
 
   const resetFilters = () => {
     setSearch('')
     setStatusFilter('')
     setUserTypeFilter('')
     setLinkStatusFilter('')
+    setExpiredFilter('')
     setPage(1)
   }
 
@@ -177,7 +214,7 @@ export function UsersListPage() {
       {/* Filter Bar */}
       <div className="rounded-2xl border border-[var(--border-card)] bg-[var(--bg-surface)] p-4">
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-12 lg:items-end">
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-3">
             <label htmlFor="user-search" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
               Pencarian
             </label>
@@ -197,7 +234,7 @@ export function UsersListPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <label htmlFor="user-type-filter" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
               Tipe Akun
             </label>
@@ -251,6 +288,25 @@ export function UsersListPage() {
               <option value="">Semua Status</option>
               <option value="true">Aktif</option>
               <option value="false">Nonaktif</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label htmlFor="user-expired-filter" className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
+              Masa Berlaku
+            </label>
+            <select
+              id="user-expired-filter"
+              value={expiredFilter}
+              onChange={(e) => {
+                setExpiredFilter(e.target.value as 'true' | 'false' | '')
+                setPage(1)
+              }}
+              className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
+            >
+              <option value="">Semua Masa Berlaku</option>
+              <option value="false">Masih Berlaku</option>
+              <option value="true">Kedaluwarsa</option>
             </select>
           </div>
 
@@ -404,15 +460,31 @@ export function UsersListPage() {
 
                   <td className="px-3 py-4">
                     <div className="space-y-1.5">
-                      {u.is_active ? (
-                        <span className="inline-flex rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                          Aktif
-                        </span>
-                      ) : (
-                        <span className="inline-flex rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                          Nonaktif
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {u.is_active ? (
+                          <span className="inline-flex rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            Aktif
+                          </span>
+                        ) : (
+                          <span className="inline-flex rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                            Nonaktif
+                          </span>
+                        )}
+                        {u.access_expires_at && (
+                          <span
+                            data-testid={`user-expiry-badge-${u.id}`}
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              isAccessExpired(u.access_expires_at)
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            }`}
+                          >
+                            {isAccessExpired(u.access_expires_at)
+                              ? 'Kedaluwarsa'
+                              : `Berlaku s/d ${formatDateTime(u.access_expires_at)}`}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-[var(--text-secondary)]">
                         Masuk terakhir: {formatDateTime(u.last_login_at)}
                       </div>
@@ -521,7 +593,7 @@ export function UsersListPage() {
 
 interface UserFormModalProps {
   userId: string | null
-  roles: Array<{ id: number; name: string; code: string; is_active: boolean; is_internal: boolean }>
+  roles: Array<{ id: number; name: string; code: string; is_active: boolean; role_scope: RoleScope }>
   outlets: Array<{ id: number; code: string; name: string }>
   onClose: () => void
   onSaved: (message: string) => void
@@ -534,6 +606,7 @@ function mapLinkedEmployeeToSearchItem(
     employee_number: string
     position_name: string
     outlet_name: string
+    email?: string | null
     is_active: boolean
   } | null,
   currentUserId: string | null,
@@ -546,6 +619,7 @@ function mapLinkedEmployeeToSearchItem(
     position_name: linked.position_name || '',
     department_name: '',
     outlet_name: linked.outlet_name || '',
+    email: linked.email || '',
     is_active: linked.is_active,
     linked_user_id: currentUserId,
     linked_username: null,
@@ -570,18 +644,24 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
   const [password, setPassword] = useState('')
   const [isActive, setIsActive] = useState(true)
   const [mustChangePassword, setMustChangePassword] = useState(true)
+  const [accessExpiresAt, setAccessExpiresAt] = useState('')
   const [userType, setUserType] = useState<UserType>('INTERNAL')
   const [externalPartyType, setExternalPartyType] = useState<string>('')
   const [externalPartyRef, setExternalPartyRef] = useState('')
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeSearchItem | null>(null)
   const [roleRows, setRoleRows] = useState<UserRoleInput[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [dirtyFields, setDirtyFields] = useState({
+    fullName: false,
+    email: false,
+    username: false,
+  })
   const defaultRoleSeededRef = useRef(false)
 
-  const availableRoles = useMemo(
-    () => (userType === 'EXTERNAL' ? roles.filter((role) => !role.is_internal) : roles),
-    [roles, userType],
-  )
+  const availableRoles = useMemo(() => {
+    const targetScope: RoleScope = userType === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL'
+    return roles.filter((role) => (role.role_scope ?? 'INTERNAL') === targetScope)
+  }, [roles, userType])
 
   if (isEdit && detailQuery.data && initializedFor !== userId) {
     const d = detailQuery.data
@@ -592,6 +672,8 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
     setPhone(d.profile.phone ?? '')
     setIsActive(d.profile.is_active)
     setMustChangePassword(d.profile.must_change_password)
+    setAccessExpiresAt(toDatetimeLocalValue(d.profile.access_expires_at))
+    setDirtyFields({ fullName: false, email: false, username: false })
     setUserType(d.profile.user_type === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL')
     setExternalPartyType(d.profile.external_party_type ?? '')
     setExternalPartyRef(d.profile.external_party_ref ?? '')
@@ -606,12 +688,12 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
   }
 
   useEffect(() => {
-    if (isEdit || defaultRoleSeededRef.current) return
+    if (isEdit || userType !== 'INTERNAL' || defaultRoleSeededRef.current) return
     const firstRole = availableRoles[0]
     if (!firstRole) return
     defaultRoleSeededRef.current = true
     setRoleRows((prev) => (prev.length === 0 ? [{ role_id: firstRole.id, outlet_id: null }] : prev))
-  }, [availableRoles, isEdit])
+  }, [availableRoles, isEdit, userType])
 
   const existingLinkedEmployee = detailQuery.data?.linked_employee ?? detailQuery.data?.profile.linked_employee ?? null
 
@@ -623,6 +705,7 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
         full_name: fullName.trim(),
         is_active: isActive,
         must_change_password: mustChangePassword,
+        access_expires_at: fromDatetimeLocalValue(accessExpiresAt),
         user_type: userType,
         external_party_type:
           userType === 'EXTERNAL' && externalPartyType ? (externalPartyType as ExternalPartyType) : null,
@@ -667,14 +750,40 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
   const handleUserTypeChange = (nextType: UserType) => {
     setUserType(nextType)
     setError(null)
-    if (nextType === 'EXTERNAL') {
-      setRoleRows((prev) =>
-        prev.filter((row) => {
-          const role = roles.find((item) => item.id === row.role_id)
-          return role ? !role.is_internal : false
-        }),
-      )
+    const targetScope: RoleScope = nextType === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL'
+    const matchingRoles = roles.filter((role) => (role.role_scope ?? 'INTERNAL') === targetScope)
+    setRoleRows((prev) => {
+      const filtered = prev.filter((row) => {
+        const role = roles.find((item) => item.id === row.role_id)
+        return role ? (role.role_scope ?? 'INTERNAL') === targetScope : false
+      })
+      if (nextType === 'INTERNAL' && filtered.length === 0 && matchingRoles[0]) {
+        defaultRoleSeededRef.current = true
+        return [{ role_id: matchingRoles[0].id, outlet_id: null }]
+      }
+      return filtered
+    })
+  }
+
+  const handleEmployeeChange = (employee: EmployeeSearchItem | null) => {
+    setSelectedEmployee(employee)
+    if (isEdit || !employee) return
+    if (!dirtyFields.fullName) {
+      setFullName(employee.full_name)
     }
+    const nextEmail = dirtyFields.email ? email : employee.email || ''
+    if (!dirtyFields.email) {
+      setEmail(nextEmail)
+    }
+    if (!dirtyFields.username) {
+      setUsername(deriveUsername(employee.full_name, nextEmail))
+    }
+  }
+
+  const handleCopyEmployeeToForm = () => {
+    if (!selectedEmployee) return
+    setFullName(selectedEmployee.full_name)
+    setEmail(selectedEmployee.email || '')
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -743,14 +852,25 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                   </label>
                   <DebouncedEmployeeSelect
                     value={selectedEmployee}
-                    onChange={setSelectedEmployee}
+                    onChange={handleEmployeeChange}
                     currentUserId={userId}
                     ariaLabel="Tautkan Karyawan"
                     testId="employee-select"
                   />
                   <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                     Opsional. Kosongkan bila akun belum ditautkan ke karyawan (akan ditandai Belum tertaut).
+                    {!isEdit ? ' Nama, email, dan username terisi otomatis dari data karyawan.' : ''}
                   </p>
+                  {isEdit && selectedEmployee ? (
+                    <button
+                      type="button"
+                      data-testid="copy-employee-to-form"
+                      onClick={handleCopyEmployeeToForm}
+                      className="mt-2 inline-flex items-center rounded-lg border border-[var(--primary)] bg-[var(--primary-soft-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary-soft-text)] transition hover:opacity-90"
+                    >
+                      Salin nama &amp; email dari karyawan
+                    </button>
+                  ) : null}
                 </div>
               ) : (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-800 dark:text-amber-200">
@@ -808,7 +928,10 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                   type="text"
                   required
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    setFullName(e.target.value)
+                    setDirtyFields((prev) => ({ ...prev, fullName: true }))
+                  }}
                   className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
                 />
               </div>
@@ -823,7 +946,10 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                   required
                   disabled={isEdit}
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => {
+                    setUsername(e.target.value)
+                    setDirtyFields((prev) => ({ ...prev, username: true }))
+                  }}
                   className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none disabled:opacity-60"
                 />
               </div>
@@ -837,7 +963,10 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                   type="email"
                   required
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value)
+                    setDirtyFields((prev) => ({ ...prev, email: true }))
+                  }}
                   className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
                 />
               </div>
@@ -871,6 +1000,22 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
                 placeholder="••••••••"
                 className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none"
               />
+            </div>
+
+            <div>
+              <label htmlFor="user-access-expires-at" className="mb-1 block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                Masa Berlaku Akun (Opsional)
+              </label>
+              <input
+                id="user-access-expires-at"
+                type="datetime-local"
+                value={accessExpiresAt}
+                onChange={(e) => setAccessExpiresAt(e.target.value)}
+                className="w-full rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-3.5 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--primary)] focus:outline-none sm:max-w-md"
+              />
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                Kosongkan jika akun berlaku tanpa batas waktu. Akun yang melewati masa berlaku otomatis tidak dapat login dan seluruh sesinya dicabut saat masa berlaku diubah ke waktu lampau.
+              </p>
             </div>
 
             <div className="flex flex-wrap gap-6 rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] px-4 py-3">
@@ -917,10 +1062,10 @@ function UserFormModal({ userId, roles, outlets, onClose, onSaved }: UserFormMod
 
               {userType === 'EXTERNAL' && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
-                  Akun Eksternal tidak boleh diberi role internal (HR, Purchasing, Accounting, atau Admin).
+                  Akun Eksternal hanya boleh diberi role Eksternal (hanya-baca) dan tetap dapat disimpan tanpa peran.
                   {availableRoles.length === 0
-                    ? ' Saat ini tidak ada role non-internal yang tersedia, sehingga akun disimpan tanpa peran.'
-                    : ' Hanya role non-internal yang ditampilkan di bawah ini.'}
+                    ? ' Saat ini tidak ada role Eksternal yang tersedia, sehingga akun disimpan tanpa peran.'
+                    : ' Hanya role Eksternal yang ditampilkan di bawah ini.'}
                 </div>
               )}
 

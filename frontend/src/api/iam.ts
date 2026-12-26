@@ -9,6 +9,7 @@ import type {
   LoginResponse,
   MeResponse,
   ModulePermissionGroup,
+  RoleScope,
   RoleDetail,
   RoleFormPayload,
   RoleSummary,
@@ -51,8 +52,10 @@ export const iamRolesApi = {
     const res = await apiClient.get<ApiEnvelope<ModulePermissionGroup[]>>('/iam/permissions/grouped')
     return res.data.data
   },
-  listRoles: async () => {
-    const res = await apiClient.get<ApiEnvelope<RoleSummary[]>>('/iam/roles')
+  listRoles: async (params: { role_scope?: RoleScope | '' } = {}) => {
+    const query: Record<string, string> = {}
+    if (params.role_scope) query.role_scope = params.role_scope
+    const res = await apiClient.get<ApiEnvelope<RoleSummary[]>>('/iam/roles', { params: query })
     return res.data.data
   },
   getRole: async (id: number) => {
@@ -78,6 +81,7 @@ export interface ListUsersParams {
   is_active?: 'true' | 'false' | ''
   user_type?: UserType | ''
   link_status?: LinkStatus | ''
+  expired?: 'true' | 'false' | ''
   page?: number
   limit?: number
 }
@@ -99,6 +103,9 @@ export const iamUsersApi = {
     }
     if (params.link_status) {
       cleanParams.link_status = params.link_status
+    }
+    if (params.expired === 'true' || params.expired === 'false') {
+      cleanParams.expired = params.expired
     }
     const res = await apiClient.get<ApiEnvelope<UserListItem[]>>('/iam/users', { params: cleanParams })
     return res.data

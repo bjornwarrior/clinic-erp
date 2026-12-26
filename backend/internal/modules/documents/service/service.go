@@ -213,7 +213,7 @@ func (s *Service) validateTemplateInput(ctx context.Context, exec dbtx.DBTX, doc
 var validSignerSources = map[string]bool{
 	"CREATOR": true, "APPROVER": true, "VENDOR": true, "COURIER": true,
 	"RECEIVER": true, "EMPLOYEE": true, "SUPERVISOR": true, "HRD": true,
-	"WITNESS": true, "PATIENT": true, "MANUAL": true,
+	"WITNESS": true, "PATIENT": true, "AUDITOR": true, "MANUAL": true,
 }
 
 func validateSignatories(signs *[]domain.SignatoryInput) error {
@@ -868,6 +868,9 @@ func sampleDocumentData(docType *domain.DocumentType) *domain.NormalizedDocument
 // finance flag and PII read permission needed by providers and guards.
 func (s *Service) resolveActor(ctx context.Context, actor domain.ActorContext) domain.ActorContext {
 	if actor.UserID != "" {
+		if userType, err := s.repo.GetUserType(ctx, s.repo.DB(), actor.UserID); err == nil {
+			actor.IsExternal = strings.EqualFold(strings.TrimSpace(userType), "EXTERNAL")
+		}
 		if roles, err := s.repo.ListRoleCodesByUser(ctx, s.repo.DB(), actor.UserID); err == nil {
 			actor.Roles = roles
 		}
@@ -876,6 +879,13 @@ func (s *Service) resolveActor(ctx context.Context, actor domain.ActorContext) d
 				actor.EmployeeID = eid
 			}
 		}
+	}
+	if actor.IsExternal {
+		// External accounts are always treated as non-finance and masked,
+		// regardless of any read permission granted to their external role.
+		actor.IsFinance = false
+		actor.CanReadPII = false
+		return actor
 	}
 	for _, r := range actor.Roles {
 		switch strings.ToUpper(strings.TrimSpace(r)) {
@@ -927,7 +937,7 @@ func (s *Service) isHRDScopedRole(actor domain.ActorContext) bool {
 // canOperateSharedDevice ensures SHARED_DEVICE signing is only allowed for an
 // operator with the document module permission, HRD, or Admin role.
 func (s *Service) canOperateSharedDevice(ctx context.Context, actor domain.ActorContext, docType *domain.DocumentType) bool {
-	if actor.UserID == "" {
+	if actor.UserID == "" || actor.IsExternal {
 		return false
 	}
 	if s.hasRole(actor, "SUPER_ADMIN") || s.isHRDScopedRole(actor) {
@@ -944,7 +954,7 @@ func (s *Service) canOperateSharedDevice(ctx context.Context, actor domain.Actor
 // snapshot creator, a holder of the document required permission (or signature
 // manage), or HRD/Admin scoped roles.
 func (s *Service) canAssignSignatory(ctx context.Context, actor domain.ActorContext, snap *domain.Snapshot, docType *domain.DocumentType) bool {
-	if actor.UserID == "" {
+	if actor.UserID == "" || actor.IsExternal {
 		return false
 	}
 	if snap != nil && snap.IssuedBy != nil && strings.TrimSpace(*snap.IssuedBy) == actor.UserID {
@@ -1359,14 +1369,50 @@ func (s *Service) authorizeDocument(ctx context.Context, actor domain.ActorConte
 // resolveDocumentAccess applies the shared document access guard used by both
 // /render and /pdf: permission check for the document type, assigned-signer
 // inbox bypass, and row-level HR/Attendance ownership enforcement.
+// externalAssignedDocument resolves a document type/provider for an EXTERNAL
+// account only when the account is assigned to a signature slot on the latest
+// ACTIVE snapshot for that document source. This bypasses normal module
+// permissions so external self-service works even with zero roles.
+func (s *Service) externalAssignedDocument(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef string) (*domain.DocumentType, provider.Provider, error) {
+	if actor.UserID == "" {
+		return nil, nil, ErrForbidden
+	}
+	ok, err := s.repo.IsAssignedSignerForSource(ctx, s.repo.DB(), actor.UserID, docTypeCode, sourceRef)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		return nil, nil, ErrForbidden
+	}
+	docType, err := s.repo.GetTypeByCode(ctx, s.repo.DB(), docTypeCode)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	p, okProv := s.registry.Get(docType.Code)
+	if !okProv {
+		return nil, nil, fmt.Errorf("%w: provider dokumen %s belum tersedia", ErrNotFound, docType.Code)
+	}
+	return docType, p, nil
+}
+
 func (s *Service) resolveDocumentAccess(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef string) (domain.ActorContext, string, *domain.DocumentType, provider.Provider, error) {
 	actor = s.resolveActor(ctx, actor)
 	sourceRef = strings.TrimSpace(sourceRef)
 	if sourceRef == "" {
 		return actor, sourceRef, nil, nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
 	}
-	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
 	assignedBypass := false
+	if actor.IsExternal {
+		dt, pr, extErr := s.externalAssignedDocument(ctx, actor, docTypeCode, sourceRef)
+		if extErr != nil {
+			return actor, sourceRef, nil, nil, extErr
+		}
+		return actor, sourceRef, dt, pr, nil
+	}
+	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
 	if err != nil && errors.Is(err, ErrForbidden) && actor.UserID != "" {
 		if ok, okErr := s.repo.IsAssignedSignerForSource(ctx, s.repo.DB(), actor.UserID, docTypeCode, sourceRef); okErr == nil && ok {
 			dt, dtErr := s.repo.GetTypeByCode(ctx, s.repo.DB(), docTypeCode)
@@ -1487,6 +1533,9 @@ func (s *Service) Render(ctx context.Context, actor domain.ActorContext, docType
 
 func (s *Service) CreateSnapshot(ctx context.Context, actor domain.ActorContext, docTypeCode, sourceRef string) (*domain.RenderResponse, error) {
 	actor = s.resolveActor(ctx, actor)
+	if actor.IsExternal {
+		return nil, ErrForbidden
+	}
 	sourceRef = strings.TrimSpace(sourceRef)
 	if sourceRef == "" {
 		return nil, fmt.Errorf("%w: referensi dokumen wajib diisi", ErrInvalidInput)
@@ -1621,12 +1670,21 @@ func (s *Service) AuditAccess(ctx context.Context, actor domain.ActorContext, ip
 	default:
 		return fmt.Errorf("%w: aksi audit tidak dikenal", ErrInvalidInput)
 	}
-	docType, p, err := s.authorizeDocument(ctx, actor, docTypeCode)
+	var docType *domain.DocumentType
+	var p provider.Provider
+	var err error
+	if actor.IsExternal {
+		docType, p, err = s.externalAssignedDocument(ctx, actor, docTypeCode, sourceRef)
+	} else {
+		docType, p, err = s.authorizeDocument(ctx, actor, docTypeCode)
+	}
 	if err != nil {
 		return err
 	}
-	if err := s.enforceOwnership(ctx, actor, docType, sourceRef); err != nil {
-		return err
+	if !actor.IsExternal {
+		if err := s.enforceOwnership(ctx, actor, docType, sourceRef); err != nil {
+			return err
+		}
 	}
 	if action == "COPY_TEXT" && !docType.SupportsCopyText {
 		return fmt.Errorf("%w: salin teks tidak didukung untuk jenis dokumen ini", ErrInvalidState)
@@ -1739,6 +1797,9 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if mode != "SELF_DEVICE" && mode != "SHARED_DEVICE" {
 		return nil, fmt.Errorf("%w: mode tanda tangan harus SELF_DEVICE atau SHARED_DEVICE", ErrInvalidInput)
 	}
+	if actor.IsExternal && mode != "SELF_DEVICE" {
+		return nil, fmt.Errorf("%w: akun eksternal hanya dapat menandatangani melalui perangkat sendiri", ErrForbidden)
+	}
 	if mode == "SHARED_DEVICE" {
 		if err := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); err != nil {
 			return nil, err
@@ -1758,6 +1819,9 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	}
 	if slot == nil {
 		return nil, fmt.Errorf("%w: slot tanda tangan %s tidak tersedia pada template snapshot", ErrInvalidInput, slotKey)
+	}
+	if actor.IsExternal && !repository.IsExternalSignerSource(slot.SignerSource) {
+		return nil, fmt.Errorf("%w: slot tanda tangan internal hanya untuk pengguna internal", ErrForbidden)
 	}
 	status := strings.ToUpper(strings.TrimSpace(in.SignatureStatus))
 	switch status {
@@ -1831,6 +1895,11 @@ func (s *Service) RecordSignature(ctx context.Context, actor domain.ActorContext
 	if signerName == "" && assigned != nil && strings.TrimSpace(*assigned) != "" {
 		if opt, optErr := s.repo.GetSignerUserByID(ctx, tx, *assigned); optErr == nil && opt != nil {
 			signerName = strings.TrimSpace(opt.FullName)
+		}
+		if signerName == "" {
+			if name, optErr := s.repo.GetAnyUserDisplayName(ctx, tx, *assigned); optErr == nil {
+				signerName = strings.TrimSpace(name)
+			}
 		}
 	}
 	if signerName == "" && mode == "SELF_DEVICE" {
@@ -2005,16 +2074,22 @@ func (s *Service) GetSignatureImage(ctx context.Context, actor domain.ActorConte
 	}
 	allowed := false
 	if actor.UserID != "" {
-		if s.permissions != nil {
-			if ok, permErr := s.permissions.HasPermission(ctx, actor.UserID, actor.OutletID, docType.RequiredPermission); permErr == nil && ok {
-				if ownErr := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); ownErr == nil {
-					allowed = true
-				}
-			}
-		}
-		if !allowed {
+		if actor.IsExternal {
 			if assigned, aErr := s.repo.IsAssignedSignerForSnapshot(ctx, s.repo.DB(), actor.UserID, snap.ID); aErr == nil && assigned {
 				allowed = true
+			}
+		} else {
+			if s.permissions != nil {
+				if ok, permErr := s.permissions.HasPermission(ctx, actor.UserID, actor.OutletID, docType.RequiredPermission); permErr == nil && ok {
+					if ownErr := s.enforceOwnership(ctx, actor, docType, snap.SourceDocumentRef); ownErr == nil {
+						allowed = true
+					}
+				}
+			}
+			if !allowed {
+				if assigned, aErr := s.repo.IsAssignedSignerForSnapshot(ctx, s.repo.DB(), actor.UserID, snap.ID); aErr == nil && assigned {
+					allowed = true
+				}
 			}
 		}
 	}
@@ -2066,6 +2141,9 @@ func (s *Service) GetSignatureImage(ctx context.Context, actor domain.ActorConte
 // never mutates content_sha256, and writes SIGNER_ASSIGNED in the same tx.
 func (s *Service) AssignSignatory(ctx context.Context, actor domain.ActorContext, snapshotID, slotKey string, in domain.AssignSignatoryInput) (*domain.SignatureRecord, error) {
 	actor = s.resolveActor(ctx, actor)
+	if actor.IsExternal {
+		return nil, ErrForbidden
+	}
 	snapshotID = strings.TrimSpace(snapshotID)
 	slotKey = strings.TrimSpace(slotKey)
 	if snapshotID == "" || slotKey == "" {
@@ -2132,10 +2210,23 @@ func (s *Service) AssignSignatory(ctx context.Context, actor domain.ActorContext
 	}
 
 	var resolved *domain.SignerOption
+	externalSlot := repository.IsExternalSignerSource(source)
 	if assignedUserID != nil {
-		opt, lookupErr := s.repo.GetSignerUserByID(ctx, tx, *assignedUserID)
+		var opt *domain.SignerOption
+		var lookupErr error
+		if externalSlot {
+			opt, lookupErr = s.repo.GetExternalSignerUserByID(ctx, tx, *assignedUserID)
+			if errors.Is(lookupErr, repository.ErrNotFound) {
+				opt, lookupErr = s.repo.GetSignerUserByID(ctx, tx, *assignedUserID)
+			}
+		} else {
+			opt, lookupErr = s.repo.GetSignerUserByID(ctx, tx, *assignedUserID)
+		}
 		if errors.Is(lookupErr, repository.ErrNotFound) {
-			return nil, fmt.Errorf("%w: akun pengguna penanda tangan tidak ditemukan atau nonaktif", ErrInvalidInput)
+			if externalSlot {
+				return nil, fmt.Errorf("%w: akun pengguna penanda tangan tidak ditemukan atau nonaktif", ErrInvalidInput)
+			}
+			return nil, fmt.Errorf("%w: slot internal hanya menerima akun pengguna internal yang aktif", ErrInvalidInput)
 		}
 		if lookupErr != nil {
 			return nil, lookupErr
@@ -2168,8 +2259,7 @@ func (s *Service) AssignSignatory(ctx context.Context, actor domain.ActorContext
 		}
 	}
 
-	manualAllowed := source == "VENDOR" || source == "COURIER" || source == "PATIENT" ||
-		source == "MANUAL" || source == "RECEIVER" || source == "WITNESS"
+	manualAllowed := externalSlot
 	if resolved == nil && assignedUserID == nil && !manualAllowed {
 		return nil, fmt.Errorf("%w: penanda tangan internal wajib memilih karyawan atau pengguna ERP aktif", ErrInvalidInput)
 	}

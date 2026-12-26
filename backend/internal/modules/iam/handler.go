@@ -174,8 +174,13 @@ func (h *Handler) ListGroupedPermissions(c echo.Context) error {
 }
 
 func (h *Handler) ListRoles(c echo.Context) error {
+	roleScope := strings.ToUpper(strings.TrimSpace(c.QueryParam("role_scope")))
+	if roleScope != "" && roleScope != RoleScopeInternal && roleScope != RoleScopeExternal {
+		return response.Error(c, http.StatusBadRequest, "Parameter role_scope harus INTERNAL atau EXTERNAL", "invalid_filter")
+	}
 	roles, err := h.svc.ListRoles(c.Request().Context(), RoleListFilter{
 		Search:    c.QueryParam("search"),
+		RoleScope: roleScope,
 		SortBy:    c.QueryParam("sort_by"),
 		SortOrder: c.QueryParam("sort_order"),
 	})
@@ -266,10 +271,19 @@ func (h *Handler) ListUsers(c echo.Context) error {
 	if linkStatus != "" && linkStatus != LinkStatusLinked && linkStatus != LinkStatusUnlinked {
 		return response.Error(c, http.StatusBadRequest, "Parameter link_status harus LINKED atau UNLINKED", "invalid_filter")
 	}
+	var expiredPtr *bool
+	if rawExpired := strings.TrimSpace(c.QueryParam("expired")); rawExpired != "" {
+		parsed, err := strconv.ParseBool(rawExpired)
+		if err != nil {
+			return response.Error(c, http.StatusBadRequest, "Parameter expired harus true atau false", "invalid_filter")
+		}
+		expiredPtr = &parsed
+	}
 
 	users, meta, err := h.svc.ListUsers(c.Request().Context(), UserListFilter{
 		Search:     search,
 		IsActive:   isActivePtr,
+		Expired:    expiredPtr,
 		UserType:   userType,
 		LinkStatus: linkStatus,
 		SortBy:     c.QueryParam("sort_by"),
@@ -444,6 +458,14 @@ func handleServiceError(c echo.Context, err error) error {
 			err.Error(),
 			map[string]string{"error_code": "SESSION_REVOKED"},
 			"SESSION_REVOKED",
+		)
+	case errors.Is(err, ErrAccountExpired):
+		return response.ErrorWithData(
+			c,
+			http.StatusUnauthorized,
+			accountExpiredMessage,
+			map[string]string{"error_code": "ACCOUNT_EXPIRED"},
+			"ACCOUNT_EXPIRED",
 		)
 	case errors.Is(err, ErrUnauthorized):
 		return response.Error(c, http.StatusUnauthorized, err.Error(), "unauthorized")

@@ -109,3 +109,38 @@ Terapkan aturan **Zero Hardcoded Secrets & Endpoints**:
 2. Tambahkan nilai lokal aktual ke `.env` masing-masing (file `.env` sudah masuk `.gitignore`).
 3. Teruskan variabel tersebut di [docker-compose.yml](file:///home/farras/project-erp/docker-compose.yml) menggunakan sintaks `${NAMA_VARIABEL}`.
 4. Untuk backend Go, tambahkan field di struct `Config` dan muat di `Load()` pada [config.go](file:///home/farras/project-erp/backend/internal/config/config.go) (tambahkan validasi fail-fast jika bersifat wajib).
+
+---
+
+## 5. Kontrak Track IAM: Role Eksternal, Masa Berlaku Akun & Self-Service Dokumen
+
+Saat menambah modul, resource, atau permission baru, patuhi kontrak berikut agar patch IAM tetap konsisten:
+
+1. **Allowlist read-only untuk `role_scope='EXTERNAL'`**
+   - Jangan membuat denylist nama modul/aksi. Cukup daftarkan permission dengan `action: "read"` pada `iam/registry.go`; permission non-baca otomatis ditolak untuk role eksternal oleh `validateRolePermissionScope` (`ErrValidation`/`400`) dan tidak pernah lolos middleware walaupun tersisip di DB karena query otorisasi memuat `AND (r.role_scope = 'INTERNAL' OR p.action = 'read')`.
+   - Semua query otorisasi (`HasPermission`, `RequirePermission`, `RequireAnyPermission`, `GetMe`) wajib mempertahankan klausa tersebut.
+   - Role `is_system=true` ber-scope `INTERNAL` dan `SUPER_ADMIN` tidak boleh diubah ke `EXTERNAL` (`403`). Role eksternal bawaan `EXTERNAL_AUDITOR` (`is_system=false`) tidak di-reset oleh `SyncPermissions`; jangan menambahkan logika yang menghapus/menimpa role non-sistem saat startup.
+
+2. **Kecocokan tipe akun & role**
+   - `INTERNAL` hanya menerima role `INTERNAL`; `EXTERNAL` hanya menerima role `EXTERNAL` dan boleh `0` role. Validasi dilakukan di `replaceUserRoles` dalam transaksi yang sama dengan mutasi user.
+   - Saat mengubah `user_type`, cek konflik role scope dan tautan karyawan lebih dulu (`409 Conflict`) sebelum update.
+   - `hr.employees.user_id` tetap satu-satunya sumber tautan 1:1; `iam.users.employee_id` tidak dipakai.
+
+3. **Masa berlaku akun (`access_expires_at`)**
+   - Setiap jalur autentikasi (`Login`, `Refresh`/`RotateRefreshSession`, middleware `Authenticate`) wajib memeriksa `access_expires_at <= NOW()` dan mengembalikan `401` dengan `data.error_code = "ACCOUNT_EXPIRED"` serta pesan `"Masa berlaku akun ini telah berakhir. Silakan hubungi administrator."`.
+   - Mutasi yang mengubah akun menjadi nonaktif atau expiry lampau wajib mencabut sesi aktif (`UPDATE iam.user_sessions SET revoked_at = NOW() ...`) dalam `DBTX` yang sama.
+   - Frontend `api/client.ts` menangani `ACCOUNT_EXPIRED` ke `/login?reason=account_expired`; jangan mencoba refresh token untuk kode ini.
+
+4. **Pencarian karyawan non-PII**
+   - `GET /api/v1/iam/employees/search` hanya boleh mengembalikan field ringkas termasuk email kerja. Dilarang menambahkan NIK, gaji, atau nomor HP pribadi ke payload auto-fill user.
+   - `username` tidak dapat diubah melalui `PUT /iam/users/:id`; UI menguncinya saat mode sunting.
+
+5. **Penanda tangan eksternal & guard dokumen**
+   - Slot internal (`EMPLOYEE`, `SUPERVISOR`, `HRD`, `CREATOR`, `APPROVER`) hanya menerima akun/karyawan internal. Slot eksternal (`VENDOR`, `COURIER`, `AUDITOR`, `RECEIVER`, `WITNESS`, `PATIENT`, `MANUAL`) menerima karyawan internal atau akun `EXTERNAL` aktif/non-kedaluwarsa dengan badge `"Eksternal · <party>"`.
+   - `resolveActor` wajib memaksa `IsFinance=false` dan `CanReadPII=false` untuk akun eksternal. Guard akses dokumen eksternal memakai assignment snapshot (`IsAssignedSignerForSource`/`IsAssignedSignerForSnapshot`), bukan permission modul. `CreateSnapshot`, `AssignSignatory`, dan mode `SHARED_DEVICE` selalu `403` untuk akun eksternal; tanda tangan hanya `SELF_DEVICE` pada slot eksternal.
+   - Pembatalan/void dokumen tetap wajib memanggil `RevokeSnapshot` dalam transaksi yang sama; snapshot `REVOKED` tidak boleh ditandatangani dan hilang dari inbox.
+   - Frontend: pengguna `EXTERNAL` mendarat di `/documents/pending-signatures`; sidebar hanya menampilkan menu yang diizinkan + "Tanda Tangan Saya". Jangan menampilkan kontrol `AssignSignatory`/`SHARED_DEVICE` untuk akun eksternal.
+
+6. **Migrasi & pengujian**
+   - Perubahan skema ditambahkan sebagai migrasi reversible baru (contoh: `20261228170000_iam_external_role_scope_and_access_expiry.{up,down}.sql`) dan diuji `up → down → up`.
+   - Test backend wajib mencakup: seed `EXTERNAL_AUDITOR`, penolakan permission non-baca, konversi scope role sistem `403`, konflik assignee `409`, mismatch tipe/role `400`, `ACCOUNT_EXPIRED` pada login/refresh/`Authenticate`, pencabutan sesi expiry lampau, filter user, dan isolasi self-service dokumen eksternal (0 role / `EXTERNAL_AUDITOR` hanya bisa miliknya, ditolak pada dokumen lain/mutasi).

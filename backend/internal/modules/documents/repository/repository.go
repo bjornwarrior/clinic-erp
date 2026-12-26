@@ -732,10 +732,10 @@ func (r *Repository) EnsurePendingSlots(ctx context.Context, exec DBTX, snapshot
 	return nil
 }
 
-// IsAssignedSignerForSource reports whether the user has a PENDING assigned
-// slot on an ACTIVE snapshot for the given document source. Used to let an
-// assigned signer open the document from "Tanda Tangan Saya" without
-// weakening normal ownership rules.
+// IsAssignedSignerForSource reports whether the user is assigned to any
+// signature slot on the latest ACTIVE snapshot for the given document source.
+// Used to let an assigned signer (internal or external) open the document from
+// "Tanda Tangan Saya" without weakening normal ownership rules.
 func (r *Repository) IsAssignedSignerForSource(ctx context.Context, exec DBTX, userID, docTypeCode, sourceRef string) (bool, error) {
 	var ok bool
 	err := exec.QueryRow(ctx, `WITH latest AS (
@@ -749,8 +749,7 @@ func (r *Repository) IsAssignedSignerForSource(ctx context.Context, exec DBTX, u
 	SELECT EXISTS(
 		SELECT 1 FROM documents.document_signatures ds
 		JOIN latest l ON l.id = ds.snapshot_id
-		WHERE ds.assigned_user_id = $1::uuid
-		  AND ds.signature_status = 'PENDING')`,
+		WHERE ds.assigned_user_id = $1::uuid)`,
 		strings.TrimSpace(userID), strings.ToUpper(strings.TrimSpace(docTypeCode)), strings.TrimSpace(sourceRef)).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("cek penanda tangan tertugaskan: %w", err)
@@ -946,9 +945,23 @@ func scanSignerOption(row interface{ Scan(dest ...any) error }) (*domain.SignerO
 	return &s, nil
 }
 
+var externalSignerSources = map[string]bool{
+	"VENDOR": true, "COURIER": true, "AUDITOR": true, "RECEIVER": true,
+	"WITNESS": true, "PATIENT": true, "MANUAL": true,
+}
+
+// IsExternalSignerSource reports whether a signature slot source belongs to
+// an external party slot (vendor, courier, auditor, witness, etc.).
+func IsExternalSignerSource(source string) bool {
+	return externalSignerSources[strings.ToUpper(strings.TrimSpace(source))]
+}
+
 func (r *Repository) SearchSigners(ctx context.Context, exec DBTX, f domain.SignerSearchFilter) ([]domain.SignerOption, int64, error) {
 	q := strings.TrimSpace(f.Query)
 	source := strings.ToUpper(strings.TrimSpace(f.SignerSource))
+	if IsExternalSignerSource(source) {
+		return r.searchExternalSlotSigners(ctx, exec, f, q)
+	}
 	rows, err := exec.Query(ctx, signerBaseCTE+`
 		SELECT employee_id::text, user_id::text, full_name, employee_number,
 			position_name, department_name, outlet_name, has_erp_account, role_badge, is_active,
@@ -978,6 +991,88 @@ func (r *Repository) SearchSigners(ctx context.Context, exec DBTX, f domain.Sign
 		  full_name, employee_id
 		LIMIT $6 OFFSET $7`,
 		q, source, f.CompanyID, f.OutletID, f.StrictRole, f.Limit, f.Offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("cari penanda tangan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.SignerOption, 0)
+	var total int64
+	for rows.Next() {
+		var s domain.SignerOption
+		var rowTotal int64
+		if err := rows.Scan(&s.EmployeeID, &s.UserID, &s.FullName, &s.EmployeeNumber,
+			&s.PositionName, &s.DepartmentName, &s.OutletName, &s.HasERPAccount,
+			&s.RoleBadge, &s.IsActive, &rowTotal); err != nil {
+			return nil, 0, err
+		}
+		if total == 0 {
+			total = rowTotal
+		}
+		out = append(out, s)
+	}
+	return out, total, rows.Err()
+}
+
+// searchExternalSlotSigners returns internal employees plus EXTERNAL IAM
+// accounts for external-party signature slots. Active, non-expired accounts
+// are ordered first, and company/outlet filters only constrain employees.
+func (r *Repository) searchExternalSlotSigners(ctx context.Context, exec DBTX, f domain.SignerSearchFilter, q string) ([]domain.SignerOption, int64, error) {
+	rows, err := exec.Query(ctx, signerBaseCTE+`, ext AS (
+		SELECT u.id,
+			COALESCE(NULLIF(TRIM(u.full_name), ''), u.username) AS full_name,
+			COALESCE(u.external_party_ref, '') AS party_ref,
+			CASE UPPER(COALESCE(u.external_party_type, ''))
+				WHEN 'VENDOR' THEN 'Vendor'
+				WHEN 'COURIER' THEN 'Kurir'
+				WHEN 'AUDITOR' THEN 'Auditor'
+				WHEN 'PATIENT' THEN 'Pasien'
+				ELSE 'Lainnya'
+			END AS party_label,
+			u.username,
+			COALESCE(u.email, '') AS email,
+			(u.is_active AND (u.access_expires_at IS NULL OR u.access_expires_at > NOW())) AS active_ok
+		FROM iam.users u
+		WHERE u.user_type = 'EXTERNAL' AND u.deleted_at IS NULL
+	), combined AS (
+		SELECT base.employee_id::text AS employee_id, base.user_id::text AS user_id,
+			base.full_name, base.employee_number, base.position_name, base.department_name,
+			base.outlet_name, base.has_erp_account, base.role_badge, base.is_active,
+			FALSE AS is_external, base.username, base.email
+		FROM base
+		WHERE base.is_active = TRUE
+		  AND ($3 <= 0 OR EXISTS (
+		       SELECT 1 FROM hr.employees e2 WHERE e2.id = base.employee_id AND e2.company_id = $3))
+		  AND ($4 <= 0 OR EXISTS (
+		       SELECT 1 FROM hr.employees e3
+		       LEFT JOIN LATERAL (
+		         SELECT ea.outlet_id FROM hr.employee_assignments ea
+		         WHERE ea.employee_id = e3.id AND ea.is_active = TRUE
+		         ORDER BY ea.is_primary DESC, ea.effective_from DESC NULLS LAST, ea.id LIMIT 1
+		       ) a3 ON TRUE
+		       WHERE e3.id = base.employee_id
+		         AND COALESCE(a3.outlet_id, e3.home_outlet_id, 0) = $4))
+		UNION ALL
+		SELECT ''::text AS employee_id, ext.id::text AS user_id,
+			ext.full_name, ext.party_ref AS employee_number,
+			ext.party_label AS position_name, ''::text AS department_name, ''::text AS outlet_name,
+			TRUE AS has_erp_account, 'Eksternal · ' || ext.party_label AS role_badge,
+			ext.active_ok AS is_active, TRUE AS is_external, ext.username, ext.email
+		FROM ext
+	)
+	SELECT employee_id, user_id, full_name, employee_number, position_name, department_name,
+		outlet_name, has_erp_account, role_badge, is_active, COUNT(*) OVER() AS total_count
+	FROM combined
+	WHERE ($2::text IS NOT NULL)
+	  AND ($5::boolean IS NOT NULL)
+	  AND ($1 = '' OR full_name ILIKE '%' || $1 || '%'
+	       OR employee_number ILIKE '%' || $1 || '%'
+	       OR position_name ILIKE '%' || $1 || '%'
+	       OR department_name ILIKE '%' || $1 || '%'
+	       OR username ILIKE '%' || $1 || '%'
+	       OR email ILIKE '%' || $1 || '%')
+	ORDER BY is_external DESC, is_active DESC, full_name, employee_id
+	LIMIT $6 OFFSET $7`,
+		q, strings.ToUpper(strings.TrimSpace(f.SignerSource)), f.CompanyID, f.OutletID, f.StrictRole, f.Limit, f.Offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("cari penanda tangan: %w", err)
 	}
@@ -1045,6 +1140,109 @@ func (r *Repository) GetSignerUserByID(ctx context.Context, exec DBTX, userID st
 	}, nil
 }
 
+// GetExternalSignerUserByID resolves an active, non-expired EXTERNAL IAM
+// account so it can be assigned to an external signature slot.
+func (r *Repository) GetExternalSignerUserByID(ctx context.Context, exec DBTX, userID string) (*domain.SignerOption, error) {
+	var fullName, partyType string
+	var partyRef *string
+	err := exec.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(full_name), ''), username),
+			COALESCE(external_party_type, ''), external_party_ref
+		FROM iam.users
+		WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL
+		  AND user_type = 'EXTERNAL'
+		  AND (access_expires_at IS NULL OR access_expires_at > NOW())`,
+		strings.TrimSpace(userID)).Scan(&fullName, &partyType, &partyRef)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("validasi pengguna eksternal penanda tangan: %w", err)
+	}
+	uid := strings.TrimSpace(userID)
+	label := externalPartyLabel(partyType)
+	s := &domain.SignerOption{
+		UserID: &uid, FullName: strings.TrimSpace(fullName), PositionName: label,
+		HasERPAccount: true, RoleBadge: "Eksternal · " + label, IsActive: true,
+	}
+	if partyRef != nil {
+		s.EmployeeNumber = strings.TrimSpace(*partyRef)
+	}
+	return s, nil
+}
+
+// SearchExternalSigners lists non-deleted EXTERNAL accounts as compact signer
+// candidates for external slots, preferring active & non-expired accounts.
+func (r *Repository) SearchExternalSigners(ctx context.Context, exec DBTX, f domain.SignerSearchFilter) ([]domain.SignerOption, int64, error) {
+	q := strings.TrimSpace(f.Query)
+	rows, err := exec.Query(ctx, `WITH ext AS (
+		SELECT u.id,
+			COALESCE(NULLIF(TRIM(u.full_name), ''), u.username) AS full_name,
+			COALESCE(u.external_party_type, '') AS party_type,
+			COALESCE(u.external_party_ref, '') AS party_ref,
+			(u.is_active AND u.deleted_at IS NULL
+			 AND (u.access_expires_at IS NULL OR u.access_expires_at > NOW())) AS active_ok
+		FROM iam.users u
+		WHERE u.user_type = 'EXTERNAL' AND u.deleted_at IS NULL
+		  AND ($1 = '' OR u.username ILIKE '%' || $1 || '%'
+		       OR u.full_name ILIKE '%' || $1 || '%'
+		       OR COALESCE(u.email, '') ILIKE '%' || $1 || '%'
+		       OR COALESCE(u.external_party_ref, '') ILIKE '%' || $1 || '%')
+	), labelled AS (
+		SELECT id, full_name, party_ref, active_ok,
+			CASE party_type
+				WHEN 'VENDOR' THEN 'Vendor'
+				WHEN 'COURIER' THEN 'Kurir'
+				WHEN 'AUDITOR' THEN 'Auditor'
+				WHEN 'PATIENT' THEN 'Pasien'
+				ELSE 'Lainnya'
+			END AS party_label
+		FROM ext
+	)
+	SELECT id::text, ''::text, full_name, party_ref, party_label, '', '',
+		TRUE, 'Eksternal · ' || party_label, active_ok, COUNT(*) OVER() AS total_count
+	FROM labelled
+	ORDER BY active_ok DESC, full_name, id
+	LIMIT $2 OFFSET $3`, q, f.Limit, f.Offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("cari penanda tangan eksternal: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.SignerOption, 0)
+	var total int64
+	for rows.Next() {
+		var s domain.SignerOption
+		var rowTotal int64
+		if err := rows.Scan(&s.EmployeeID, &s.UserID, &s.FullName, &s.EmployeeNumber,
+			&s.PositionName, &s.DepartmentName, &s.OutletName, &s.HasERPAccount,
+			&s.RoleBadge, &s.IsActive, &rowTotal); err != nil {
+			return nil, 0, err
+		}
+		if s.EmployeeNumber == "" {
+			s.EmployeeNumber = ""
+		}
+		if total == 0 {
+			total = rowTotal
+		}
+		out = append(out, s)
+	}
+	return out, total, rows.Err()
+}
+
+func externalPartyLabel(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "VENDOR":
+		return "Vendor"
+	case "COURIER":
+		return "Kurir"
+	case "AUDITOR":
+		return "Auditor"
+	case "PATIENT":
+		return "Pasien"
+	default:
+		return "Lainnya"
+	}
+}
+
 // GetUserDisplayName resolves the active operator account display name
 // (iam.users.full_name), independent from any linked employee profile name.
 func (r *Repository) GetUserDisplayName(ctx context.Context, exec DBTX, userID string) (string, error) {
@@ -1060,6 +1258,37 @@ func (r *Repository) GetUserDisplayName(ctx context.Context, exec DBTX, userID s
 		return "", fmt.Errorf("ambil nama operator: %w", err)
 	}
 	return strings.TrimSpace(name), nil
+}
+
+// GetAnyUserDisplayName resolves an active account display name regardless of
+// INTERNAL/EXTERNAL type (used to label external signers in audit metadata).
+func (r *Repository) GetAnyUserDisplayName(ctx context.Context, exec DBTX, userID string) (string, error) {
+	var name string
+	err := exec.QueryRow(ctx, `SELECT COALESCE(NULLIF(TRIM(full_name), ''), username)
+		FROM iam.users WHERE id = $1::uuid AND is_active = TRUE AND deleted_at IS NULL`,
+		strings.TrimSpace(userID)).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("ambil nama pengguna: %w", err)
+	}
+	return strings.TrimSpace(name), nil
+}
+
+// GetUserType returns the IAM user_type for an active, non-deleted account.
+func (r *Repository) GetUserType(ctx context.Context, exec DBTX, userID string) (string, error) {
+	var userType string
+	err := exec.QueryRow(ctx, `SELECT COALESCE(user_type, 'INTERNAL')
+		FROM iam.users WHERE id = $1::uuid AND deleted_at IS NULL`,
+		strings.TrimSpace(userID)).Scan(&userType)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("ambil tipe pengguna: %w", err)
+	}
+	return strings.ToUpper(strings.TrimSpace(userType)), nil
 }
 
 func (r *Repository) ListPendingSignaturesByUser(ctx context.Context, exec DBTX, userID string, f domain.PendingSignatureFilter) ([]domain.PendingSignatureItem, int64, int64, error) {

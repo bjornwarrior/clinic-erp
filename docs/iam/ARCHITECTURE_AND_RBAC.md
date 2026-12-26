@@ -14,7 +14,7 @@ Database PostgreSQL memisahkan tanggung jawab keamanan dan data master ke dalam 
 **Alasan pemisahan:**
 1. **Least Privilege & Auditability**: Perubahan pada tabel autentikasi dan hak akses dapat diaudit dan diproteksi terpisah dari operasional klinis/kasir.
 2. **Modular Boundary**: Modul `iam` hanya bergantung pada `master.outlets(id)` untuk cakupan penugasan cabang (`iam.user_roles.outlet_id`), sehingga skema `iam` tetap ramping dan independen dari tabel operasional lainnya.
-3. **Soft-Link ke HR**: `iam.users.employee_id` bertipe `INT` tanpa hard foreign key ke `hr.employees` agar migrasi awal tetap berjalan independen sebelum modul HR diaktifkan, dengan partial unique index `uq_users_active_employee_id` (`WHERE employee_id IS NOT NULL AND deleted_at IS NULL`).
+3. **Tautan 1:1 ke HR**: `iam.users.employee_id` dipertahankan sebagai kolom lama (tidak dipakai) agar kompatibel dengan migrasi awal. Sumber kebenaran tautan akun-karyawan adalah `hr.employees.user_id` dengan partial unique index `hr.employees.uk_employees_user_active` (`WHERE user_id IS NOT NULL`). Mutasi tautan (buat, pindah, lepas) mengunci baris karyawan/akun dengan `FOR UPDATE` di dalam transaksi `DBTX` yang sama; perubahan tipe akun `INTERNAL`/`EXTERNAL` memvalidasi konflik tautan dan cakupan role terlebih dahulu.
 
 ---
 
@@ -138,6 +138,7 @@ Middleware `RequirePermission("module:resource:action")`:
 2. Mengevaluasi izin pada `iam.user_roles` JOIN `iam.roles` JOIN `iam.role_permissions` JOIN `iam.permissions` dengan kondisi:
    - `r.is_active = true`
    - `p.code = <permission_code>`
+   - `AND (r.role_scope = 'INTERNAL' OR p.action = 'read')` — role eksternal selalu dibatasi hanya-baca pada lapisan SQL, sehingga permission non-baca yang tidak sengaja tersisip tetap tidak pernah lolos.
    - `(ur.outlet_id IS NULL OR ($outlet_id IS NOT NULL AND ur.outlet_id = $outlet_id))`
 3. Jika ada kecocokan, middleware menentukan `EffectiveScope` tertinggi (`GLOBAL` > `OUTLET` > `SELF`) dan menyuntikkannya ke `AuthContext` agar handler/service bisnis dapat memfilter query berdasarkan tingkat cakupan data.
 
@@ -149,6 +150,8 @@ Middleware `RequirePermission("module:resource:action")`:
 1. `iam.SyncPermissions(ctx, dbPool)` menjalankan `UPSERT` (`INSERT ... ON CONFLICT (code) DO UPDATE`) ke tabel `iam.permissions`.
 2. Sistem otomatis memetakan seluruh permission tersebut ke role `SUPER_ADMIN` pada `iam.role_permissions`.
 3. `iam.BootstrapInitialAdmin(ctx, dbPool, cfg)` membuat akun super admin perdana dari variabel `.env` (`INITIAL_ADMIN_*`) hanya apabila `iam.users` masih kosong.
+
+**Role bawaan `EXTERNAL_AUDITOR`:** migrasi `20261228170000_iam_external_role_scope_and_access_expiry` menyisipkan role `EXTERNAL_AUDITOR` (`name='Auditor Eksternal'`, `role_scope='EXTERNAL'`, `data_scope='OUTLET'`, `max_active_sessions=1`, `is_system=false`) beserta seluruh permission `action='read'` yang terdaftar (87 izin baca, 0 non-baca pada data saat ini). Karena `is_system=false`, administrator dapat mengubah nama/deskripsi/matriks baca role ini, namun `SyncPermissions` tidak pernah mereset atau menghapus role tersebut (hanya menyinkronkan registry permission dan hak `SUPER_ADMIN`).
 
 ---
 
@@ -213,3 +216,109 @@ Seluruh kredensial, TTL token, CORS, dan endpoint dikelola terpusat tanpa *hardc
 | `RATE_LIMIT_AUTH_RPM` | Root, Backend | Kuota ketat percobaan login/refresh per IP per menit (default `5`). |
 | `MAX_REQUEST_BODY_SIZE` | Root, Backend | Batas ukuran body request; payload lebih besar ditolak (default `2M`). |
 | `REQUEST_TIMEOUT_SECONDS` | Root, Backend | Timeout konteks eksekusi request/DB (default `15` detik). |
+
+---
+
+## 9. Track IAM: Cakupan Role Internal/Eksternal, Masa Berlaku Akun & Self-Service Dokumen Eksternal
+
+### 9.1 Perubahan Skema & Data Bawaan
+
+Migrasi reversible `backend/migrations/20261228170000_iam_external_role_scope_and_access_expiry.{up,down}.sql`:
+
+| Objek | Perubahan |
+| :--- | :--- |
+| `iam.roles.role_scope` | `VARCHAR(10) NOT NULL DEFAULT 'INTERNAL'` dengan CHECK `role_scope IN ('INTERNAL','EXTERNAL')`. Seluruh role lama otomatis `INTERNAL`. |
+| `iam.users.access_expires_at` | `TIMESTAMPTZ NULL` — opsional; `NULL` berarti akun berlaku tanpa batas waktu. |
+| `documents.template_signatories.signer_source` | CHECK constraint ditambah nilai `AUDITOR` (melengkapi `VENDOR`, `COURIER`, `RECEIVER`, `WITNESS`, `PATIENT`, `MANUAL`, dll.). |
+| `iam.roles` (`EXTERNAL_AUDITOR`) | Seed idempoten `ON CONFLICT (code) DO UPDATE SET role_scope='EXTERNAL', is_system=FALSE`; izin diberikan hanya untuk `iam.permissions.action='read'` dengan `ON CONFLICT DO NOTHING`. |
+
+Migrasi tidak menyentuh baris `documents.document_templates`; 22 tipe dokumen dan 22 template sistem (`is_system=TRUE`) tetap utuh. Baris ke-23 (`id=382`, `SYS-DISCIPLINARY_LETTER-KUSTOM`, `is_system=false`, `is_default=true`, `source_system_template_id=62`) adalah template kustom non-sistem yang sudah ada sebelumnya dan tidak termasuk hitungan template sistem.
+
+### 9.2 Guard Cakupan Role, Tipe Akun, dan Penugasan
+
+```mermaid
+flowchart TD
+    A[Request Create/Update Role] --> B{role_scope valid?}
+    B -- tidak --> E400[400 Validasi: INTERNAL atau EXTERNAL]
+    B -- ya --> C{Ubah scope role lama?}
+    C -- ya --> D{Role SUPER_ADMIN atau is_system INTERNAL?}
+    D -- ya --> E403[403 Forbidden]
+    D -- tidak --> F{Ada assignee dengan user_type tidak sesuai?}
+    F -- ya --> E409[409 Conflict: lepaskan penugasan dahulu]
+    F -- tidak --> G{scope EXTERNAL dan ada permission non-read?}
+    G -- ya --> E422[400 Validasi: hanya izin read]
+    G -- tidak --> H[Simpan role + replace permission dalam DBTX]
+    C -- tidak --> G
+```
+
+- **Nilai valid:** `role_scope` hanya `INTERNAL` atau `EXTERNAL`; input kosong saat create berarti `INTERNAL`. Nilai lain ditolak `400`.
+- **Role eksternal hanya-baca (allowlist):** `validateRolePermissionScope` menolak seluruh permission dengan `action <> 'read'` (HTTP `400`/`ErrValidation`) dan membatalkan transaksi. Tidak menggunakan denylist nama modul — modul baru otomatis mengikuti aturan `action='read'`.
+- **Role sistem terkunci:** `SUPER_ADMIN` dan seluruh role `is_system=TRUE` ber-scope `INTERNAL` tidak dapat diubah menjadi `EXTERNAL` (`403 Forbidden`).
+- **Konflik assignee saat ubah scope:** jika role masih ditugaskan ke pengguna aktif yang `user_type`-nya tidak cocok dengan scope baru, backend menolak `409 Conflict` dengan pesan persis: `"Cakupan role tidak dapat diubah karena masih ditugaskan kepada pengguna yang tipe akunnya tidak sesuai. Lepaskan penugasan role tersebut terlebih dahulu."`
+- **Kecocokan tipe akun dan role:** `INTERNAL` hanya boleh memegang role `INTERNAL`; `EXTERNAL` hanya boleh memegang role `EXTERNAL` dan boleh tanpa role (`0` role). Ketidakcocokan saat create/update user menghasilkan `400`; mengubah `user_type` saat pengguna masih memegang role scope lama atau masih tertaut karyawan menghasilkan `409 Conflict`.
+- **Proyeksi respons:** `RoleSummary`/`RoleDetail` memuat `role_scope` dan `is_internal = (role_scope = 'INTERNAL')`; `GET /iam/roles` mendukung filter `role_scope` dan sorting whitelist kolom `role_scope`.
+
+### 9.3 Masa Berlaku Akun (`access_expires_at`)
+
+- **Pengelolaan:** opsional saat create/update user, dikembalikan pada list/detail user, `profile` auth login/refresh/me, dan menjadi filter `expired=true|false` pada daftar user.
+- **Validasi waktu:** akun dengan `access_expires_at <= NOW()` dianggap kedaluwarsa. Login, refresh token, dan setiap request pada middleware `Authenticate` ditolak `401 Unauthorized` dengan `data.error_code = "ACCOUNT_EXPIRED"` dan pesan `"Masa berlaku akun ini telah berakhir. Silakan hubungi administrator."`.
+- **Pencabutan sesi:** mengubah `access_expires_at` ke waktu lampau (atau menonaktifkan akun) mencabut seluruh sesi aktif (`iam.user_sessions.revoked_at = NOW()`) di dalam transaksi `DBTX` yang sama dengan update user — baris sesi dipertahankan untuk audit, namun `revoked_at IS NOT NULL` sehingga tidak dapat dipakai.
+- **Frontend:** interceptor Axios menangani `ACCOUNT_EXPIRED` dengan membersihkan token, mengarahkan ke `/login?reason=account_expired`, dan menampilkan banner `account-expired-banner`; modal pengguna menyediakan input `#user-access-expires-at` dan badge masa berlaku.
+
+### 9.4 Self-Service Dokumen untuk Akun Eksternal
+
+Akun `user_type='EXTERNAL'` (dengan `EXTERNAL_AUDITOR` atau tanpa role sama sekali) dapat mengakses **hanya** dokumen tempat ia ditugaskan sebagai penanda tangan, tanpa membuka izin modul ERP:
+
+| Kemampuan | Aturan Backend |
+| :--- | :--- |
+| Inbox `GET /documents/pending-signatures` | Hanya slot `PENDING` milik `assigned_user_id = auth.UserID` pada snapshot `ACTIVE` terbaru; metadata anti-bocor. |
+| `GET /documents/:docType/:sourceRef/render` (live/archive) | `externalAssignedDocument` memeriksa `EXISTS` tanda tangan dengan `assigned_user_id` pada snapshot `ACTIVE` terbaru untuk sumber tersebut. `resolveActor` memaksa `IsFinance=false` dan `CanReadPII=false`, sehingga Cost Guard & masking selalu aktif. Akses dokumen lain `403`. |
+| `GET /documents/:docType/:sourceRef/pdf` | Wajib lolos ownership eksternal yang sama + Cost Guard; pencatatan `DOWNLOAD_PDF`/`print_count` hanya setelah Gotenberg sukses. |
+| Proxy gambar `GET /documents/signatures/:signatureId/image` | Hanya untuk snapshot tempat akun ditugaskan (`IsAssignedSignerForSnapshot`); gambar privat tetap di storage. |
+| Tanda tangan `POST /documents/snapshots/:snapshotId/signatures` | Hanya mode `SELF_DEVICE`; slot harus bersumber eksternal (`VENDOR`, `COURIER`, `AUDITOR`, `RECEIVER`, `WITNESS`, `PATIENT`, `MANUAL`); `DRAW`/`UPLOAD` dan `REFUSED_TO_SIGN` (wajib alasan) didukung. |
+| Mutasi dokumen `POST /snapshots` (`CreateSnapshot`), `PUT .../signatories/:slotKey` (`AssignSignatory`), mode `SHARED_DEVICE` | Selalu `403 Forbidden` untuk akun eksternal. |
+| Mutasi ERP/keuangan (IAM, HR, Purchasing, Accounting, Inventory, dsb.) | Ditolak middleware RBAC: role `EXTERNAL` hanya lolos untuk `p.action='read'`, dan akun eksternal `0` role tidak memiliki permission apa pun. |
+
+Pencarian penanda tangan `GET /documents/signers/search` memakai sumber ketat `INTERNAL` untuk slot internal (`EMPLOYEE`, `SUPERVISOR`, `HRD`, `CREATOR`, `APPROVER`), dan menampilkan karyawan internal + akun `EXTERNAL` aktif/non-kedaluwarsa dengan badge `"Eksternal · <party>"` untuk slot eksternal. Nama `resolveHRDOfficialName` dan lookup internal tetap `INTERNAL`-only. Audit akses eksternal memakai assignment snapshot, bukan kepemilikan modul. Pembatalan snapshot oleh modul asal tetap memanggil `RevokeSnapshot` dalam `DBTX` yang sama; snapshot `REVOKED` tidak dapat ditandatangani dan hilang dari inbox.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Ext as Akun Eksternal (0 role / EXTERNAL_AUDITOR)
+    participant FE as Frontend React
+    participant API as Go Echo API
+    participant DB as PostgreSQL
+    participant S3 as Storage Privat / Gotenberg
+
+    Ext->>FE: Login berhasil
+    FE->>FE: HomeRoute -> /documents/pending-signatures
+    Ext->>API: GET /documents/pending-signatures (Bearer)
+    API->>DB: Cek sesi, user aktif, access_expires_at > NOW()
+    API->>DB: SELECT slot PENDING assigned_user_id = user
+    API-->>FE: Inbox tanda tangan milik sendiri
+    Ext->>API: GET /documents/DISCIPLINARY_LETTER/:id/render
+    API->>DB: IsAssignedSignerForSource (snapshot ACTIVE terbaru)
+    API->>API: resolveActor paksa IsFinance=false & CanReadPII=false
+    API-->>FE: Render termasking + slot TTD
+    Ext->>API: POST /snapshots/:id/signatures {SELF_DEVICE, DRAW}
+    API->>DB: Validasi slot eksternal + assignment = auth.UserID dalam tx
+    API->>S3: Simpan PNG privat (SHA-256)
+    API->>DB: Update signature + audit akses (tx sama)
+    API-->>FE: Slot SIGNED
+    Ext->>API: GET /documents/:type/:id/pdf
+    API->>API: External ownership + Cost Guard
+    API->>S3: Gotenberg render PDF
+    API->>DB: Audit DOWNLOAD_PDF + print_count setelah sukses
+    API-->>FE: application/pdf
+```
+
+### 9.5 Frontend: Navigasi, Role/User UI, dan Auto-Fill Karyawan
+
+- **Landing eksternal:** `HomeRoute` mengarahkan pengguna `EXTERNAL` ke `/documents/pending-signatures`; sidebar hanya menampilkan menu dengan izin yang benar-benar dimiliki ditambah menu **Tanda Tangan Saya** (tetap ada meski 0 role).
+- **Roles UI:** badge `Internal`/`Eksternal` pada daftar role, filter cakupan (`#role-scope-filter`), tombol scope terkunci untuk role sistem internal/`SUPER_ADMIN`, banner `external-readonly-banner`, matriks permission eksternal hanya menampilkan/mengirim izin `read`, dan pesan konflik `409` ditampilkan ramah.
+- **Users UI:** auto-fill nama/email/username dari pemilihan karyawan (`GET /iam/employees/search` hanya mengembalikan email kerja — tanpa NIK, gaji, atau HP pribadi), dirty tracking agar input manual tidak tertimpa, tombol salin nama & email saat sunting, username terkunci saat edit, filter role mengikuti `role_scope` tipe akun, akun eksternal dapat disimpan dengan 0 role, input masa berlaku, dan badge masa berlaku/kedaluwarsa.
+- **Modal dokumen:** tombol penetapan penanda tangan dan mode `SHARED_DEVICE` disembunyikan untuk akun eksternal; `DebouncedSignerSelect` menampilkan badge `Eksternal · <party>` dan mendukung opsi tanpa karyawan (`employee_id: null`) pada slot eksternal.
+
+### 9.6 Catatan Kesiapan Fase 2D
+
+Track ini **tidak** membuat tabel `documents.signature_requests`, endpoint publik `/api/v1/public/sign/:token`, maupun route `/sign/doc/:token` (Fase 2D) dan tidak mengubah `docker-compose.yml`, `erp_gotenberg`, atau `backend/Dockerfile`. Self-service eksternal sepenuhnya memakai sesi login ERP yang ada (`SELF_DEVICE`), sehingga Fase 2D nanti tinggal menambahkan token publik sekali pakai, expiry, consent, audit, dan auto-revoke di atas kontrak tanda tangan yang sama tanpa melonggarkan guard internal/eksternal yang sudah ada.

@@ -22,6 +22,7 @@ var (
 	ErrUnauthorized       = errors.New("kredensial atau sesi tidak valid")
 	ErrSessionRevoked     = errors.New("sesi login sudah dicabut atau tidak aktif")
 	ErrTokenReuseDetected = errors.New("terdeteksi penggunaan ulang refresh token; seluruh sesi dicabut")
+	ErrAccountExpired     = errors.New("masa berlaku akun telah berakhir")
 	ErrForbidden          = errors.New("akses atau tindakan ditolak oleh kebijakan keamanan")
 	ErrNotFound           = errors.New("data tidak ditemukan")
 	ErrConflict           = errors.New("data sudah terdaftar (konflik duplikat)")
@@ -29,6 +30,8 @@ var (
 
 	roleCodePattern = regexp.MustCompile(`^[A-Z0-9_]{2,30}$`)
 	usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,50}$`)
+
+	accountExpiredMessage = "Masa berlaku akun ini telah berakhir. Silakan hubungi administrator."
 )
 
 var (
@@ -39,7 +42,6 @@ var (
 		"PATIENT": {},
 		"OTHER":   {},
 	}
-	internalRoleModules = []string{"iam", "hr", "purchasing", "accounting"}
 )
 
 // AppError carries a user-friendly message and sentinel cause for HTTP mapping.
@@ -87,18 +89,19 @@ func (s *Service) Login(ctx context.Context, req LoginRequest, userAgent, realIP
 	}
 
 	var (
-		userID       string
-		username     string
-		passwordHash string
-		isActive     bool
+		userID          string
+		username        string
+		passwordHash    string
+		isActive        bool
+		accessExpiresAt *time.Time
 	)
 	err := s.db.QueryRow(ctx, `
-		SELECT id::text, username, password_hash, is_active
+		SELECT id::text, username, password_hash, is_active, access_expires_at
 		FROM iam.users
 		WHERE (LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($1))
 		  AND deleted_at IS NULL
 		LIMIT 1
-	`, identifier).Scan(&userID, &username, &passwordHash, &isActive)
+	`, identifier).Scan(&userID, &username, &passwordHash, &isActive, &accessExpiresAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", newAppErr(ErrUnauthorized, "Username/email atau password salah")
@@ -112,6 +115,10 @@ func (s *Service) Login(ctx context.Context, req LoginRequest, userAgent, realIP
 
 	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(req.Password)); err != nil {
 		return nil, "", newAppErr(ErrUnauthorized, "Username/email atau password salah")
+	}
+
+	if accessExpiresAt != nil && !accessExpiresAt.After(time.Now().UTC()) {
+		return nil, "", newAppErr(ErrAccountExpired, accountExpiredMessage)
 	}
 
 	rawRefresh, refreshHash, err := GenerateRefreshToken()
@@ -239,6 +246,7 @@ func (s *Service) GetMe(ctx context.Context, userID string, outletID *int) (*MeR
 		JOIN iam.permissions p ON p.id = rp.permission_id
 		WHERE ur.user_id = $1::uuid
 		  AND r.is_active = true
+		  AND (r.role_scope = 'INTERNAL' OR p.action = 'read')
 		  AND (
 			$2::int IS NULL
 			OR ur.outlet_id IS NULL
@@ -446,12 +454,8 @@ func (s *Service) GetRole(ctx context.Context, roleID int) (*RoleDetail, error) 
 	err := s.db.QueryRow(ctx, `
 		SELECT
 			r.id, r.code, r.name, r.data_scope, r.max_active_sessions,
-			r.description, r.is_system, r.is_active,
-			EXISTS (
-				SELECT 1 FROM iam.role_permissions rpi
-				JOIN iam.permissions pi ON pi.id = rpi.permission_id
-				WHERE rpi.role_id = r.id AND pi.module IN ('iam','hr','purchasing','accounting')
-			) AS is_internal,
+			r.description, r.is_system, r.is_active, r.role_scope,
+			(r.role_scope = 'INTERNAL') AS is_internal,
 			r.created_at, r.updated_at,
 			(SELECT COUNT(DISTINCT ur.user_id)::int FROM iam.user_roles ur JOIN iam.users u ON u.id = ur.user_id WHERE ur.role_id = r.id AND u.deleted_at IS NULL),
 			(SELECT COUNT(*)::int FROM iam.role_permissions rp WHERE rp.role_id = r.id)
@@ -459,7 +463,7 @@ func (s *Service) GetRole(ctx context.Context, roleID int) (*RoleDetail, error) 
 		WHERE r.id = $1
 	`, roleID).Scan(
 		&r.ID, &r.Code, &r.Name, &r.DataScope, &r.MaxActiveSessions,
-		&r.Description, &r.IsSystem, &r.IsActive, &r.IsInternal, &r.CreatedAt, &r.UpdatedAt,
+		&r.Description, &r.IsSystem, &r.IsActive, &r.RoleScope, &r.IsInternal, &r.CreatedAt, &r.UpdatedAt,
 		&r.UserCount, &r.PermissionCount,
 	)
 	if err != nil {
@@ -498,6 +502,10 @@ func (s *Service) CreateRole(ctx context.Context, req CreateRoleRequest) (*RoleD
 	if scope == "" {
 		scope = ScopeOutlet
 	}
+	roleScope := strings.ToUpper(strings.TrimSpace(req.RoleScope))
+	if roleScope == "" {
+		roleScope = RoleScopeInternal
+	}
 
 	if !roleCodePattern.MatchString(code) {
 		return nil, newAppErr(ErrValidation, "Kode role harus huruf kapital, angka, atau underscore (2-30 karakter)")
@@ -507,6 +515,9 @@ func (s *Service) CreateRole(ctx context.Context, req CreateRoleRequest) (*RoleD
 	}
 	if !isValidScope(scope) {
 		return nil, newAppErr(ErrValidation, "Data scope harus GLOBAL, OUTLET, atau SELF")
+	}
+	if !isValidRoleScope(roleScope) {
+		return nil, newAppErr(ErrValidation, "Cakupan role harus INTERNAL atau EXTERNAL")
 	}
 	if req.MaxActiveSessions != nil && *req.MaxActiveSessions <= 0 {
 		return nil, newAppErr(ErrValidation, "Maksimal sesi aktif harus lebih besar dari 0 atau kosong (unlimited)")
@@ -524,12 +535,16 @@ func (s *Service) CreateRole(ctx context.Context, req CreateRoleRequest) (*RoleD
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if err := validateRolePermissionScope(ctx, tx, roleScope, permIDs); err != nil {
+		return nil, err
+	}
+
 	var roleID int
 	err = tx.QueryRow(ctx, `
-		INSERT INTO iam.roles (code, name, data_scope, max_active_sessions, description, is_system, is_active)
-		VALUES ($1, $2, $3, $4, $5, false, $6)
+		INSERT INTO iam.roles (code, name, data_scope, role_scope, max_active_sessions, description, is_system, is_active)
+		VALUES ($1, $2, $3, $4, $5, $6, false, $7)
 		RETURNING id
-	`, code, name, scope, req.MaxActiveSessions, nullablePtrTrimmed(req.Description), isActive).Scan(&roleID)
+	`, code, name, scope, roleScope, req.MaxActiveSessions, nullablePtrTrimmed(req.Description), isActive).Scan(&roleID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, newAppErr(ErrConflict, "Kode role '"+code+"' sudah digunakan")
@@ -559,6 +574,10 @@ func (s *Service) UpdateRole(ctx context.Context, roleID int, req UpdateRoleRequ
 	if req.MaxActiveSessions != nil && *req.MaxActiveSessions <= 0 {
 		return nil, newAppErr(ErrValidation, "Maksimal sesi aktif harus lebih besar dari 0 atau kosong (unlimited)")
 	}
+	requestedScope := strings.ToUpper(strings.TrimSpace(req.RoleScope))
+	if requestedScope != "" && !isValidRoleScope(requestedScope) {
+		return nil, newAppErr(ErrValidation, "Cakupan role harus INTERNAL atau EXTERNAL")
+	}
 
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -568,15 +587,16 @@ func (s *Service) UpdateRole(ctx context.Context, roleID int, req UpdateRoleRequ
 
 	var (
 		existingCode     string
+		existingScope    string
 		existingIsSystem bool
 		existingIsActive bool
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT code, is_system, is_active
+		SELECT code, role_scope, is_system, is_active
 		FROM iam.roles
 		WHERE id = $1
 		FOR UPDATE
-	`, roleID).Scan(&existingCode, &existingIsSystem, &existingIsActive)
+	`, roleID).Scan(&existingCode, &existingScope, &existingIsSystem, &existingIsActive)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, newAppErr(ErrNotFound, "Role tidak ditemukan")
@@ -602,7 +622,39 @@ func (s *Service) UpdateRole(ctx context.Context, roleID int, req UpdateRoleRequ
 		newIsActive = *req.IsActive
 	}
 
+	newScope := existingScope
+	if requestedScope != "" {
+		newScope = requestedScope
+	}
+	if newScope != existingScope {
+		if existingCode == RoleSuperAdmin {
+			return nil, newAppErr(ErrForbidden, "Role SUPER_ADMIN tidak dapat diubah menjadi role Eksternal")
+		}
+		if existingIsSystem && existingScope == RoleScopeInternal {
+			return nil, newAppErr(ErrForbidden, "Role bawaan sistem internal tidak dapat diubah menjadi role Eksternal")
+		}
+		var hasConflictingAssignee bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM iam.user_roles ur
+				JOIN iam.users u ON u.id = ur.user_id
+				WHERE ur.role_id = $1
+				  AND u.deleted_at IS NULL
+				  AND u.user_type <> $2
+			)
+		`, roleID, roleScopeToUserType(newScope)).Scan(&hasConflictingAssignee); err != nil {
+			return nil, fmt.Errorf("check role scope assignments: %w", err)
+		}
+		if hasConflictingAssignee {
+			return nil, newAppErr(ErrConflict, "Cakupan role tidak dapat diubah karena masih ditugaskan kepada pengguna yang tipe akunnya tidak sesuai. Lepaskan penugasan role tersebut terlebih dahulu.")
+		}
+	}
+
 	permIDs := uniqueInts(req.PermissionIDs)
+	if err := validateRolePermissionScope(ctx, tx, newScope, permIDs); err != nil {
+		return nil, err
+	}
 
 	if existingCode == RoleSuperAdmin {
 		if !newIsActive {
@@ -642,9 +694,10 @@ func (s *Service) UpdateRole(ctx context.Context, roleID int, req UpdateRoleRequ
 			max_active_sessions = $5,
 			description = $6,
 			is_active = $7,
+			role_scope = $8,
 			updated_at = NOW()
 		WHERE id = $1
-	`, roleID, newCode, name, scope, req.MaxActiveSessions, nullablePtrTrimmed(req.Description), newIsActive); err != nil {
+	`, roleID, newCode, name, scope, req.MaxActiveSessions, nullablePtrTrimmed(req.Description), newIsActive, newScope); err != nil {
 		if isUniqueViolation(err) {
 			return nil, newAppErr(ErrConflict, "Kode role '"+newCode+"' sudah digunakan")
 		}
@@ -840,6 +893,11 @@ func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest, assigne
 	if userType == UserTypeExternal && employeeID != nil {
 		return nil, newAppErr(ErrValidation, "Akun Eksternal tidak dapat ditautkan ke karyawan")
 	}
+	var accessExpiresAt *time.Time
+	if req.AccessExpiresAt != nil {
+		normalized := req.AccessExpiresAt.UTC()
+		accessExpiresAt = &normalized
+	}
 
 	hashBytes, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
@@ -893,11 +951,11 @@ func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest, assigne
 	err = tx.QueryRow(ctx, `
 		INSERT INTO iam.users (
 			username, email, phone, password_hash, full_name, is_active, must_change_password,
-			user_type, external_party_type, external_party_ref
+			user_type, external_party_type, external_party_ref, access_expires_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING id::text
-	`, username, email, nullablePtrTrimmed(req.Phone), string(hashBytes), fullName, isActive, mustChange, userType, externalPartyType, externalPartyRef).Scan(&newUserID)
+	`, username, email, nullablePtrTrimmed(req.Phone), string(hashBytes), fullName, isActive, mustChange, userType, externalPartyType, externalPartyRef, accessExpiresAt).Scan(&newUserID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, newAppErr(ErrConflict, "Username atau email sudah terdaftar")
@@ -960,6 +1018,11 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 	if userType == UserTypeExternal && employeeID != nil {
 		return nil, newAppErr(ErrValidation, "Akun Eksternal tidak dapat ditautkan ke karyawan")
 	}
+	var accessExpiresAt *time.Time
+	if req.AccessExpiresAt != nil {
+		normalized := req.AccessExpiresAt.UTC()
+		accessExpiresAt = &normalized
+	}
 
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -980,6 +1043,23 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 			return nil, newAppErr(ErrNotFound, "Pengguna tidak ditemukan")
 		}
 		return nil, fmt.Errorf("lock user for update: %w", err)
+	}
+
+	if userType != currentType {
+		var conflictingRoleName string
+		err := tx.QueryRow(ctx, `
+			SELECT r.name
+			FROM iam.user_roles ur
+			JOIN iam.roles r ON r.id = ur.role_id
+			WHERE ur.user_id = $1::uuid AND r.role_scope <> $2
+			LIMIT 1
+		`, userID, roleScopeToUserType(userType)).Scan(&conflictingRoleName)
+		if err == nil {
+			return nil, newAppErr(ErrConflict, fmt.Sprintf("Tipe akun tidak dapat diubah karena pengguna masih memiliki role yang tidak sesuai (%s). Lepaskan role tersebut terlebih dahulu", conflictingRoleName))
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("check conflicting user roles: %w", err)
+		}
 	}
 
 	// Lock any currently linked employee row so a type change to EXTERNAL and a
@@ -1092,9 +1172,10 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 			user_type = $7,
 			external_party_type = $8,
 			external_party_ref = $9,
+			access_expires_at = $10,
 			updated_at = NOW()
 		WHERE id = $1::uuid
-	`, userID, email, nullablePtrTrimmed(req.Phone), fullName, newActive, newMustChange, userType, externalPartyType, externalPartyRef); err != nil {
+	`, userID, email, nullablePtrTrimmed(req.Phone), fullName, newActive, newMustChange, userType, externalPartyType, externalPartyRef, accessExpiresAt); err != nil {
 		if isUniqueViolation(err) {
 			return nil, newAppErr(ErrConflict, "Email sudah digunakan oleh pengguna lain")
 		}
@@ -1113,12 +1194,13 @@ func (s *Service) UpdateUser(ctx context.Context, userID string, req UpdateUserR
 		}
 	}
 
-	if !newActive {
+	expiryInPast := accessExpiresAt != nil && !accessExpiresAt.After(time.Now().UTC())
+	if !newActive || expiryInPast {
 		if _, err := tx.Exec(ctx, `
 			UPDATE iam.user_sessions SET revoked_at = NOW()
 			WHERE user_id = $1::uuid AND revoked_at IS NULL
 		`, userID); err != nil {
-			return nil, fmt.Errorf("revoke deactivated user sessions: %w", err)
+			return nil, fmt.Errorf("revoke deactivated or expired user sessions: %w", err)
 		}
 	}
 
@@ -1160,21 +1242,21 @@ func (s *Service) RevokeAllUserSessions(ctx context.Context, userID string) (int
 
 func (s *Service) fetchUserProfile(ctx context.Context, userID string) (*UserProfile, error) {
 	var p UserProfile
-	var leID, leFullName, leEmployeeNumber, lePositionName, leOutletName *string
+	var leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leEmail *string
 	var leIsActive *bool
 	err := s.db.QueryRow(ctx, `
 		SELECT u.id::text, u.employee_id, u.user_type, u.external_party_type, u.external_party_ref,
-		       le.id, le.full_name, le.employee_number, le.position_name, le.outlet_name, le.is_active,
+		       le.id, le.full_name, le.employee_number, le.position_name, le.outlet_name, le.email, le.is_active,
 		       u.username, u.email, u.phone, u.full_name,
-		       u.is_active, u.must_change_password, u.last_login_at, u.created_at, u.updated_at
+		       u.is_active, u.must_change_password, u.access_expires_at, u.last_login_at, u.created_at, u.updated_at
 		FROM iam.users u
 		`+linkedEmployeeJoinSQL+`
 		WHERE u.id = $1::uuid AND u.deleted_at IS NULL
 	`, userID).Scan(
 		&p.ID, &p.EmployeeID, &p.UserType, &p.ExternalPartyType, &p.ExternalPartyRef,
-		&leID, &leFullName, &leEmployeeNumber, &lePositionName, &leOutletName, &leIsActive,
+		&leID, &leFullName, &leEmployeeNumber, &lePositionName, &leOutletName, &leEmail, &leIsActive,
 		&p.Username, &p.Email, &p.Phone, &p.FullName,
-		&p.IsActive, &p.MustChangePassword, &p.LastLoginAt, &p.CreatedAt, &p.UpdatedAt,
+		&p.IsActive, &p.MustChangePassword, &p.AccessExpiresAt, &p.LastLoginAt, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1182,7 +1264,7 @@ func (s *Service) fetchUserProfile(ctx context.Context, userID string) (*UserPro
 		}
 		return nil, fmt.Errorf("fetch user profile: %w", err)
 	}
-	p.LinkedEmployee = buildLinkedEmployee(leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leIsActive)
+	p.LinkedEmployee = buildLinkedEmployee(leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leEmail, leIsActive)
 	return &p, nil
 }
 
@@ -1283,28 +1365,21 @@ func replaceUserRoles(ctx context.Context, tx pgx.Tx, userID string, assignments
 		assignedBy = &assignedByUserID
 	}
 
+	expectedRoleScope := roleScopeForUserType(userType)
 	for _, a := range deduped {
-		var roleExists bool
-		var roleName string
-		var hasInternalPermission bool
-		if err := tx.QueryRow(ctx, `
-			SELECT
-				EXISTS(SELECT 1 FROM iam.roles WHERE id = $1),
-				COALESCE((SELECT name FROM iam.roles WHERE id = $1), ''),
-				EXISTS(
-					SELECT 1
-					FROM iam.role_permissions rp
-					JOIN iam.permissions p ON p.id = rp.permission_id
-					WHERE rp.role_id = $1 AND p.module = ANY($2::text[])
-				)
-		`, a.RoleID, internalRoleModules).Scan(&roleExists, &roleName, &hasInternalPermission); err != nil {
+		var roleName, roleScope string
+		err := tx.QueryRow(ctx, `SELECT name, role_scope FROM iam.roles WHERE id = $1`, a.RoleID).Scan(&roleName, &roleScope)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return newAppErr(ErrValidation, fmt.Sprintf("Role ID %d tidak ditemukan", a.RoleID))
+			}
 			return fmt.Errorf("validate role_id %d: %w", a.RoleID, err)
 		}
-		if !roleExists {
-			return newAppErr(ErrValidation, fmt.Sprintf("Role ID %d tidak ditemukan", a.RoleID))
-		}
-		if userType == UserTypeExternal && hasInternalPermission {
-			return newAppErr(ErrValidation, fmt.Sprintf("Akun Eksternal tidak boleh diberi role internal (HR, Purchasing, Accounting, atau Admin): %s", roleName))
+		if roleScope != expectedRoleScope {
+			if expectedRoleScope == RoleScopeExternal {
+				return newAppErr(ErrValidation, fmt.Sprintf("Akun Eksternal tidak boleh diberi role internal: %s", roleName))
+			}
+			return newAppErr(ErrValidation, fmt.Sprintf("Akun Internal tidak boleh diberi role eksternal: %s", roleName))
 		}
 
 		if a.OutletID != nil {
@@ -1330,6 +1405,42 @@ func replaceUserRoles(ctx context.Context, tx pgx.Tx, userID string, assignments
 
 func isValidScope(scope string) bool {
 	return scope == ScopeGlobal || scope == ScopeOutlet || scope == ScopeSelf
+}
+
+func isValidRoleScope(scope string) bool {
+	return scope == RoleScopeInternal || scope == RoleScopeExternal
+}
+
+func roleScopeForUserType(userType string) string {
+	if userType == UserTypeExternal {
+		return RoleScopeExternal
+	}
+	return RoleScopeInternal
+}
+
+func roleScopeToUserType(roleScope string) string {
+	if roleScope == RoleScopeExternal {
+		return UserTypeExternal
+	}
+	return UserTypeInternal
+}
+
+func validateRolePermissionScope(ctx context.Context, tx pgx.Tx, roleScope string, permIDs []int) error {
+	if roleScope != RoleScopeExternal || len(permIDs) == 0 {
+		return nil
+	}
+	var writePermissionCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM iam.permissions
+		WHERE id = ANY($1::int[]) AND action <> 'read'
+	`, permIDs).Scan(&writePermissionCount); err != nil {
+		return fmt.Errorf("validate external role permissions: %w", err)
+	}
+	if writePermissionCount > 0 {
+		return newAppErr(ErrValidation, "Role Eksternal hanya boleh memiliki izin baca (read) dan tidak boleh memiliki izin perubahan data")
+	}
+	return nil
 }
 
 func uniqueInts(in []int) []int {

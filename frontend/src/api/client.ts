@@ -16,7 +16,7 @@ export const APP_NAME: string = import.meta.env.VITE_APP_NAME || 'ERP System'
 export const ACCESS_TOKEN_KEY = 'access_token'
 export const ACTIVE_OUTLET_KEY = 'active_outlet_id'
 
-export type AuthFailureReason = 'session_revoked' | 'unauthorized'
+export type AuthFailureReason = 'session_revoked' | 'account_expired' | 'unauthorized'
 
 let onUnauthorizedCallback: ((reason?: AuthFailureReason) => void) | null = null
 
@@ -85,23 +85,24 @@ export function extractSessionLimitPayload(err: unknown): SessionLimitPayload | 
   }
 }
 
-let isRedirectingToRevokedLogin = false
+let isRedirectingToLogin = false
 
-function redirectToRevokedLogin() {
+function redirectToLoginReason(reason: 'session_revoked' | 'account_expired') {
   if (typeof window === 'undefined') return
 
   const { pathname, search } = window.location
+  const target = `/login?reason=${reason}`
   if (pathname === '/login') {
     // Already on the login screen: make sure the informational banner is visible.
-    if (!search.includes('reason=session_revoked')) {
-      window.history.replaceState(window.history.state, '', '/login?reason=session_revoked')
+    if (!search.includes(`reason=${reason}`)) {
+      window.history.replaceState(window.history.state, '', target)
     }
     return
   }
 
-  if (isRedirectingToRevokedLogin) return
-  isRedirectingToRevokedLogin = true
-  window.location.assign('/login?reason=session_revoked')
+  if (isRedirectingToLogin) return
+  isRedirectingToLogin = true
+  window.location.assign(target)
 }
 
 function handleSessionRevoked() {
@@ -109,7 +110,15 @@ function handleSessionRevoked() {
   localStorage.removeItem(ACTIVE_OUTLET_KEY)
   notifyRefreshSubscribers(null)
   onUnauthorizedCallback?.('session_revoked')
-  redirectToRevokedLogin()
+  redirectToLoginReason('session_revoked')
+}
+
+function handleAccountExpired() {
+  localStorage.removeItem(ACCESS_TOKEN_KEY)
+  localStorage.removeItem(ACTIVE_OUTLET_KEY)
+  notifyRefreshSubscribers(null)
+  onUnauthorizedCallback?.('account_expired')
+  redirectToLoginReason('account_expired')
 }
 
 apiClient.interceptors.request.use((config) => {
@@ -154,9 +163,15 @@ apiClient.interceptors.response.use(
     const requestUrl = originalRequest.url || ''
     const errCode = extractErrorCode(error)
 
-    // Instant session revocation check: never attempt a refresh, clear local state and redirect.
+    // Instant session revocation / account expiry checks: never attempt a refresh,
+    // clear local state and redirect (login endpoint itself just returns the error).
     if (errCode === 'SESSION_REVOKED' && !requestUrl.includes('/auth/login')) {
       handleSessionRevoked()
+      return Promise.reject(error)
+    }
+
+    if (errCode === 'ACCOUNT_EXPIRED' && !requestUrl.includes('/auth/login')) {
+      handleAccountExpired()
       return Promise.reject(error)
     }
 
@@ -207,6 +222,8 @@ apiClient.interceptors.response.use(
       const refreshErrCode = extractErrorCode(refreshError)
       if (refreshErrCode === 'SESSION_REVOKED') {
         handleSessionRevoked()
+      } else if (refreshErrCode === 'ACCOUNT_EXPIRED') {
+        handleAccountExpired()
       } else {
         localStorage.removeItem(ACCESS_TOKEN_KEY)
         notifyRefreshSubscribers(null)

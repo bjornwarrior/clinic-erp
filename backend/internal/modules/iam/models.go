@@ -17,6 +17,9 @@ const (
 	UserTypeInternal = "INTERNAL"
 	UserTypeExternal = "EXTERNAL"
 
+	RoleScopeInternal = "INTERNAL"
+	RoleScopeExternal = "EXTERNAL"
+
 	LinkStatusLinked   = "LINKED"
 	LinkStatusUnlinked = "UNLINKED"
 
@@ -74,6 +77,7 @@ type LinkedEmployee struct {
 	EmployeeNumber string `json:"employee_number"`
 	PositionName   string `json:"position_name"`
 	OutletName     string `json:"outlet_name"`
+	Email          string `json:"email"`
 	IsActive       bool   `json:"is_active"`
 }
 
@@ -90,6 +94,7 @@ type UserProfile struct {
 	FullName           string          `json:"full_name"`
 	IsActive           bool            `json:"is_active"`
 	MustChangePassword bool            `json:"must_change_password"`
+	AccessExpiresAt    *time.Time      `json:"access_expires_at"`
 	LastLoginAt        *time.Time      `json:"last_login_at"`
 	CreatedAt          time.Time       `json:"created_at"`
 	UpdatedAt          time.Time       `json:"updated_at"`
@@ -167,6 +172,7 @@ type RoleSummary struct {
 	Description       *string   `json:"description"`
 	IsSystem          bool      `json:"is_system"`
 	IsActive          bool      `json:"is_active"`
+	RoleScope         string    `json:"role_scope"`
 	IsInternal        bool      `json:"is_internal"`
 	UserCount         int       `json:"user_count"`
 	PermissionCount   int       `json:"permission_count"`
@@ -183,6 +189,7 @@ type CreateRoleRequest struct {
 	Code              string  `json:"code"`
 	Name              string  `json:"name"`
 	DataScope         string  `json:"data_scope"`
+	RoleScope         string  `json:"role_scope"`
 	MaxActiveSessions *int    `json:"max_active_sessions"`
 	Description       *string `json:"description"`
 	IsActive          *bool   `json:"is_active"`
@@ -193,6 +200,7 @@ type UpdateRoleRequest struct {
 	Code              string  `json:"code"`
 	Name              string  `json:"name"`
 	DataScope         string  `json:"data_scope"`
+	RoleScope         string  `json:"role_scope"`
 	MaxActiveSessions *int    `json:"max_active_sessions"`
 	Description       *string `json:"description"`
 	IsActive          *bool   `json:"is_active"`
@@ -201,6 +209,7 @@ type UpdateRoleRequest struct {
 
 type RoleListFilter struct {
 	Search    string
+	RoleScope string
 	SortBy    string
 	SortOrder string
 }
@@ -226,6 +235,7 @@ type UserListItem struct {
 	LinkedEmployee     *LinkedEmployee `json:"linked_employee"`
 	IsActive           bool            `json:"is_active"`
 	MustChangePassword bool            `json:"must_change_password"`
+	AccessExpiresAt    *time.Time      `json:"access_expires_at"`
 	LastLoginAt        *time.Time      `json:"last_login_at"`
 	CreatedAt          time.Time       `json:"created_at"`
 	Roles              []UserRoleBadge `json:"roles"`
@@ -256,6 +266,7 @@ type CreateUserRequest struct {
 	FullName           string          `json:"full_name"`
 	IsActive           *bool           `json:"is_active"`
 	MustChangePassword *bool           `json:"must_change_password"`
+	AccessExpiresAt    *time.Time      `json:"access_expires_at"`
 	Roles              []UserRoleInput `json:"roles"`
 }
 
@@ -270,12 +281,14 @@ type UpdateUserRequest struct {
 	FullName           string          `json:"full_name"`
 	IsActive           *bool           `json:"is_active"`
 	MustChangePassword *bool           `json:"must_change_password"`
+	AccessExpiresAt    *time.Time      `json:"access_expires_at"`
 	Roles              []UserRoleInput `json:"roles"`
 }
 
 type UserListFilter struct {
 	Search     string
 	IsActive   *bool
+	Expired    *bool
 	UserType   string
 	LinkStatus string
 	SortBy     string
@@ -300,6 +313,7 @@ type EmployeeSearchItem struct {
 	PositionName   string  `json:"position_name"`
 	DepartmentName string  `json:"department_name"`
 	OutletName     string  `json:"outlet_name"`
+	Email          string  `json:"email"`
 	IsActive       bool    `json:"is_active"`
 	LinkedUserID   *string `json:"linked_user_id"`
 	LinkedUsername *string `json:"linked_username"`

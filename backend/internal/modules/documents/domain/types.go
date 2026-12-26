@@ -443,6 +443,7 @@ type ActorContext struct {
 	EmployeeID     string
 	IsFinance      bool
 	CanReadPII     bool
+	IsExternal     bool
 }
 
 // PublicSignatoryItem is the public allowlist signatory shape.

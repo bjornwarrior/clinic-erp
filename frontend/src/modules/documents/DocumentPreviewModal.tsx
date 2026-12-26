@@ -76,6 +76,7 @@ export function DocumentPreviewModal({
   const isAdminOrHRD = roleCodes.some(
     (code) => code === 'SUPER_ADMIN' || code === 'HR_MGR' || code === 'HRD' || code === 'HO_MANAGER' || code.startsWith('HR_'),
   )
+  const isExternalUser = user?.profile?.user_type === 'EXTERNAL'
   const canManageSignature = hasPermission('documents:signature:manage')
   const contentRef = useRef<HTMLDivElement>(null)
   const autoHandledRef = useRef(false)
@@ -339,7 +340,7 @@ export function DocumentPreviewModal({
     const slot = signatureSlots.find((item) => item.slot_key === assignSlotKey)
     if (!slot) return
     const source = (slot.signer_source || '').toUpperCase()
-    const allowManual = ['VENDOR', 'COURIER', 'PATIENT', 'WITNESS', 'MANUAL', 'RECEIVER'].includes(source)
+    const allowManual = ['VENDOR', 'COURIER', 'PATIENT', 'WITNESS', 'MANUAL', 'RECEIVER', 'AUDITOR'].includes(source)
     setAssignError(null)
     let payload: AssignSignatoryPayload
     if (assignMode === 'manual') {
@@ -363,7 +364,7 @@ export function DocumentPreviewModal({
         return
       }
       payload = {
-        employee_id: assignSelected.employee_id,
+        employee_id: assignSelected.employee_id || null,
         assigned_user_id: assignSelected.user_id ?? null,
         signer_name: assignSelected.full_name,
         signer_role: assignSelected.position_name || assignSelected.role_badge || undefined,
@@ -461,10 +462,12 @@ export function DocumentPreviewModal({
   const isSnapshotActive = snapshotMeta?.verification_status === 'ACTIVE'
   const requiredPermission = display?.document_type?.required_permission || ''
   const canOperateShared =
-    canManageSignature || isAdminOrHRD || (requiredPermission ? hasPermission(requiredPermission) : false)
+    !isExternalUser &&
+    (canManageSignature || isAdminOrHRD || (requiredPermission ? hasPermission(requiredPermission) : false))
   const canAssign =
-    canOperateShared ||
-    Boolean(currentUserId && snapshotMeta?.issued_by && snapshotMeta.issued_by === currentUserId)
+    !isExternalUser &&
+    (canOperateShared ||
+      Boolean(currentUserId && snapshotMeta?.issued_by && snapshotMeta.issued_by === currentUserId))
   const completion = display?.completion_summary ?? null
   const needsConsent = Boolean(display?.resolved_template?.is_need_consent)
   const signatureModalSlot = signatureModal
@@ -568,7 +571,7 @@ export function DocumentPreviewModal({
                 </div>
               ) : null}
 
-              {!hasSnapshot && !isLiveType && signatureSlots.length > 0 ? (
+              {!isExternalUser && !hasSnapshot && !isLiveType && signatureSlots.length > 0 ? (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
                   <div>
                     <p className="text-xs font-semibold text-[var(--text-primary)]">
@@ -667,7 +670,16 @@ export function DocumentPreviewModal({
                           (!referenceSignerId || signature.captured_by_user_id !== referenceSignerId),
                       )
                       const source = (slot.signer_source || '').toUpperCase()
-                      const allowManual = ['VENDOR', 'COURIER', 'PATIENT', 'WITNESS', 'MANUAL', 'RECEIVER'].includes(
+                      const allowManual = [
+                        'VENDOR',
+                        'COURIER',
+                        'PATIENT',
+                        'WITNESS',
+                        'MANUAL',
+                        'RECEIVER',
+                        'AUDITOR',
+                      ].includes(source)
+                      const isExternalSlot = ['VENDOR', 'COURIER', 'AUDITOR', 'PATIENT', 'WITNESS', 'RECEIVER', 'MANUAL'].includes(
                         source,
                       )
                       return (
@@ -748,7 +760,7 @@ export function DocumentPreviewModal({
                                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                                       }`}
                                     >
-                                      Cari Karyawan
+                                      {isExternalSlot ? 'Cari Karyawan / Eksternal' : 'Cari Karyawan'}
                                     </button>
                                     <button
                                       type="button"
@@ -787,7 +799,11 @@ export function DocumentPreviewModal({
                                   {assignSelected ? (
                                     <p className="text-[11px] text-[var(--text-secondary)]">
                                       Terpilih: <span className="font-semibold text-[var(--text-primary)]">{assignSelected.full_name}</span>
-                                      {assignSelected.position_name ? ` · ${assignSelected.position_name}` : ''}
+                                      {assignSelected.role_badge && assignSelected.role_badge.toUpperCase().includes('EKSTERNAL')
+                                        ? ` · ${assignSelected.role_badge}`
+                                        : assignSelected.position_name
+                                          ? ` · ${assignSelected.position_name}`
+                                          : ''}
                                       {assignSelected.outlet_name ? ` · ${assignSelected.outlet_name}` : ''}
                                       {' · '}
                                       {assignSelected.has_erp_account ? 'Punya Akun ERP' : 'Tanpa Akun'}

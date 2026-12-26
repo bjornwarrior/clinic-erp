@@ -1,5 +1,6 @@
 export type DataScope = 'GLOBAL' | 'OUTLET' | 'SELF'
 export type UserType = 'INTERNAL' | 'EXTERNAL'
+export type RoleScope = 'INTERNAL' | 'EXTERNAL'
 export type LinkStatus = 'LINKED' | 'UNLINKED'
 export type ExternalPartyType = 'VENDOR' | 'COURIER' | 'AUDITOR' | 'PATIENT' | 'OTHER'
 
@@ -9,6 +10,7 @@ export interface LinkedEmployee {
   employee_number: string
   position_name: string
   outlet_name: string
+  email?: string | null
   is_active: boolean
 }
 
@@ -19,6 +21,7 @@ export interface EmployeeSearchItem {
   position_name: string
   department_name: string
   outlet_name: string
+  email: string
   is_active: boolean
   linked_user_id: string | null
   linked_username: string | null
@@ -63,6 +66,7 @@ export interface UserProfile {
   full_name: string
   is_active: boolean
   must_change_password: boolean
+  access_expires_at: string | null
   last_login_at: string | null
   created_at: string
   updated_at: string
@@ -169,6 +173,7 @@ export interface RoleSummary {
   description: string | null
   is_system: boolean
   is_active: boolean
+  role_scope: RoleScope
   is_internal: boolean
   user_count: number
   permission_count: number
@@ -184,6 +189,7 @@ export interface RoleFormPayload {
   code: string
   name: string
   data_scope: DataScope
+  role_scope: RoleScope
   max_active_sessions: number | null
   description: string | null
   is_active: boolean
@@ -211,6 +217,7 @@ export interface UserListItem {
   linked_employee: LinkedEmployee | null
   is_active: boolean
   must_change_password: boolean
+  access_expires_at: string | null
   last_login_at: string | null
   created_at: string
   roles: UserRoleBadge[]
@@ -241,6 +248,7 @@ export interface CreateUserPayload {
   full_name: string
   is_active: boolean
   must_change_password: boolean
+  access_expires_at?: string | null
   roles: UserRoleInput[]
 }
 
@@ -255,5 +263,6 @@ export interface UpdateUserPayload {
   full_name: string
   is_active: boolean
   must_change_password: boolean
+  access_expires_at?: string | null
   roles: UserRoleInput[]
 }

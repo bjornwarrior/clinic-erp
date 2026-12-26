@@ -55,7 +55,16 @@ Seluruh endpoint mengembalikan format JSON Envelope standar:
     "token_type": "Bearer",
     "expires_in": 900,
     "user": {
-      "profile": { "id": "uuid", "username": "superadmin", "full_name": "Super Administrator" },
+      "profile": {
+        "id": "uuid",
+        "username": "superadmin",
+        "full_name": "Super Administrator",
+        "user_type": "INTERNAL",
+        "external_party_type": null,
+        "external_party_ref": null,
+        "linked_employee": null,
+        "access_expires_at": null
+      },
       "roles": [],
       "permissions": ["iam:role:read", "iam:user:read"],
       "accessible_outlets": [],
@@ -104,6 +113,19 @@ Seluruh endpoint mengembalikan format JSON Envelope standar:
 ```
 Kode yang sama juga dikembalikan oleh `POST /auth/refresh` bila sesi refresh token sudah `revoked_at IS NOT NULL` atau terdeteksi *token reuse*. Frontend wajib membersihkan token dan mengarahkan ke `/login?reason=session_revoked`.
 
+- **Response `401 Unauthorized` — `ACCOUNT_EXPIRED`** (akun memiliki `access_expires_at <= NOW()`; berlaku juga untuk `/auth/refresh` dan setiap request terproteksi yang melewati middleware `Authenticate`):
+```json
+{
+  "success": false,
+  "message": "Masa berlaku akun ini telah berakhir. Silakan hubungi administrator.",
+  "data": {
+    "error_code": "ACCOUNT_EXPIRED"
+  },
+  "error": "ACCOUNT_EXPIRED"
+}
+```
+Frontend membersihkan token dan mengarahkan ke `/login?reason=account_expired` untuk menampilkan banner masa berlaku akun berakhir.
+
 - **Response `429 Too Many Requests` — `AUTH_RATE_LIMIT_EXCEEDED`** (login/refresh melewati batas per menit):
 ```json
 {
@@ -128,7 +150,7 @@ Kode yang sama juga dikembalikan oleh `POST /auth/refresh` bila sesi refresh tok
 }
 ```
 
-- **Status Codes**: `200`, `400` (input kosong), `401` (kredensial salah / sesi dicabut), `403` (akun nonaktif), `409` (`SESSION_LIMIT_REACHED`), `429` (`AUTH_RATE_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED`).
+- **Status Codes**: `200`, `400` (input kosong/format tidak valid), `401` (kredensial salah / sesi dicabut / `ACCOUNT_EXPIRED`), `403` (akun nonaktif), `409` (`SESSION_LIMIT_REACHED`), `429` (`AUTH_RATE_LIMIT_EXCEEDED` / `RATE_LIMIT_EXCEEDED`).
 
 ---
 
@@ -139,8 +161,9 @@ Kode yang sama juga dikembalikan oleh `POST /auth/refresh` bila sesi refresh tok
 - **Response `401 Unauthorized`**:
   - `data.error_code = "SESSION_REVOKED"` jika sesi sudah dicabut/di-revoke, kedaluwarsa, atau idle timeout.
   - `data.error_code = "SESSION_REVOKED"` juga dikembalikan saat *refresh token reuse detection*; backend mencabut seluruh sesi aktif user.
+  - `data.error_code = "ACCOUNT_EXPIRED"` dengan pesan `"Masa berlaku akun ini telah berakhir. Silakan hubungi administrator."` jika `iam.users.access_expires_at <= NOW()`.
 - **Response `429 Too Many Requests`**: `data.error_code = "AUTH_RATE_LIMIT_EXCEEDED"` bila melewati `RATE_LIMIT_AUTH_RPM`.
-- **Status Codes**: `200`, `401` (`SESSION_REVOKED`), `403` (akun nonaktif), `429` (`AUTH_RATE_LIMIT_EXCEEDED`).
+- **Status Codes**: `200`, `401` (`SESSION_REVOKED` / `ACCOUNT_EXPIRED`), `403` (akun nonaktif), `429` (`AUTH_RATE_LIMIT_EXCEEDED`).
 
 ---
 
@@ -159,8 +182,8 @@ Kode yang sama juga dikembalikan oleh `POST /auth/refresh` bila sesi refresh tok
 ### `GET /api/v1/auth/me`
 - **Otorisasi**: `Authenticate` (`Authorization: Bearer <access_token>`)
 - **Headers Opsional**: `X-Outlet-ID: <int>`
-- **Response `200 OK`**: Mengembalikan profil user, array `roles` (dengan `outlet_code` & `outlet_name`), array `permissions` sesuai konteks cabang, `accessible_outlets`, `active_outlet_id`, `effective_scope`, dan `has_global_role`.
-- **Status Codes**: `200`, `400` (`invalid_outlet_header`), `401`.
+- **Response `200 OK`**: Mengembalikan profil user (termasuk `user_type`, field pihak eksternal, `linked_employee`, dan `access_expires_at`), array `roles` (dengan `outlet_code` & `outlet_name`), array `permissions` sesuai konteks cabang (khusus role `EXTERNAL` hanya permission `action='read'`), `accessible_outlets`, `active_outlet_id`, `effective_scope`, dan `has_global_role`.
+- **Status Codes**: `200`, `400` (`invalid_outlet_header`), `401` (termasuk `ACCOUNT_EXPIRED`).
 
 ---
 
@@ -205,11 +228,12 @@ Semua endpoint di bawah ini wajib menyertakan `Authorization: Bearer <access_tok
 
 ### `GET /api/v1/iam/roles`
 - **Required Permission**: `iam:role:read`
-- **Response `200 OK`**: Daftar seluruh role beserta `user_count` dan `permission_count`.
+- **Query Params**: `role_scope` (`INTERNAL` | `EXTERNAL`, opsional; nilai lain `400`), `search` (nama/kode), `sort_by` (whitelist termasuk `role_scope`), `sort_order` (`asc` | `desc`).
+- **Response `200 OK`**: Daftar seluruh role beserta `role_scope`, `is_internal` (`role_scope = 'INTERNAL'`), `user_count`, dan `permission_count`. Role `EXTERNAL_AUDITOR` muncul pada filter `EXTERNAL`.
 
 ### `GET /api/v1/iam/roles/:id`
 - **Required Permission**: `iam:role:read`
-- **Response `200 OK`**: Detail role beserta array `permission_ids`.
+- **Response `200 OK`**: Detail role beserta `role_scope` dan array `permission_ids`.
 
 ### `POST /api/v1/iam/roles`
 - **Required Permission**: `iam:role:create`
@@ -219,12 +243,17 @@ Semua endpoint di bawah ini wajib menyertakan `Authorization: Bearer <access_tok
   "code": "CLINIC_SUPERVISOR",
   "name": "Supervisor Klinik",
   "data_scope": "OUTLET",
+  "role_scope": "INTERNAL",
   "max_active_sessions": 2,
   "description": "Mengawasi operasional ruang tindakan cabang",
   "is_active": true,
   "permission_ids": [1, 2, 12, 13]
 }
 ```
+- **Aturan `role_scope`**:
+  - Hanya `INTERNAL` atau `EXTERNAL`; nilai kosong default `INTERNAL`; nilai lain ditolak `400`.
+  - `EXTERNAL` hanya boleh memiliki permission dengan `action='read'`; penyertaan permission non-baca ditolak `400` dan seluruh transaksi rollback (tanpa denylist modul).
+  - Role baru selalu `is_system=false`; `role_scope=EXTERNAL` tidak menjadikannya role sistem.
 - **Status Codes**: `201`, `400`, `401`, `403`, `409` (kode duplikat).
 
 ### `PUT /api/v1/iam/roles/:id`
@@ -233,6 +262,9 @@ Semua endpoint di bawah ini wajib menyertakan `Authorization: Bearer <access_tok
 - **Aturan Keamanan**:
   - Jika `is_system = true`, perubahan pada `code` ditolak (`403 Forbidden`).
   - Role `SUPER_ADMIN` tidak boleh dinonaktifkan (`is_active = false`) dan tidak boleh dicabut izin `iam:role:*`-nya (`403 Forbidden`).
+  - `SUPER_ADMIN` dan seluruh role `is_system = true` ber-scope `INTERNAL` tidak dapat diubah `role_scope`-nya menjadi `EXTERNAL` (`403 Forbidden`).
+  - `role_scope=EXTERNAL` tetap dibatasi hanya permission `action='read'` (`400` jika melanggar).
+  - Mengubah `role_scope` saat role masih ditugaskan ke pengguna aktif yang `user_type`-nya tidak cocok ditolak `409 Conflict` dengan pesan `"Cakupan role tidak dapat diubah karena masih ditugaskan kepada pengguna yang tipe akunnya tidak sesuai. Lepaskan penugasan role tersebut terlebih dahulu."`.
 - **Status Codes**: `200`, `400`, `401`, `403`, `404`, `409`.
 
 ### `DELETE /api/v1/iam/roles/:id`
@@ -246,12 +278,21 @@ Semua endpoint di bawah ini wajib menyertakan `Authorization: Bearer <access_tok
 
 ### `GET /api/v1/iam/users`
 - **Required Permission**: `iam:user:read`
-- **Query Params**: `page` (default `1`), `limit` (default `15`, max `100`), `search` (cari nama/username/email), `is_active` (`true` | `false`).
-- **Response `200 OK`**: Daftar user (dengan ringkasan `roles` dan `active_session_count`) beserta `meta` paginasi.
+- **Query Params**:
+  - `page` (default `1`), `limit` (default `15`, max `100`).
+  - `search` atau alias `q` (cari nama/username/email/field pihak eksternal/NIP atau nama karyawan tertaut).
+  - `is_active` (`true` | `false`), `user_type` (`INTERNAL` | `EXTERNAL`), `link_status` (`LINKED` | `UNLINKED`), `expired` (`true` | `false`).
+  - `sort_by` / `sort_order` mengikuti whitelist kolom termasuk `user_type`, `last_login_at`, `created_at`.
+- **Response `200 OK`**: Daftar user dengan `user_type`, field pihak eksternal, `linked_employee` (termasuk email kerja karyawan), `access_expires_at`, ringkasan `roles`, dan `active_session_count`, beserta `meta` paginasi. Filter tidak valid menghasilkan `400`.
 
 ### `GET /api/v1/iam/users/:id`
 - **Required Permission**: `iam:user:read`
-- **Response `200 OK`**: Detail `profile`, `roles`, dan `active_sessions`.
+- **Response `200 OK`**: Detail `profile` (termasuk `access_expires_at`), `linked_employee`, `roles`, dan `active_sessions`.
+
+### `GET /api/v1/iam/employees/search`
+- **Required Permission**: `iam:user:read`
+- **Query Params**: `q` (cari nama/NIP/email kerja), `unlinked_only`, `include_user_id`, `page`, `offset`, `limit` (`15`, max `50`).
+- **Response `200 OK`**: Opsi karyawan ringkas **non-PII** untuk auto-fill: `employee_id`, `full_name`, `employee_number`, `position_name`, `department_name`, `outlet_name`, **`email` kerja saja** (tanpa NIK, gaji, nomor HP pribadi), `is_active`, `linked_user_id`, `linked_username`, `linked_email`. Karyawan yang sudah tertaut ke akun lain ditandai agar tidak dapat dipilih.
 
 ### `POST /api/v1/iam/users`
 - **Required Permission**: `iam:user:create`
@@ -265,17 +306,30 @@ Semua endpoint di bawah ini wajib menyertakan `Authorization: Bearer <access_tok
   "full_name": "Siti Kasir Jakarta",
   "is_active": true,
   "must_change_password": true,
+  "access_expires_at": "2026-12-31T23:59:00Z",
+  "user_type": "INTERNAL",
+  "external_party_type": null,
+  "external_party_ref": null,
+  "employee_id": null,
   "roles": [
     { "role_id": 3, "outlet_id": 1 }
   ]
 }
 ```
-*(Gunakan `"outlet_id": null` untuk penugasan Tingkat Pusat / Global.)*
+- **Aturan**:
+  - `user_type` default `INTERNAL`; `EXTERNAL` wajib/mengizinkan `external_party_type` (`VENDOR` | `COURIER` | `AUDITOR` | `PATIENT` | `OTHER`) dan `external_party_ref` opsional (max 64 karakter), menolak `employee_id` dan role `INTERNAL`.
+  - `INTERNAL` hanya boleh memegang role `INTERNAL`; tautan `employee_id` bersifat 1:1 atomik ke `hr.employees.user_id` (konflik `409`).
+  - `roles` boleh kosong untuk akun `EXTERNAL` (0 role).
+  - `access_expires_at` opsional (`ISO-8601`); `null`/kosong berarti tanpa batas.
 - **Status Codes**: `201`, `400`, `401`, `403`, `409`.
 
 ### `PUT /api/v1/iam/users/:id`
 - **Required Permission**: `iam:user:update`
-- **Request Body**: Sama seperti `POST /api/v1/iam/users` (tanpa `username`, dan `password` bersifat opsional untuk reset password). Jika `is_active` diubah ke `false`, seluruh sesi aktif user otomatis dicabut.
+- **Request Body**: Sama seperti `POST /api/v1/iam/users`. Field `username` **tidak diubah** oleh endpoint ini (diabaikan/dipertahankan); `password` opsional untuk reset password.
+- **Aturan**:
+  - Mengubah `user_type` saat pengguna masih memegang role scope lama atau masih tertaut karyawan ditolak `409 Conflict`.
+  - Jika `is_active` diubah ke `false`, seluruh sesi aktif user dicabut. Jika `access_expires_at` diubah ke waktu lampau (`<= NOW()`), seluruh sesi aktif juga dicabut dalam transaksi yang sama (`iam.user_sessions.revoked_at = NOW()`).
+  - Melepas tautan karyawan dilakukan dengan `employee_id: null`; memindahkan tautan ke karyawan lain yang belum tertaut diperbolehkan atomik.
 - **Status Codes**: `200`, `400`, `401`, `403`, `404`, `409`.
 
 ### `GET /api/v1/iam/users/:id/sessions`
@@ -298,3 +352,22 @@ Semua endpoint di bawah ini wajib menyertakan `Authorization: Bearer <access_tok
 ### `GET /api/v1/iam/outlets`
 - **Required Permission**: `iam:user:read`
 - **Response `200 OK`**: Daftar seluruh cabang aktif pada `master.outlets` untuk dropdown penugasan multi-cabang.
+
+---
+
+## 4. Self-Service Dokumen untuk Akun Eksternal (`/api/v1/documents`)
+
+Endpoint di bawah ini dapat dipakai akun `user_type=EXTERNAL` (termasuk 0 role atau `EXTERNAL_AUDITOR`) hanya untuk dokumen tempat akun ditugaskan sebagai penanda tangan pada snapshot `ACTIVE` terbaru. Semua akses eksternal dipaksa `IsFinance=false` dan `CanReadPII=false` (Cost Guard & masking aktif).
+
+| Endpoint | Perilaku untuk Akun Eksternal |
+| :--- | :--- |
+| `GET /documents/pending-signatures` | Inbox slot `PENDING` milik sendiri pada snapshot `ACTIVE`; aman tanpa role. |
+| `GET /documents/:docType/:sourceRef/render` | Diizinkan hanya jika `assigned_user_id = auth.UserID` pada snapshot `ACTIVE` terbaru sumber tersebut; dokumen lain `403`. |
+| `GET /documents/:docType/:sourceRef/pdf` | Sama dengan render + Cost Guard; hanya tercatat setelah Gotenberg sukses. |
+| `GET /documents/signatures/:signatureId/image` | Hanya snapshot tempat akun ditugaskan; selain itu `403`. |
+| `POST /documents/snapshots/:snapshotId/signatures` | Hanya `signing_mode=SELF_DEVICE` dan slot bersumber eksternal (`VENDOR`, `COURIER`, `AUDITOR`, `RECEIVER`, `WITNESS`, `PATIENT`, `MANUAL`); mendukung `SIGNED` (`DRAW`/`UPLOAD`) dan `REFUSED_TO_SIGN` dengan `notes` wajib. `SHARED_DEVICE` dan slot internal `403`. |
+| `POST /documents/snapshots` (`CreateSnapshot`) | `403 Forbidden` untuk akun eksternal. |
+| `PUT /documents/snapshots/:snapshotId/signatories/:slotKey` (`AssignSignatory`) | `403 Forbidden` untuk akun eksternal. |
+| `GET /documents/signers/search` | Tetap untuk operator internal; slot internal hanya mengembalikan karyawan internal aktif. Slot eksternal mengembalikan karyawan internal + akun `EXTERNAL` aktif/non-kedaluwarsa dengan `role_badge="Eksternal · <party>"`. |
+
+Seluruh endpoint mutasi ERP/keuangan lain (IAM, HR, Purchasing, Accounting, Inventory, dsb.) tetap ditolak `403` untuk role `EXTERNAL` pada aksi non-read. Endpoint publik Fase 2D (`documents.signature_requests`, `/api/v1/public/sign/:token`, `/sign/doc/:token`) **tidak** disediakan pada track ini.

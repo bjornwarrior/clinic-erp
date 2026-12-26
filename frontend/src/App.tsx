@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { useAuth } from './contexts/auth-context'
 import { ProtectedRoute } from './components/PermissionGuard'
 import { ToastProvider } from './components/ui/ToastProvider'
 import { AuthProvider } from './contexts/AuthContext'
@@ -75,6 +76,14 @@ const queryClient = new QueryClient({
   },
 })
 
+function HomeRoute() {
+  const { user } = useAuth()
+  if (user?.profile.user_type === 'EXTERNAL') {
+    return <Navigate to="/documents/pending-signatures" replace />
+  }
+  return <DashboardPage />
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -110,7 +119,7 @@ export function App() {
                 element={
                   <ProtectedRoute>
                     <DashboardLayout>
-                      <DashboardPage />
+                      <HomeRoute />
                     </DashboardLayout>
                   </ProtectedRoute>
                 }

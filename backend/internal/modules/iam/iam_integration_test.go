@@ -81,6 +81,7 @@ func newIAMTestService(pool *pgxpool.Pool) *Service {
 		JWTAccessTTL:            time.Hour,
 		JWTRefreshTTL:           24 * time.Hour,
 		SessionIdleTimeoutHours: 12,
+		RateLimitAuthRPM:        1000,
 	})
 }
 

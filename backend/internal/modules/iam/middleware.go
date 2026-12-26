@@ -42,6 +42,20 @@ func (s *Service) Authenticate(next echo.HandlerFunc) echo.HandlerFunc {
 			return response.Error(c, http.StatusUnauthorized, "Access token tidak valid atau kedaluwarsa", "invalid_access_token")
 		}
 
+		expired, err := s.repo.IsAccountExpired(c.Request().Context(), claims.Subject)
+		if err != nil {
+			return response.Error(c, http.StatusInternalServerError, "Gagal memeriksa masa berlaku akun", "account_expiry_check_failed")
+		}
+		if expired {
+			return response.ErrorWithData(
+				c,
+				http.StatusUnauthorized,
+				accountExpiredMessage,
+				map[string]string{"error_code": "ACCOUNT_EXPIRED"},
+				"ACCOUNT_EXPIRED",
+			)
+		}
+
 		isSessionValid, err := s.repo.IsSessionActive(
 			c.Request().Context(),
 			claims.SID,
@@ -94,6 +108,7 @@ func (s *Service) HasPermission(ctx context.Context, userID string, outletID *in
 			WHERE ur.user_id = $1::uuid
 			  AND r.is_active = true
 			  AND p.code = $2
+			  AND (r.role_scope = 'INTERNAL' OR p.action = 'read')
 			  AND (
 				ur.outlet_id IS NULL
 				OR ($3::int IS NOT NULL AND ur.outlet_id = $3::int)
@@ -125,6 +140,7 @@ func (s *Service) RequirePermission(permCode string) echo.MiddlewareFunc {
 				WHERE ur.user_id = $1::uuid
 				  AND r.is_active = true
 				  AND p.code = $2
+				  AND (r.role_scope = 'INTERNAL' OR p.action = 'read')
 				  AND (
 					ur.outlet_id IS NULL
 					OR ($3::int IS NOT NULL AND ur.outlet_id = $3::int)
@@ -175,6 +191,7 @@ func (s *Service) RequireAnyPermission(permCodes ...string) echo.MiddlewareFunc 
 				WHERE ur.user_id = $1::uuid
 				  AND r.is_active = true
 				  AND p.code = ANY($2::text[])
+				  AND (r.role_scope = 'INTERNAL' OR p.action = 'read')
 				  AND (
 					ur.outlet_id IS NULL
 					OR ($3::int IS NOT NULL AND ur.outlet_id = $3::int)

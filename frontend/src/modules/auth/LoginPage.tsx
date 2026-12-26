@@ -115,6 +115,9 @@ export function LoginPage() {
   const showRevokedBanner =
     !bannerDismissed &&
     (searchParams.get('reason') === 'session_revoked' || logoutReason === 'session_revoked')
+  const showExpiredBanner =
+    !bannerDismissed &&
+    (searchParams.get('reason') === 'account_expired' || logoutReason === 'account_expired')
 
   useEffect(() => {
     if (!sessionLimit) return
@@ -245,6 +248,27 @@ export function LoginPage() {
               onClick={() => setBannerDismissed(true)}
               className="shrink-0 rounded-md p-0.5 transition hover:bg-amber-500/15"
               aria-label="Tutup notifikasi sesi berakhir"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {showExpiredBanner && (
+          <div
+            role="alert"
+            data-testid="account-expired-banner"
+            className="mb-5 flex items-start gap-3 rounded-xl border border-rose-400/40 bg-rose-400/10 px-4 py-3 text-sm text-rose-700 dark:border-rose-400/30 dark:text-rose-200"
+          >
+            <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+            <p className="flex-1 leading-relaxed">
+              <span className="font-semibold">Masa Berlaku Akun Berakhir:</span> Masa berlaku akun ini telah berakhir. Silakan hubungi administrator.
+            </p>
+            <button
+              type="button"
+              onClick={() => setBannerDismissed(true)}
+              className="shrink-0 rounded-md p-0.5 transition hover:bg-rose-500/15"
+              aria-label="Tutup notifikasi masa berlaku akun"
             >
               <X className="h-4 w-4" />
             </button>

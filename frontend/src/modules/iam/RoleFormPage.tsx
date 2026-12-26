@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Check, Lock, Minus, Save, Search, ShieldCheck } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { extractErrorMessage } from '../../api/client'
+import { extractErrorMessage, extractHttpStatus } from '../../api/client'
 import { iamRolesApi } from '../../api/iam'
 import type {
   DataScope,
@@ -10,6 +10,7 @@ import type {
   ResourcePermissionGroup,
   RoleDetail,
   RoleFormPayload,
+  RoleScope,
 } from '../../types/iam'
 
 const SCOPE_OPTIONS: Array<{ value: DataScope; label: string; desc: string }> = [
@@ -116,6 +117,7 @@ function RoleFormInner({
   const [code, setCode] = useState(initialRole?.code ?? '')
   const [codeManuallyEdited, setCodeManuallyEdited] = useState(Boolean(initialRole))
   const [dataScope, setDataScope] = useState<DataScope>(initialRole?.data_scope ?? 'OUTLET')
+  const [roleScope, setRoleScope] = useState<RoleScope>(initialRole?.role_scope ?? 'INTERNAL')
   const [unlimitedSessions, setUnlimitedSessions] = useState(
     initialRole ? initialRole.max_active_sessions === null : true,
   )
@@ -132,6 +134,21 @@ function RoleFormInner({
 
   const isSystemRole = initialRole?.is_system ?? false
   const isSuperAdmin = initialRole?.code === 'SUPER_ADMIN'
+  const isRoleScopeLocked =
+    isSuperAdmin || (isSystemRole && (initialRole?.role_scope ?? 'INTERNAL') === 'INTERNAL')
+  const isExternalRole = roleScope === 'EXTERNAL'
+
+  const readPermissionIdSet = useMemo(() => {
+    const ids = new Set<number>()
+    groupedPermissions?.forEach((mod) =>
+      mod.resources.forEach((res) =>
+        res.permissions.forEach((perm) => {
+          if (perm.action.toLowerCase() === 'read') ids.add(perm.id)
+        }),
+      ),
+    )
+    return ids
+  }, [groupedPermissions])
 
   const lockedSuperAdminPermIds = useMemo(() => {
     const locked = new Set<number>()
@@ -149,10 +166,28 @@ function RoleFormInner({
   const allPermissionIds = useMemo(() => {
     const ids: number[] = []
     groupedPermissions?.forEach((mod) =>
-      mod.resources.forEach((res) => res.permissions.forEach((p) => ids.push(p.id))),
+      mod.resources.forEach((res) =>
+        res.permissions.forEach((p) => {
+          if (isExternalRole && p.action.toLowerCase() !== 'read') return
+          ids.push(p.id)
+        }),
+      ),
     )
     return ids
-  }, [groupedPermissions])
+  }, [groupedPermissions, isExternalRole])
+
+  const selectablePermissionIdSet = useMemo(() => new Set(allPermissionIds), [allPermissionIds])
+
+  useEffect(() => {
+    if (!isExternalRole || !groupedPermissions) return
+    setSelectedPermIds((prev) => {
+      const next = new Set<number>()
+      prev.forEach((pid) => {
+        if (readPermissionIdSet.has(pid)) next.add(pid)
+      })
+      return next.size === prev.size ? prev : next
+    })
+  }, [isExternalRole, groupedPermissions, readPermissionIdSet])
 
   const allSelected = allPermissionIds.length > 0 && allPermissionIds.every((pid) => selectedPermIds.has(pid))
   const someSelected = allPermissionIds.some((pid) => selectedPermIds.has(pid)) && !allSelected
@@ -172,12 +207,14 @@ function RoleFormInner({
       const next = new Set(prev)
       if (allResSelected) {
         resIds.forEach((pid) => {
-          if (!lockedSuperAdminPermIds.has(pid)) {
+          if (!lockedSuperAdminPermIds.has(pid) && selectablePermissionIdSet.has(pid)) {
             next.delete(pid)
           }
         })
       } else {
-        resIds.forEach((pid) => next.add(pid))
+        resIds.forEach((pid) => {
+          if (selectablePermissionIdSet.has(pid)) next.add(pid)
+        })
       }
       return next
     })
@@ -190,19 +227,21 @@ function RoleFormInner({
       const next = new Set(prev)
       if (allModSelected) {
         modIds.forEach((pid) => {
-          if (!lockedSuperAdminPermIds.has(pid)) {
+          if (!lockedSuperAdminPermIds.has(pid) && selectablePermissionIdSet.has(pid)) {
             next.delete(pid)
           }
         })
       } else {
-        modIds.forEach((pid) => next.add(pid))
+        modIds.forEach((pid) => {
+          if (selectablePermissionIdSet.has(pid)) next.add(pid)
+        })
       }
       return next
     })
   }
 
   const handleTogglePermission = (permId: number) => {
-    if (lockedSuperAdminPermIds.has(permId)) return
+    if (lockedSuperAdminPermIds.has(permId) || !selectablePermissionIdSet.has(permId)) return
     setSelectedPermIds((prev) => {
       const next = new Set(prev)
       if (next.has(permId)) {
@@ -223,11 +262,15 @@ function RoleFormInner({
       .map((mod): ModulePermissionGroup | null => {
         const filteredResources = mod.resources
           .map((res): ResourcePermissionGroup | null => {
-            if (!q) return res
+            const scopedPermissions = isExternalRole
+              ? res.permissions.filter((p) => p.action.toLowerCase() === 'read')
+              : res.permissions
+            if (scopedPermissions.length === 0) return null
+            if (!q) return { ...res, permissions: scopedPermissions }
             const matchesRes = res.label.toLowerCase().includes(q) || res.resource.toLowerCase().includes(q)
             const perms = matchesRes
-              ? res.permissions
-              : res.permissions.filter(
+              ? scopedPermissions
+              : scopedPermissions.filter(
                   (p) =>
                     p.name.toLowerCase().includes(q) ||
                     p.code.toLowerCase().includes(q) ||
@@ -242,7 +285,7 @@ function RoleFormInner({
         return { ...mod, resources: filteredResources }
       })
       .filter((m): m is ModulePermissionGroup => m !== null)
-  }, [groupedPermissions, activeModuleTab, permSearch])
+  }, [groupedPermissions, activeModuleTab, permSearch, isExternalRole])
 
   const saveMutation = useMutation({
     mutationFn: (payload: RoleFormPayload) =>
@@ -255,7 +298,14 @@ function RoleFormInner({
       navigate('/iam/roles')
     },
     onError: (err) => {
-      setFormError(extractErrorMessage(err, 'Gagal menyimpan role dan matriks permission'))
+      const status = extractHttpStatus(err)
+      const message = extractErrorMessage(
+        err,
+        status === 409
+          ? 'Cakupan role tidak dapat diubah karena masih ditugaskan kepada pengguna dengan tipe akun yang tidak sesuai.'
+          : 'Gagal menyimpan role dan matriks permission',
+      )
+      setFormError(message)
     },
   })
 
@@ -263,14 +313,18 @@ function RoleFormInner({
     e.preventDefault()
     setFormError(null)
 
+    const requestedPermissionIds = Array.from(selectedPermIds).filter((pid) =>
+      selectablePermissionIdSet.has(pid),
+    )
     const payload: RoleFormPayload = {
       code: code.trim().toUpperCase(),
       name: name.trim(),
       data_scope: dataScope,
+      role_scope: roleScope,
       max_active_sessions: unlimitedSessions ? null : Math.max(1, Number(maxActiveSessions) || 1),
       description: description.trim() || null,
       is_active: isActive,
-      permission_ids: Array.from(selectedPermIds),
+      permission_ids: requestedPermissionIds,
     }
 
     saveMutation.mutate(payload)
@@ -405,6 +459,69 @@ function RoleFormInner({
           </div>
         </div>
 
+        <div className="mt-5">
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            Cakupan Role (Internal / Eksternal)
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            <button
+              type="button"
+              data-testid="role-scope-INTERNAL"
+              disabled={isRoleScopeLocked}
+              onClick={() => setRoleScope('INTERNAL')}
+              className={`rounded-xl border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-65 ${
+                roleScope === 'INTERNAL'
+                  ? 'border-[var(--primary)] bg-[var(--primary-soft-bg)]/60'
+                  : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] hover:border-[var(--primary)]/50'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider text-[var(--text-primary)]">Internal</span>
+                {roleScope === 'INTERNAL' && (
+                  <span className="h-3.5 w-3.5 rounded-full border-2 border-[var(--primary)] bg-[var(--primary)]" />
+                )}
+              </div>
+              <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
+                Untuk staf internal dengan izin operasional sesuai matriks Shield.
+              </p>
+            </button>
+            <button
+              type="button"
+              data-testid="role-scope-EXTERNAL"
+              disabled={isRoleScopeLocked}
+              onClick={() => setRoleScope('EXTERNAL')}
+              className={`rounded-xl border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-65 ${
+                roleScope === 'EXTERNAL'
+                  ? 'border-amber-500 bg-amber-500/10'
+                  : 'border-[var(--border-card)] bg-[var(--bg-app-alt)] hover:border-amber-500/50'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider text-[var(--text-primary)]">Eksternal</span>
+                {roleScope === 'EXTERNAL' && (
+                  <span className="h-3.5 w-3.5 rounded-full border-2 border-amber-500 bg-amber-500" />
+                )}
+              </div>
+              <p className="mt-1.5 text-xs text-[var(--text-secondary)]">
+                Hanya-baca untuk vendor, kurir, auditor, atau pihak luar lain.
+              </p>
+            </button>
+          </div>
+          {isRoleScopeLocked && (
+            <p className="mt-2 text-xs text-[var(--text-secondary)]">
+              Cakupan role bawaan sistem internal dan SUPER_ADMIN dikunci agar integritas otorisasi tetap terjaga.
+            </p>
+          )}
+          {isExternalRole && (
+            <div
+              data-testid="external-readonly-banner"
+              className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200"
+            >
+              <strong>Role Eksternal bersifat hanya-baca.</strong> Hanya izin baca (read) yang dapat dipilih pada matriks di bawah ini; izin perubahan data disembunyikan dan ditolak oleh backend.
+            </div>
+          )}
+        </div>
+
         <div className="mt-5 grid gap-5 md:grid-cols-2">
           <div className="rounded-xl border border-[var(--border-card)] bg-[var(--bg-app-alt)] p-4">
             <div className="flex items-center justify-between">
@@ -508,6 +625,12 @@ function RoleFormInner({
             </div>
           </div>
         </div>
+
+        {isExternalRole && (
+          <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+            Mode hanya-baca: hanya izin <strong>read</strong> yang ditampilkan dan dapat dipilih untuk role Eksternal.
+          </div>
+        )}
 
         {groupedPermissions && (
           <div className="mt-4 flex flex-wrap gap-2">

@@ -3,6 +3,7 @@ export const SIGNER_SOURCE_LABELS: Record<string, string> = {
   APPROVER: 'Penyetuju',
   VENDOR: 'Pihak Vendor',
   COURIER: 'Kurir',
+  AUDITOR: 'Auditor',
   RECEIVER: 'Penerima Barang',
   EMPLOYEE: 'Karyawan',
   SUPERVISOR: 'Atasan',

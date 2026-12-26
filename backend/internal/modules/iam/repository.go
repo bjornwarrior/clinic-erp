@@ -38,6 +38,7 @@ var allowedRoleSortColumns = map[string]string{
 	"code":       "r.code",
 	"name":       "r.name",
 	"data_scope": "r.data_scope",
+	"role_scope": "r.role_scope",
 	"created_at": "r.created_at",
 }
 
@@ -53,7 +54,8 @@ var allowedUserSortColumns = map[string]string{
 const linkedEmployeeJoinSQL = `LEFT JOIN LATERAL (
 	SELECT e.id::text AS id, e.full_name, e.employee_number, e.is_active,
 	       COALESCE(jp.name, '') AS position_name,
-	       COALESCE(o.name, '') AS outlet_name
+	       COALESCE(o.name, '') AS outlet_name,
+	       COALESCE(e.email, '') AS email
 	FROM hr.employees e
 	LEFT JOIN LATERAL (
 		SELECT ea.position_id, ea.outlet_id
@@ -99,6 +101,26 @@ func (r *Repository) IsSessionActive(ctx context.Context, sessionID, userID stri
 		`, sessionID)
 	}
 	return valid, nil
+}
+
+// IsAccountExpired reports whether the user's access expiry is set and already
+// reached (access_expires_at <= NOW()).
+func (r *Repository) IsAccountExpired(ctx context.Context, userID string) (bool, error) {
+	var expired bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM iam.users
+			WHERE id = $1::uuid
+			  AND deleted_at IS NULL
+			  AND access_expires_at IS NOT NULL
+			  AND access_expires_at <= NOW()
+		)
+	`, userID).Scan(&expired)
+	if err != nil {
+		return false, fmt.Errorf("check account expiry: %w", err)
+	}
+	return expired, nil
 }
 
 // CreateSessionWithInteractiveTakeover checks active session quota per user using FOR UPDATE.
@@ -222,22 +244,23 @@ func (r *Repository) RotateRefreshSession(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var (
-		sessionID  string
-		isActive   bool
-		deletedAt  *time.Time
-		deviceInfo *string
-		lastUsedAt time.Time
-		expiresAt  time.Time
-		revokedAt  *time.Time
+		sessionID       string
+		isActive        bool
+		deletedAt       *time.Time
+		accessExpiresAt *time.Time
+		deviceInfo      *string
+		lastUsedAt      time.Time
+		expiresAt       time.Time
+		revokedAt       *time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT us.id::text, us.user_id::text, u.username, u.is_active, u.deleted_at,
+		SELECT us.id::text, us.user_id::text, u.username, u.is_active, u.deleted_at, u.access_expires_at,
 		       us.device_info, us.last_used_at, us.expires_at, us.revoked_at
 		FROM iam.user_sessions us
 		JOIN iam.users u ON u.id = us.user_id
 		WHERE us.refresh_token_hash = $1
 		FOR UPDATE OF us
-	`, tokenHash).Scan(&sessionID, &userID, &username, &isActive, &deletedAt, &deviceInfo, &lastUsedAt, &expiresAt, &revokedAt)
+	`, tokenHash).Scan(&sessionID, &userID, &username, &isActive, &deletedAt, &accessExpiresAt, &deviceInfo, &lastUsedAt, &expiresAt, &revokedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", "", "", "", newAppErr(ErrSessionRevoked, "Sesi tidak ditemukan atau sudah dicabut")
@@ -265,6 +288,9 @@ func (r *Repository) RotateRefreshSession(
 	}
 
 	now := time.Now().UTC()
+	if accessExpiresAt != nil && !accessExpiresAt.After(now) {
+		return "", "", "", "", newAppErr(ErrAccountExpired, accountExpiredMessage)
+	}
 	idleCutoff := now.Add(-time.Duration(idleTimeoutHours) * time.Hour)
 	if now.After(expiresAt) || !lastUsedAt.After(idleCutoff) {
 		if _, err := tx.Exec(ctx, `
@@ -319,15 +345,12 @@ func (r *Repository) ListRoles(ctx context.Context, filter RoleListFilter) ([]Ro
 		orderByClause = sortCol + " " + sortDir + ", r.id ASC"
 	}
 
+	roleScope := strings.ToUpper(strings.TrimSpace(filter.RoleScope))
 	query := `
 		SELECT
 			r.id, r.code, r.name, r.data_scope, r.max_active_sessions,
-			r.description, r.is_system, r.is_active,
-			EXISTS (
-				SELECT 1 FROM iam.role_permissions rpi
-				JOIN iam.permissions pi ON pi.id = rpi.permission_id
-				WHERE rpi.role_id = r.id AND pi.module IN ('iam','hr','purchasing','accounting')
-			) AS is_internal,
+			r.description, r.is_system, r.is_active, r.role_scope,
+			(r.role_scope = 'INTERNAL') AS is_internal,
 			r.created_at, r.updated_at,
 			COUNT(DISTINCT CASE WHEN u.deleted_at IS NULL THEN ur.user_id END)::int AS user_count,
 			COUNT(DISTINCT rp.permission_id)::int AS permission_count
@@ -336,10 +359,11 @@ func (r *Repository) ListRoles(ctx context.Context, filter RoleListFilter) ([]Ro
 		LEFT JOIN iam.users u ON u.id = ur.user_id
 		LEFT JOIN iam.role_permissions rp ON rp.role_id = r.id
 		WHERE ($1 = '' OR r.name ILIKE '%' || $1 || '%' ESCAPE '\' OR r.code ILIKE '%' || $1 || '%' ESCAPE '\')
+		  AND ($2 = '' OR r.role_scope = $2)
 		GROUP BY r.id
 		ORDER BY ` + orderByClause
 
-	rows, err := r.db.Query(ctx, query, escapedSearch)
+	rows, err := r.db.Query(ctx, query, escapedSearch, roleScope)
 	if err != nil {
 		return nil, fmt.Errorf("query roles: %w", err)
 	}
@@ -350,7 +374,7 @@ func (r *Repository) ListRoles(ctx context.Context, filter RoleListFilter) ([]Ro
 		var item RoleSummary
 		if scanErr := rows.Scan(
 			&item.ID, &item.Code, &item.Name, &item.DataScope, &item.MaxActiveSessions,
-			&item.Description, &item.IsSystem, &item.IsActive, &item.IsInternal, &item.CreatedAt, &item.UpdatedAt,
+			&item.Description, &item.IsSystem, &item.IsActive, &item.RoleScope, &item.IsInternal, &item.CreatedAt, &item.UpdatedAt,
 			&item.UserCount, &item.PermissionCount,
 		); scanErr != nil {
 			return nil, scanErr
@@ -410,11 +434,16 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 			$4 = ''
 			OR ($4 = 'LINKED' AND EXISTS (SELECT 1 FROM hr.employees le2 WHERE le2.user_id = u.id))
 			OR ($4 = 'UNLINKED' AND NOT EXISTS (SELECT 1 FROM hr.employees le3 WHERE le3.user_id = u.id))
+		  )
+		  AND (
+			$5::boolean IS NULL
+			OR ($5::boolean = TRUE AND u.access_expires_at IS NOT NULL AND u.access_expires_at <= NOW())
+			OR ($5::boolean = FALSE AND (u.access_expires_at IS NULL OR u.access_expires_at > NOW()))
 		  )`
 
 	var totalItems int64
 	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM iam.users u `+whereSQL,
-		escapedSearch, filter.IsActive, userType, linkStatus).Scan(&totalItems); err != nil {
+		escapedSearch, filter.IsActive, userType, linkStatus, filter.Expired).Scan(&totalItems); err != nil {
 		return nil, response.PaginationMeta{}, fmt.Errorf("count users: %w", err)
 	}
 
@@ -422,24 +451,24 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 		SELECT
 			u.id::text, u.username, u.email, u.phone, u.full_name,
 			u.user_type, u.external_party_type, u.external_party_ref,
-			le.id, le.full_name, le.employee_number, le.position_name, le.outlet_name, le.is_active,
-			u.is_active, u.must_change_password, u.last_login_at, u.created_at,
+			le.id, le.full_name, le.employee_number, le.position_name, le.outlet_name, le.email, le.is_active,
+			u.is_active, u.must_change_password, u.access_expires_at, u.last_login_at, u.created_at,
 			(
 				SELECT COUNT(*)::int
 				FROM iam.user_sessions us
 				WHERE us.user_id = u.id
 				  AND us.revoked_at IS NULL
 				  AND us.expires_at > NOW()
-				  AND us.last_used_at > NOW() - make_interval(hours => $7)
+				  AND us.last_used_at > NOW() - make_interval(hours => $8)
 			) AS active_session_count
 		FROM iam.users u
 		` + linkedEmployeeJoinSQL + `
 		` + whereSQL + `
 		ORDER BY ` + sortCol + ` ` + sortDir + `, u.id ASC
-		LIMIT $5 OFFSET $6
+		LIMIT $6 OFFSET $7
 	`
 
-	rows, err := r.db.Query(ctx, query, escapedSearch, filter.IsActive, userType, linkStatus, limit, offset, idleTimeoutHours)
+	rows, err := r.db.Query(ctx, query, escapedSearch, filter.IsActive, userType, linkStatus, filter.Expired, limit, offset, idleTimeoutHours)
 	if err != nil {
 		return nil, response.PaginationMeta{}, fmt.Errorf("query users: %w", err)
 	}
@@ -451,18 +480,18 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 
 	for rows.Next() {
 		var item UserListItem
-		var leID, leFullName, leEmployeeNumber, lePositionName, leOutletName *string
+		var leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leEmail *string
 		var leIsActive *bool
 		if scanErr := rows.Scan(
 			&item.ID, &item.Username, &item.Email, &item.Phone, &item.FullName,
 			&item.UserType, &item.ExternalPartyType, &item.ExternalPartyRef,
-			&leID, &leFullName, &leEmployeeNumber, &lePositionName, &leOutletName, &leIsActive,
-			&item.IsActive, &item.MustChangePassword, &item.LastLoginAt, &item.CreatedAt,
+			&leID, &leFullName, &leEmployeeNumber, &lePositionName, &leOutletName, &leEmail, &leIsActive,
+			&item.IsActive, &item.MustChangePassword, &item.AccessExpiresAt, &item.LastLoginAt, &item.CreatedAt,
 			&item.ActiveSessionCount,
 		); scanErr != nil {
 			return nil, response.PaginationMeta{}, scanErr
 		}
-		item.LinkedEmployee = buildLinkedEmployee(leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leIsActive)
+		item.LinkedEmployee = buildLinkedEmployee(leID, leFullName, leEmployeeNumber, lePositionName, leOutletName, leEmail, leIsActive)
 		item.Roles = make([]UserRoleBadge, 0)
 		idxByID[item.ID] = len(users)
 		users = append(users, item)
@@ -514,7 +543,7 @@ func (r *Repository) ListUsers(ctx context.Context, filter UserListFilter, idleT
 	}, nil
 }
 
-func buildLinkedEmployee(id, fullName, employeeNumber, positionName, outletName *string, isActive *bool) *LinkedEmployee {
+func buildLinkedEmployee(id, fullName, employeeNumber, positionName, outletName, email *string, isActive *bool) *LinkedEmployee {
 	if id == nil || strings.TrimSpace(*id) == "" {
 		return nil
 	}
@@ -534,6 +563,7 @@ func buildLinkedEmployee(id, fullName, employeeNumber, positionName, outletName 
 		EmployeeNumber: deref(employeeNumber),
 		PositionName:   deref(positionName),
 		OutletName:     deref(outletName),
+		Email:          deref(email),
 		IsActive:       active,
 	}
 }
@@ -603,6 +633,7 @@ func (r *Repository) SearchEmployees(ctx context.Context, filter EmployeeSearchF
 	query := `
 		SELECT e.id::text, e.full_name, e.employee_number,
 		       COALESCE(jp.name, ''), COALESCE(d.name, ''), COALESCE(o.name, ''),
+		       COALESCE(e.email, ''),
 		       (` + activeSQL + `),
 		       e.user_id::text, u.username, u.email,
 		       COUNT(*) OVER() AS total_count
@@ -622,7 +653,7 @@ func (r *Repository) SearchEmployees(ctx context.Context, filter EmployeeSearchF
 		var rowTotal int64
 		if scanErr := rows.Scan(
 			&item.EmployeeID, &item.FullName, &item.EmployeeNumber,
-			&item.PositionName, &item.DepartmentName, &item.OutletName,
+			&item.PositionName, &item.DepartmentName, &item.OutletName, &item.Email,
 			&item.IsActive, &item.LinkedUserID, &item.LinkedUsername, &item.LinkedEmail,
 			&rowTotal,
 		); scanErr != nil {
